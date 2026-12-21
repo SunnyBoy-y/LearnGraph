@@ -57,21 +57,13 @@ jobs:
       - name: Build the tagged Intel package
         run: desktop/release-macos.sh --ad-hoc
 
-      - name: Launch via macOS Launch Services and verify workspace
-        timeout-minutes: 7
-        run: |
-          set -euo pipefail
-          python3 .release-validation/.github/scripts/macos-release-smoke.py \
-            desktop/build/macos/Build/Products/Release/LearnGraph.app
-          codesign --verify --deep --strict desktop/build/macos/Build/Products/Release/LearnGraph.app
-
       - name: Verify checksums and record source revision
         run: |
           set -euo pipefail
           printf '%s\n' "$(git rev-parse HEAD)" > desktop/build/release/source-revision.txt
           (cd desktop/build/release && shasum -a 256 -c ./*.sha256)
 
-      - name: Upload validated Intel DMG
+      - name: Preserve the Intel DMG before GUI validation
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: LearnGraph-macOS-x86_64-4c81fac449ca74d8d0e5dfb145374b9a1fd894cd
@@ -80,6 +72,14 @@ jobs:
             desktop/build/release/*.sha256
             desktop/build/release/source-revision.txt
           if-no-files-found: error
+
+      - name: Launch via macOS Launch Services and verify workspace
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 -u .release-validation/.github/scripts/macos-release-smoke.py \
+            desktop/build/macos/Build/Products/Release/LearnGraph.app
+          codesign --verify --deep --strict desktop/build/macos/Build/Products/Release/LearnGraph.app
 
       - name: Upload startup diagnostics
         if: always()

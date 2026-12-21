@@ -1,10 +1,11 @@
-"""Launch a release app through Launch Services, with bounded runner cleanup."""
+"""Validate the packaged UI in the runner's normal macOS login session."""
+import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 
 
@@ -27,52 +28,81 @@ def smoke(app):
         raise RuntimeError('Built application executable is missing')
     diagnostics = Path('desktop/build/release/diagnostics').resolve()
     diagnostics.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='LearnGraph-release-smoke-') as home:
-        log = Path(home) / 'Library/Application Support/LearnGraphDesktop/startup.log'
-        console = diagnostics / 'app-console.log'
-        command = ['/usr/bin/open', '-n', '-W', '--env', 'HOME=' + home,
-                   '--stdout', str(console), '--stderr', str(console), str(app)]
-        # No pipes are inherited by WebKit/Python descendants; timeout cleanup
-        # cannot wait forever for an orphaned process to close an output pipe.
-        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            deadline = time.monotonic() + 250
+    home = Path.home()
+    log = home / 'Library/Application Support/LearnGraphDesktop/startup.log'
+    if log.exists():
+        raise RuntimeError('Expected a clean GitHub runner profile')
+    console = diagnostics / 'app-console.log'
+    done = threading.Event()
+
+    def read_tail(path):
+        if not path.is_file():
+            return ''
+        with path.open('rb') as stream:
+            stream.seek(max(0, path.stat().st_size - 128_000))
+            return stream.read().decode('utf-8', errors='replace')
+
+    def persist():
+        text = read_tail(log)
+        (diagnostics / 'startup.log').write_text(text)
+        (diagnostics / 'console-tail.log').write_text(read_tail(console))
+        return text
+
+    def watchdog():
+        if not done.wait(230):
+            print('FAIL: independent 230-second UI watchdog expired', flush=True)
+            try:
+                print(persist(), flush=True)
+            finally:
+                os._exit(124)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    print('Launching in normal macOS login session: ' + str(home), flush=True)
+    try:
+        with console.open('wb') as output:
+            process = subprocess.Popen(
+                ['/usr/bin/open', '-n', '-F', '--stdout', str(console),
+                 '--stderr', str(console), '-a', str(app)],
+                stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                start_new_session=True, close_fds=True,
+            )
+            code = process.wait(timeout=20)
+            if code:
+                raise RuntimeError('Launch Services failed: ' + read_tail(console))
+            previous = ''
+            deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    raise RuntimeError('Launch Services exited before the workspace was ready: ' + str(process.returncode))
-                if log.is_file():
-                    events = [line for line in log.read_text(errors='replace').splitlines()
-                              if line.startswith('[boot] ')]
-                    if any('failed:' in line or 'backend exited:' in line for line in events):
-                        raise RuntimeError('\n'.join(events))
-                    required = ('WKWebView ready', 'backend ready', 'workspace visible')
-                    if all(any(line.endswith('  ' + stage) for line in events) for stage in required):
-                        print('\n'.join(events), flush=True)
-                        print('PASS: tagged Intel app started through Launch Services and rendered its workspace', flush=True)
-                        return
-                time.sleep(0.5)
-            raise TimeoutError('Intel workspace did not become visible within 250 seconds')
-        finally:
-            if log.is_file():
-                (diagnostics / 'startup.log').write_bytes(log.read_bytes())
-                print(log.read_text(errors='replace'), flush=True)
-            if console.is_file():
-                print(console.read_text(errors='replace')[-10000:], flush=True)
+                text = persist()
+                events = [line for line in text.splitlines() if line.startswith('[boot] ')]
+                latest = '\n'.join(events)
+                if latest != previous:
+                    print(latest, flush=True)
+                    previous = latest
+                if any('failed:' in line or 'backend exited:' in line for line in events):
+                    raise RuntimeError('Application reported startup failure')
+                required = ('WKWebView ready', 'backend ready', 'workspace visible')
+                if all(any(line.endswith('  ' + stage) for line in events) for stage in required):
+                    version = (app / 'Contents/Resources/desktop-host/VERSION').read_text().strip()
+                    assert version == 'v0.8.5', version
+                    receipt = dict(result='passed', version=version, architecture=os.uname().machine,
+                                   source_revision='4c81fac449ca74d8d0e5dfb145374b9a1fd894cd',
+                                   checks=list(required), launch='Launch Services, normal login HOME')
+                    (diagnostics / 'validation.json').write_text(json.dumps(receipt, indent=2))
+                    print('PASS: Intel v0.8.5 workspace is visible', flush=True)
+                    return
+                time.sleep(2)
+            raise TimeoutError('Intel workspace did not become visible within 180 seconds')
+    finally:
+        try:
+            print(persist(), flush=True)
+            print(read_tail(console)[-8000:], flush=True)
             for pid in app_processes(executable):
                 try:
-                    os.kill(pid, signal.SIGTERM)
+                    os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-            try:
-                process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                for pid in app_processes(executable):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                process.kill()
-                process.wait(timeout=10)
+        finally:
+            done.set()
 
 
 if __name__ == '__main__':
