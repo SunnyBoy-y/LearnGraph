@@ -1,93 +1,40 @@
-name: macOS release
+name: Validate v0.8.5 Intel macOS package
 
 on:
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Git ref to build (branch, tag or SHA); defaults to the selected ref
-        required: false
-        type: string
-      release_tag:
-        description: Existing release tag to attach the DMG to (optional)
-        required: false
-        type: string
-      ad_hoc:
-        description: Build an unsigned test DMG without Developer ID or notarization
-        required: false
-        type: boolean
-        default: false
-  push:
-    branches: [main]
-    tags:
-      - 'v*'
-
-concurrency:
-  group: macos-release-${{ github.ref }}
-  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  macos:
-    name: Build, sign and notarize (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x86_64
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    env:
-      TEST_BUILD: >-
-        ${{ inputs.ad_hoc || (github.event_name == 'push' &&
-            (github.ref_type == 'branch' || secrets.APPLE_CERTIFICATE_P12 == '' ||
-             secrets.APPLE_CERTIFICATE_PASSWORD == '')) }}
+  intel:
+    name: Build and launch v0.8.5 (x86_64)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
-      - name: Reject release tags for test builds
-        if: inputs.ad_hoc && inputs.release_tag != ''
-        run: exit 1
-
-      - name: Check out the requested ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out immutable application sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ inputs.ref || github.sha }}
-          fetch-depth: 1
+          ref: v0.8.5
           persist-credentials: false
 
-      - name: Resolve the built commit
-        id: revision
-        shell: bash
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Verify VERSION matches the release tag
-        if: github.ref_type == 'tag'
-        shell: bash
+      - name: Verify application revision and architecture
         run: |
           set -euo pipefail
-          version="$(tr -d '[:space:]' < VERSION)"
-          if [[ "$version" != "$GITHUB_REF_NAME" ]]; then
-            echo "VERSION ($version) must exactly match the tag ($GITHUB_REF_NAME)." >&2
-            exit 1
-          fi
+          test "$(git rev-parse HEAD)" = 4c81fac449ca74d8d0e5dfb145374b9a1fd894cd
+          test "$(cat VERSION)" = v0.8.5
+          test "$(uname -m)" = x86_64
 
-      - name: Verify the requested release tag matches VERSION
-        if: inputs.release_tag != ''
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          version="$(tr -d '[:space:]' < VERSION)"
-          if [[ "$version" != "$RELEASE_TAG" ]]; then
-            echo "VERSION ($version) must exactly match release_tag ($RELEASE_TAG)." >&2
-            exit 1
-          fi
+      - name: Check out the validation harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: .release-validation
+          sparse-checkout: .github/scripts/macos-release-smoke.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 22
           cache: npm
@@ -95,142 +42,49 @@ jobs:
             frontend/package-lock.json
             runtime-libs/package-lock.json
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: '0.13.8'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
 
-      - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1 # v2.16.0
+      - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1
         with:
           channel: stable
-          flutter-version: '3.50.1'
+          flutter-version: '3.50.2'
           cache: true
 
-      - name: Import the Developer ID certificate
-        if: env.TEST_BUILD != 'true'
-        shell: bash
-        env:
-          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      - name: Build the tagged Intel package
+        run: desktop/release-macos.sh --ad-hoc
+
+      - name: Launch via macOS Launch Services and verify workspace
+        timeout-minutes: 7
         run: |
           set -euo pipefail
-          if [[ -z "$CERTIFICATE_P12" || -z "$CERTIFICATE_PASSWORD" ]]; then
-            echo "APPLE_CERTIFICATE_P12 and APPLE_CERTIFICATE_PASSWORD are required." >&2
-            exit 1
-          fi
-          keychain="$RUNNER_TEMP/build.keychain-db"
-          keychain_password="$(uuidgen)"
-          echo "KEYCHAIN_PATH=$keychain" >> "$GITHUB_ENV"
-          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          chmod 600 "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
-            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: \
-            -s -k "$keychain_password" "$keychain"
-          keychains=("$keychain")
-          while IFS= read -r path; do
-            if [[ -n "$path" ]]; then keychains+=("$path"); fi
-          done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"$//')
-          security list-keychains -d user -s "${keychains[@]}"
-          security default-keychain -s "$keychain"
-          security find-identity -v -p codesigning "$keychain"
+          python3 .release-validation/.github/scripts/macos-release-smoke.py \
+            desktop/build/macos/Build/Products/Release/LearnGraph.app
+          codesign --verify --deep --strict desktop/build/macos/Build/Products/Release/LearnGraph.app
 
-      - name: Prepare the notarization API key
-        if: env.TEST_BUILD != 'true'
-        shell: bash
-        env:
-          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      - name: Verify checksums and record source revision
         run: |
           set -euo pipefail
-          if [[ -z "$APPLE_API_PRIVATE_KEY" ]]; then
-            exit 0
-          fi
-          if [[ -z "$APPLE_API_KEY_ID" ]]; then
-            echo "APPLE_API_KEY_ID is required when APPLE_API_PRIVATE_KEY is set." >&2
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/private_keys"
-          key="$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY_ID}.p8"
-          echo "$APPLE_API_PRIVATE_KEY" | base64 --decode > "$key"
-          chmod 600 "$key"
-          echo "NOTARY_KEY_PATH=$key" >> "$GITHUB_ENV"
+          printf '%s\n' "$(git rev-parse HEAD)" > desktop/build/release/source-revision.txt
+          (cd desktop/build/release && shasum -a 256 -c ./*.sha256)
 
-      - name: Build, sign and notarize
-        shell: bash
-        env:
-          MACOS_SIGN_IDENTITY: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          NOTARY_KEY_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_KEY_ID || '' }}
-          NOTARY_ISSUER_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_API_ISSUER_ID || '' }}
-          NOTARY_APPLE_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_ID || '' }}
-          NOTARY_PASSWORD: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_APP_PASSWORD || '' }}
-          NOTARY_TEAM_ID: ${{ env.TEST_BUILD != 'true' && secrets.APPLE_TEAM_ID || '' }}
-        run: |
-          set -euo pipefail
-          set --
-          if [[ "$TEST_BUILD" == "true" ]]; then
-            set -- --ad-hoc
-          fi
-          [[ "$(uname -m)" == "${{ matrix.arch }}" ]]
-          desktop/release-macos.sh "$@"
-
-      - name: Launch the signed macOS app and verify workspace startup
-        timeout-minutes: 8
-        shell: bash
-        run: |
-          set -euo pipefail
-          app=desktop/build/macos/Build/Products/Release/LearnGraph.app
-          python3 desktop/host/smoke_macos.py "$app"
-          codesign --verify --deep --strict "$app"
-
-      - name: Verify the produced artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s "desktop/build/release/LearnGraph-$(tr -d '[:space:]' < VERSION | sed 's/^v//')-macos-${{ matrix.arch }}.dmg"
-          ls -lh desktop/build/release/
-          ( cd desktop/build/release && shasum -a 256 -c ./*.sha256 )
-
-      - name: Upload the DMG
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload validated Intel DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: LearnGraph-macOS-${{ matrix.arch }}-${{ steps.revision.outputs.sha }}
+          name: LearnGraph-macOS-x86_64-4c81fac449ca74d8d0e5dfb145374b9a1fd894cd
           path: |
             desktop/build/release/*.dmg
             desktop/build/release/*.sha256
+            desktop/build/release/source-revision.txt
           if-no-files-found: error
-          retention-days: 30
 
-      - name: Attach the DMG to a GitHub Release
-        if: env.TEST_BUILD != 'true' && (github.ref_type == 'tag' || inputs.release_tag != '')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          git check-ref-format "refs/tags/$RELEASE_TAG"
-          tag_sha=$(git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | awk 'END {print $1}')
-          if [[ "$tag_sha" != "${{ steps.revision.outputs.sha }}" ]]; then
-            echo "Release tag and build commit differ" >&2
-            exit 1
-          fi
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            # Both architecture jobs can reach the first upload together.
-            gh release create "$RELEASE_TAG" --verify-tag --title "$RELEASE_TAG" --generate-notes ||
-              gh release view "$RELEASE_TAG" >/dev/null
-          fi
-          gh release upload "$RELEASE_TAG" \
-            desktop/build/release/*.dmg desktop/build/release/*.sha256
-
-      - name: Remove the temporary keychain
+      - name: Upload startup diagnostics
         if: always()
-        shell: bash
-        run: |
-          if [[ -n "${KEYCHAIN_PATH:-}" ]]; then
-            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
-          fi
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Intel-startup-diagnostics-${{ github.run_id }}
+          path: desktop/build/release/diagnostics/
+          if-no-files-found: ignore
