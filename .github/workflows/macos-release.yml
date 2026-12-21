@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   intel:
@@ -34,28 +35,29 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - name: Restore the immutable v0.8.5 Intel build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            frontend/package-lock.json
-            runtime-libs/package-lock.json
+          github-token: ${{ github.token }}
+          run-id: 50742169439
+          name: LearnGraph-macOS-x86_64-4c81fac449ca74d8d0e5dfb145374b9a1fd894cd
+          path: desktop/build/input-package
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-        with:
-          version: '0.13.8'
-          enable-cache: true
-          cache-dependency-glob: backend/uv.lock
-
-      - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1
-        with:
-          channel: stable
-          flutter-version: '3.50.2'
-          cache: true
-
-      - name: Build the tagged Intel package
-        run: desktop/release-macos.sh --ad-hoc
+      - name: Repackage with the Intel Skia renderer
+        run: |
+          set -euo pipefail
+          input=desktop/build/input-package
+          test "$(cat "$input/source-revision.txt")" = 4c81fac449ca74d8d0e5dfb145374b9a1fd894cd
+          (cd "$input" && shasum -a 256 -c ./*.sha256)
+          mount="$RUNNER_TEMP/learngraph-intel-input"
+          mkdir -p "$mount" desktop/build/macos/Build/Products/Release
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$input/LearnGraph-0.8.5-macos-x86_64.dmg"
+          app=desktop/build/macos/Build/Products/Release/LearnGraph.app
+          ditto "$mount/LearnGraph.app" "$app"
+          hdiutil detach "$mount"
+          test "$(cat "$app/Contents/Resources/desktop-host/VERSION")" = v0.8.5
+          /usr/libexec/PlistBuddy -c 'Add :FLTEnableImpeller bool false' "$app/Contents/Info.plist"
+          desktop/release-macos.sh --ad-hoc --app "$app"
 
       - name: Verify checksums and record source revision
         run: |
