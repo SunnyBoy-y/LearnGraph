@@ -1,7 +1,7 @@
 name: learngraph_desktop
 description: LearnGraph 独立桌面单用户版
 publish_to: none
-version: 0.8.4+1
+version: 0.8.5+2
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
