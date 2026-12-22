@@ -1520,6 +1520,7 @@ dependencies = [
     { name = "tzdata" },
     { name = "uri-template" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "webrouter" },
     { name = "xlrd" },
 ]
 
@@ -1607,6 +1608,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2024.1" },
     { name = "uri-template", specifier = ">=1.3,<2" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30,<1" },
+    { name = "webrouter", specifier = "==0.19.0" },
     { name = "websockets", marker = "extra == 'voice'", specifier = ">=13.1,<18" },
     { name = "xlrd", specifier = ">=2.0.2,<3" },
 ]
@@ -4036,6 +4038,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/27/0b/a54103cfd732bb703c7a749222011a0483ef3705948dae3b203158601119/watchfiles-1.2.0-pp311-pypy311_pp73-macosx_11_0_arm64.whl", hash = "sha256:094b9b70103d4e963499bdea001ee3c2697b144cd9ae6218a62c0f89ec9e31db", size = 396629, upload-time = "2026-05-18T04:32:03.268Z" },
     { url = "https://files.pythonhosted.org/packages/5e/2c/73f31a3b893886206c3f54d73e8ad8dee58cdb2f69ad2622e0a8a9e07f4e/watchfiles-1.2.0-pp311-pypy311_pp73-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:b0ef001f8c25ad0fa9529f914c1600647ecd0f542d11c19b7894768c67b6acb7", size = 457318, upload-time = "2026-05-18T04:31:01.932Z" },
     { url = "https://files.pythonhosted.org/packages/e9/f9/45d021e4a5cc7b9dd567f7cbb06d3b75f751a690063fb6cc7ec60f4e46b7/watchfiles-1.2.0-pp311-pypy311_pp73-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a88fc94e647bc4eec523f1caa540258eb71d14278b9daf72fa1e2658a98df0f0", size = 457771, upload-time = "2026-05-18T04:30:56.331Z" },
+]
+
+[[package]]
+name = "webrouter"
+version = "0.19.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/4c/1f/77b116fec57c726cca9498c45ff09e3e5099ab04474d8801ea54a1ef94f2/webrouter-0.19.0.tar.gz", hash = "sha256:c3d077dc6dcce5fcce587fe49708071e42ee30e42c033b355baaba84ce7a27bb", size = 3246527, upload-time = "2026-12-16T15:22:29.654Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/38/4a/179f6fd9217b6f4a0b3c185111ec5c75dc44eefcc9d59691b5e1cbc95428/webrouter-0.19.0-py3-none-any.whl", hash = "sha256:872bea79de040f4338715ce4185c72cf35e357733b3f341074a8f40bae9cb5a7", size = 2666768, upload-time = "2026-12-16T15:22:27.505Z" },
 ]
 
 [[package]]

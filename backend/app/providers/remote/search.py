@@ -464,6 +464,84 @@ class CloudSearchProvider:
         }
 
 
+class WebRouterSearchProvider:
+    """Keyless web search through the WebRouter library, run in-process.
+
+    WebRouter is created with ``use_environment=False``: it reads no provider
+    keys or settings from the environment, and searches its keyless providers.
+    """
+
+    remote_capability = True
+    provider_type = "webrouter"
+
+    def __init__(self, *, provider_id: str, timeout_seconds: float = 15.0) -> None:
+        self.provider_id = provider_id
+        self.timeout_seconds = timeout_seconds
+
+    def search(
+        self,
+        query: str,
+        max_results: int,
+        *,
+        allowed_domains: set[str] | None = None,
+    ) -> list[SearchResult]:
+        from web_router import DeadlineExceededError, ProviderError, WebRouter, WebRouterError
+
+        permitted_domains = {
+            domain
+            for value in (allowed_domains or set())
+            if (domain := normalize_domain(value))
+        }
+        try:
+            with WebRouter(use_environment=False) as router:
+                response = router.search(
+                    query,
+                    max_results=max_results,
+                    timeout=self.timeout_seconds,
+                    data_apis=False,
+                )
+        except DeadlineExceededError as exc:
+            raise SearchProviderTimeout("Search provider timed out") from exc
+        except ProviderError as exc:
+            if exc.kind == "timeout":
+                raise SearchProviderTimeout("Search provider timed out") from exc
+            raise SearchProviderError("Search provider request failed") from exc
+        except WebRouterError as exc:
+            raise SearchProviderError("Search provider request failed") from exc
+
+        now = datetime.now(timezone.utc)
+        results: list[SearchResult] = []
+        for item in response.results:
+            title = item.title
+            url = item.url
+            if not isinstance(title, str) or not title.strip() or not isinstance(url, str):
+                continue
+            if urlparse(url).scheme not in {"http", "https"}:
+                continue
+            if not domain_is_allowed(url, permitted_domains):
+                continue
+            results.append(
+                SearchResult(
+                    title=title.strip()[:1_000],
+                    url=url[:4_000],
+                    snippet=str(item.description or "").strip()[:8_000],
+                    source_type="webrouter_web_search",
+                    fetched_at=now,
+                )
+            )
+            if len(results) >= max_results:
+                break
+        return dedupe_search_results(results)
+
+    def probe(self) -> dict[str, object]:
+        results = self.search("LearnGraph provider capability check", 1)
+        return {
+            "capability": "search",
+            "provider_type": self.provider_type,
+            "result_count": len(results),
+        }
+
+
 class UnavailableSearchProvider:
     """Keeps a broken explicit configuration visible instead of returning fixtures."""
 
