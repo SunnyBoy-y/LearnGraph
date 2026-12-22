@@ -22,7 +22,7 @@ on:
       - 'v*'
 
 concurrency:
-  group: macos-release-${{ github.ref }}
+  group: macos-release-${{ github.ref }}-${{ inputs.ref || github.sha }}
   cancel-in-progress: false
 
 permissions:

@@ -22,7 +22,8 @@ def wait_for_workspace(process: subprocess.Popen, log: Path) -> None:
                 print('\n'.join(events))
                 return
         time.sleep(0.5)
-    raise TimeoutError('The macOS app did not finish loading the workspace')
+    details = log.read_text(encoding='utf-8', errors='replace') if log.is_file() else 'No startup log was created'
+    raise TimeoutError('The macOS app did not finish loading the workspace\n' + details)
 
 
 def smoke(app: Path) -> None:

@@ -50,6 +50,11 @@ rm -f "$APP/Contents/Helpers/LearnGraphSetup"
   flutter build macos --release --no-pub
 )
 [[ -d "$APP" ]] || { echo "Flutter macOS build missing at $APP" >&2; exit 1; }
+# Keep the Intel renderer used by the verified v0.8.5 release. The WebKit
+# workspace is unchanged. Modify the built bundle before release-macos signs it.
+if [[ "$(uname -m)" == "x86_64" ]]; then
+  /usr/bin/plutil -replace FLTEnableImpeller -bool NO "$APP/Contents/Info.plist"
+fi
 
 HOST="$APP/Contents/Resources/desktop-host"
 rm -rf "$HOST"
