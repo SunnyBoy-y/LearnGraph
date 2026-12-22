@@ -795,6 +795,7 @@ def proactive_send(
 
 class ChannelHubSendRequest(BaseModel):
     mode: Literal["direct", "agent"] = "direct"
+    intelligent_ui: bool = False
     text: str | None = Field(default=None, max_length=16000)
     file_ids: list[str] = Field(default_factory=list, max_length=10)
     attachments: list[ImProactiveAttachmentRequest] = Field(default_factory=list, max_length=10)
@@ -874,6 +875,7 @@ def hub_send(
         context,
         conversation_id=conversation_id,
         mode=body.mode,
+        intelligent_ui=body.intelligent_ui,
         text=body.text,
         attachments=attachments,
         provider_id=body.provider_id,

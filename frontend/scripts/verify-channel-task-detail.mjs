@@ -32,8 +32,8 @@ try {
     if(u.pathname!=='/qa-channel-tasks-preview')return route.continue()
     return route.fulfill({contentType:'text/html',body:'<!doctype html><html lang="zh"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/@vite/client"></script><script type="module">import RefreshRuntime from "/@react-refresh";RefreshRuntime.injectIntoGlobalHook(window);window.$RefreshReg$=()=>{};window.$RefreshSig$=()=>t=>t;window.__vite_plugin_react_preamble_installed__=true;await import("/channel-hub-preview.tsx")</script></body></html>'})
   })
-  const homeHeader=page.getByTestId('channel-detail-header')
   if(process.env.CHANNEL_TASK_BASELINE){
+    const homeHeader=page.getByTestId('channel-detail-header')
     const ref=process.env.CHANNEL_TASK_BASELINE
     if(!/^[a-f\d]{7,40}$/i.test(ref))throw new Error('Expected baseline commit SHA')
     const name='.qa-hub-baseline-'+randomUUID()+'.tsx'
@@ -49,7 +49,7 @@ try {
     await page.unroute(matcher,previous)
   }
   await page.goto(origin+'/qa-channel-tasks-preview',{timeout:120000})
-  await page.getByTestId('channel-detail-header').waitFor({timeout:120000})
+  await page.getByRole('button',{name:'助手信息',exact:true}).waitFor({timeout:120000})
   await page.evaluate(async()=>{
     const {channelTasks}=await import('/src/api/channel-tasks.ts')
     let row={id:'demo-scope',goal:'对比三份复习资料，整理最容易丢分的题',status:'blocked',version:1,delivery_status:'none',updated_at:'2026-12-08',watch_interval_seconds:null,channel:'feishu',conversation_title:'飞书 · 学习助手',cycle:1,result:'第三份是扫描件，暂时无法读取。可以移除它后继续。',created_at:'2026-12-08',resources:[{id:'a',name:'操作系统讲义.pdf'},{id:'b',name:'期末样卷.pdf'},{id:'c',name:'扫描件.pdf'}],completed_files:2,can_change:true}
@@ -57,10 +57,11 @@ try {
     channelTasks.revise=async(_conv,_id,body)=>row={...row,goal:body.goal,version:row.version+1,status:'queued',result:'',resources:row.resources.filter(f=>body.resources.includes(f.id))}
     channelTasks.cancel=async()=>row={...row,version:row.version+1,status:'cancelled',can_change:false}
   })
-  await homeHeader.screenshot({path:path.join(out,'after-header.png')})
+  await page.getByRole('button',{name:'助手信息',exact:true}).click()
+  await page.getByTestId('channel-assistant-info').screenshot({path:path.join(out,'tools.png')})
   await page.getByRole('button',{name:'后台任务',exact:true}).click()
   await page.getByRole('button',{name:/对比三份复习资料/}).click()
-  const panel=page.getByRole('dialog')
+  const panel=page.getByRole('dialog',{name:'后台任务'}).or(page.getByRole('dialog',{name:'任务详情'}))
   await panel.getByText('阻塞原因').waitFor()
   await panel.screenshot({path:path.join(out,'detail.png')})
   await panel.getByRole('button',{name:'调整任务'}).click()

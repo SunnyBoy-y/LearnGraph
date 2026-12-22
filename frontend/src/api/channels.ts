@@ -106,6 +106,7 @@ export interface ChannelHubMessagesResponse {
 
 export interface ChannelHubSendPayload {
   mode: 'direct' | 'agent'
+  intelligent_ui?: boolean
   text?: string
   file_ids?: string[]
   attachments?: Array<{

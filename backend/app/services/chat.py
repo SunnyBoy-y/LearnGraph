@@ -2774,6 +2774,8 @@ class ChatService:
                     audio_transcripts=audio_transcripts,
                 )
             ]
+            from app.prompts.channel_ui import channel_ui_context
+            context_sections.append(channel_ui_context(session, web_channel=getattr(self, "_channel_intelligent_ui", False), db=self.db))
             if not ignore_memory and session.session_kind == "concept_branch" and session.context_capsule:
                 context_sections.append(self._concept_capsule_prompt(session.context_capsule))
             memory_block, telemetry = (self._recall_turn_memory(
@@ -3327,6 +3329,8 @@ class ChatService:
                 audio_transcripts=audio_transcripts,
             )
         ]
+        from app.prompts.channel_ui import channel_ui_context
+        context_sections.append(channel_ui_context(session, web_channel=getattr(self, "_channel_intelligent_ui", False), db=self.db))
         if not ignore_memory and session.session_kind == "concept_branch" and session.context_capsule:
             context_sections.append(self._concept_capsule_prompt(session.context_capsule))
         memory_block, self._last_memory_telemetry = self._recall_turn_memory(

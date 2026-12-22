@@ -41,7 +41,7 @@ const fallback =
   path.join(process.env.LOCALAPPDATA, 'ms-playwright/chromium-1243/chrome-win64/chrome.exe');
 
 try {
-  const url = 'http://127.0.0.1:5174/channel-hub-preview.html';
+  const url = 'http://127.0.0.1:5174/scripts/fixtures/channel-workbench.html';
   await waitForServer(url);
   const browser = await chromium.launch({
     executablePath: process.env.LEARNGRAPH_CHROMIUM || (existsSync(chromium.executablePath()) ? undefined : fallback),
@@ -58,24 +58,24 @@ try {
     const desktopOverflow = await desktop.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     assert.equal(desktopOverflow, false, 'Desktop should not have horizontal overflow');
 
-    // Verify independent scroll container: scrolling timeline does not scroll page, header & composer stay fixed
+    // Scrolling the timeline must leave the floating avatar and composer in place.
     const scrollMetrics = await desktop.evaluate(() => {
       const timeline = document.querySelector('[data-testid="channel-ledger-timeline"]');
-      const header = document.querySelector('[data-testid="channel-detail-header"]');
+      const avatar = document.querySelector('[data-testid="channel-conversation-avatar"]');
       const composer = document.querySelector('[data-testid="channel-composer"]');
       const listPane = document.querySelector('[data-testid="channel-list-pane"]');
       const brokenImgs = Array.from(document.querySelectorAll('img')).filter((img) => !img.complete || img.naturalWidth === 0).length;
-      if (!timeline || !header || !composer || !listPane) return null;
+      if (!timeline || !avatar || !composer || !listPane) return null;
       const beforeDocScroll = document.documentElement.scrollTop;
       timeline.scrollTop = 0;
-      const headerRect = header.getBoundingClientRect();
+      const avatarRect = avatar.getBoundingClientRect();
       const composerRect = composer.getBoundingClientRect();
       const listRect = listPane.getBoundingClientRect();
       return {
         beforeDocScroll,
         afterDocScroll: document.documentElement.scrollTop,
         timelineCanScroll: timeline.scrollHeight > timeline.clientHeight,
-        headerTop: Math.round(headerRect.top),
+        avatarTop: Math.round(avatarRect.top),
         composerBottom: Math.round(composerRect.bottom),
         viewportH: window.innerHeight,
         listWidth: Math.round(listRect.width),
@@ -84,7 +84,7 @@ try {
     });
     assert.ok(scrollMetrics, 'Expected channel layout elements');
     assert.equal(scrollMetrics.afterDocScroll, 0, 'Document should not scroll');
-    assert.equal(scrollMetrics.headerTop, 0, 'Header should stay pinned at top');
+    assert.equal(scrollMetrics.avatarTop, 0, 'Avatar should stay pinned at top');
     assert.ok(scrollMetrics.composerBottom <= scrollMetrics.viewportH + 1, 'Composer should stay within viewport');
     assert.ok(scrollMetrics.listWidth >= 240 && scrollMetrics.listWidth <= 280, `Channel list width should be 240-280px, got ${scrollMetrics.listWidth}`);
     assert.equal(scrollMetrics.brokenImgs, 0, 'Should have zero broken <img> elements');
@@ -116,7 +116,7 @@ try {
     await mobile.screenshot({ path: path.join(outDir, 'channel-hub-mobile.png') });
     // Tap Feishu channel to verify mobile detail page switch
     await mobile.getByTestId('channel-item-feishu').click();
-    await mobile.waitForSelector('[data-testid="channel-detail-header"]');
+    await mobile.waitForSelector('[data-testid="channel-conversation-avatar"]');
     await mobile.screenshot({ path: path.join(outDir, 'channel-hub-mobile-detail.png') });
     assert.deepEqual(errors, [], `Page errors on mobile: ${errors.join('; ')}`);
     console.log('CHANNEL_HUB_PREVIEW_OK');

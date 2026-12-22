@@ -1,4 +1,5 @@
 import { StrictMode } from 'react'
+import { Toaster } from 'sonner'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -9,6 +10,44 @@ import { ChannelHubPage } from '@/features/channels/channel-hub-page'
 import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
 import type { ChannelConversationSummary, ChannelMessageItem } from '@/api/channels'
 import type { AgentIdentitySummary } from '@/types/living-agent'
+import type { Message } from '@/types/sessions'
+
+// This entry point is an isolated UI fixture; all mutations below use synthetic data.
+const workbenchEntries: Array<Record<string, unknown>> = []
+const workbenchSettings: Record<string, unknown> = {}
+const workbenchCardStates: Record<string, { version: number; records: unknown }> = {}
+const workbenchMessages: Message[] = []
+const previewBadge = document.createElement('div')
+previewBadge.textContent = '交互预览 · 模拟数据'
+previewBadge.style.cssText = 'position:fixed;bottom:6px;left:12px;z-index:100;font:10px system-ui;color:#8b8175;pointer-events:none'
+document.body.append(previewBadge)
+const sampleCard = '<card title="一周学习，从容开始" subtitle="先理解，再实践，最后用自己的话复述" badge="学习计划"><stat label="学习日" value="5 天"/><stat label="每天投入" value="45 分钟"/><trend labels="周一|周二|周三|周四|周五" values="30|45|40|60|45" unit="分钟" style="bar"/><choice name="pace" label="选择适合你的节奏" options="轻松入门|稳步推进|集中突破" required/><input name="focus" label="这周最想学会什么？" placeholder="例如：理解数据库事务"/><button primary submit action="plan.confirm">确认学习计划</button></card>'
+apiClient.upload = async <TResponse,>(_path: string, body: FormData): Promise<TResponse> => {
+  const file = body.get('file')
+  if (!(file instanceof File)) throw new Error('请选择附件')
+  return { id: crypto.randomUUID(), original_name: file.name, mime_type: file.type } as TResponse
+}
+;(apiClient as unknown as { put: (path: string, body: Record<string, unknown>) => Promise<unknown> }).put = async (path, body) => {
+  if (path.startsWith('/im/hub/workbench/cards/')) { const state = { version: Number(body.expected_version) + 1, records: body.records }; workbenchCardStates[path] = state; return state }
+  if (path === '/im/hub/workbench/ledger') {
+    const existing = workbenchEntries.find(e => e.id === body.request_id)
+    if (existing) return existing
+    const entry = { ...body, amount: Number(body.amount).toFixed(2), id: body.request_id, created_at: new Date().toISOString() }
+    workbenchEntries.unshift(entry); return entry
+  }
+  if (path.startsWith('/settings/')) { const key = decodeURIComponent(path.slice('/settings/'.length)); workbenchSettings[key] = body.value; return { key, value: body.value } }
+  return {}
+}
+;(apiClient as unknown as { postSse: (path: string, body: Record<string, unknown>) => AsyncGenerator<unknown> }).postSse = async function* (_path, body) {
+  const id = crypto.randomUUID()
+  const message = { id, session_id: 'preview-companion', workspace_id: 'ws-preview', role: 'assistant', content: '', parts: [], version: 1, status: 'completed', provider_trace: {}, parent_message_id: null, created_at: new Date().toISOString() } as Message
+  workbenchMessages.push({ ...message, id: crypto.randomUUID(), role: 'user', content: String(body.content) })
+  yield { event: 'message.accepted', data: { type: 'message.accepted', message_id: id }, rawData: '' }
+  const part = { id: crypto.randomUUID(), type: 'text' as const, status: 'completed' as const, content: workbenchMessages.some(item => item.role === 'assistant') ? '已收到你的选择。我们就按这个节奏，从第一个概念开始。' : sampleCard }
+  yield { event: 'part.created', data: { type: 'part.created', message_id: id, part }, rawData: '' }
+  message.parts = [part]; workbenchMessages.push(message)
+  yield { event: 'message.completed', data: { type: 'message.completed', message_id: id }, rawData: '' }
+}
 
 const mockIdentities: AgentIdentitySummary[] = [
   {
@@ -520,7 +559,13 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
 
 // Wire local preview mock handlers onto apiClient for standalone interactive preview
 ;(apiClient as unknown as { get: (path: string) => Promise<unknown> }).get = async (path: string) => {
-  if (path === '/settings') return []
+  if (path === '/settings') return Object.entries(workbenchSettings).map(([key, value]) => ({ key, value }))
+  if (path === '/im/hub/workbench/ledger') return { entries: workbenchEntries }
+  if (path === '/sandbox/agent-tasks' || path.endsWith('/tasks')) return { tasks: [] }
+  if (path.endsWith('/files')) return []
+  if (path.startsWith('/im/hub/workbench/cards/')) return workbenchCardStates[path] ?? { version: 0, records: {} }
+  if (path === '/sessions/preview-companion/messages') return { items: workbenchMessages, has_more_before: false }
+  if (path === '/mcp/servers') return [{ id: 'preview-tools', display_name: '我的工作工具', transport: 'streamable_http', endpoint_url: 'https://tools.example.com/mcp', status: 'enabled', enabled: true, discovered_tools: ['notes.create', 'calendar.list'], required_permissions: ['notes.write', 'calendar.read'], auth_mode: 'none', last_error: null }]
   if (path === '/living-agent/identities') {
     return mockIdentities.map((agent) => ({
       ...agent,
@@ -583,6 +628,9 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
   path: string,
   body?: Record<string, unknown>,
 ) => {
+  if (path === '/im/hub/workbench/assistant') return { session_id: 'preview-companion' }
+  if (path.endsWith('/refresh')) return { server: {} }
+  if (path.endsWith('/invoke')) return { status: 'succeeded', result: { preview: true, message: '模拟工具执行完成', arguments: body?.arguments } }
   if (path === '/sandbox-net/proxy') {
     document.documentElement.dataset.previewNetworkRelays = String(Number(document.documentElement.dataset.previewNetworkRelays || 0) + 1)
     return { status: 200, content_type: 'text/plain', body_base64: '', size_bytes: 0 }
@@ -626,6 +674,7 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
     const mode = body?.mode === 'direct' ? 'direct' : 'agent'
     const rawText = String(body?.text || '').trim()
     const now = new Date().toISOString()
+    const attachments = (body?.attachments ?? []) as { file_id: string; filename: string }[]
     const newMsg: ChannelMessageItem = {
       id: `msg-${Date.now()}`,
       conversation_id: convId,
@@ -648,7 +697,11 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
       can_retry: false,
       created_at: now,
       updated_at: now,
-      parts: [],
+      parts: attachments.map(({file_id, filename}, ordinal) => ({
+        id: crypto.randomUUID(), ordinal, part_type: 'file', file_id, filename,
+        mime_type: 'text/plain', payload: null, delivery_status: 'accepted',
+        external_item_id: null, error_message: null,
+      })),
     }
     mockMessagesByConv[convId] = [...(mockMessagesByConv[convId] || []), newMsg]
     return { mode, ok: true, partial: false, message: newMsg }
@@ -659,16 +712,13 @@ const mockMessagesByConv: Record<string, ChannelMessageItem[]> = {
     for (const list of Object.values(mockMessagesByConv)) {
       const target = list.find((m) => m.id === msgId)
       if (target) {
-        target.delivery_status = 'accepted'
-        target.can_retry = false
-        target.retry_count += 1
-        target.error_code = null
-        target.error_message = null
-        target.parts.forEach((p) => {
-          p.delivery_status = 'accepted'
-          p.error_message = null
-        })
-        return { ok: true, partial: false, message: target }
+        const retried: ChannelMessageItem = {
+          ...target, delivery_status: 'accepted', can_retry: false,
+          retry_count: target.retry_count + 1, error_code: null, error_message: null,
+          parts: target.parts.map(p => ({ ...p, delivery_status: 'accepted', error_message: null })),
+        }
+        mockMessagesByConv[target.conversation_id] = list.map(m => m.id === msgId ? retried : m)
+        return { ok: true, partial: false, message: retried }
       }
     }
   }
@@ -685,6 +735,12 @@ const fileBackedHtmlPreview = '<html><body style="font:15px system-ui;padding:18
 }
 
 apiClient.delete = async <TResponse,>(path: string): Promise<TResponse> => {
+  if (path.startsWith('/im/hub/workbench/ledger/')) {
+    const id = decodeURIComponent(path.slice('/im/hub/workbench/ledger/'.length))
+    const index = workbenchEntries.findIndex(entry => entry.id === id)
+    if (index >= 0) workbenchEntries.splice(index, 1)
+    return { deleted: true } as TResponse
+  }
   const match = path.match(/^\/im\/hub\/conversations\/([^/?]+)$/)
   if (!match) throw new Error('预览不支持此操作')
   const conversationId = decodeURIComponent(match[1])
@@ -752,6 +808,7 @@ const queryClient = new QueryClient({
 }
 
 const previewFeishuPermissions = new URLSearchParams(location.search).has('feishu-permissions')
+if (new URLSearchParams(location.search).has('dark')) document.documentElement.classList.add('dark')
 const richPreview = new URLSearchParams(location.search).has('rich-history')
 const beforeRich = new URLSearchParams(location.search).has('before')
 if (richPreview) {
@@ -790,6 +847,7 @@ if (richPreview) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
+    <Toaster theme={document.documentElement.classList.contains('dark') ? 'dark' : 'light'} />
     <div className={previewFeishuPermissions ? 'h-dvh overflow-auto bg-background' : 'flex h-dvh w-screen flex-col overflow-hidden bg-background'}>
       {richPreview ? <header className="flex shrink-0 flex-wrap items-center gap-3 border-b px-3 py-2 text-xs">
         <span>示例数据预览 · {beforeRich ? '变更前（旧记录数据重建）' : '变更后（真实渠道组件）'}</span>

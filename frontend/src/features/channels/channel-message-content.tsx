@@ -5,16 +5,19 @@ import { resolveArtifactMeta } from '@/features/chat/response-composer'
 import { parseUISnapshot, type MediaItem } from '@/lib/stream-ui'
 import type { ChannelMessageItem } from '@/api/channels'
 import type { MessagePart } from '@/types/sessions'
+import { ChannelIntelligentUI } from './channel-intelligent-ui'
+import { PersistentChannelIntelligentUI } from './channel-intelligent-ui'
+import type { CardActionRequest } from 'simple-intelligent-ui'
 
 const OUTPUT_TYPES = new Set([
   'text', 'source_list', 'image', 'sticker', 'attachment', 'chart', 'svg', 'quiz', 'ui',
   'widget', 'component', 'magic_card', 'sandbox', 'sandbox_artifact', 'subapp_artifact',
 ])
 
-export function channelAnswerParts(message: ChannelMessageItem): MessagePart[] {
+export function channelAnswerParts(message: ChannelMessageItem, includeStreaming = false): MessagePart[] {
   if (message.direction !== 'outbound' || message.sender_role !== 'assistant') return []
   const candidates = (message.rich_parts ?? []).filter((part) =>
-    OUTPUT_TYPES.has(part.type) && part.status === 'completed',
+    OUTPUT_TYPES.has(part.type) && (part.status === 'completed' || (includeStreaming && part.status === 'streaming')),
   ).map((part, index) => ({ ...part, sequence: Number.isFinite(part.sequence) ? part.sequence : index }))
   return groupPartsForDisplay(candidates).flatMap(segment => segment.kind === 'parts' ? segment.parts : [])
 }
@@ -49,7 +52,7 @@ export function channelAttachmentParts(message: ChannelMessageItem, answer = cha
     || !['accepted', 'delivered'].includes(part.delivery_status))
 }
 
-export function ChannelMessageContent({ message, answerParts }: { message: ChannelMessageItem; answerParts?: MessagePart[] }) {
+export function ChannelMessageContent({ message, answerParts, workspaceId, onCardAction }: { message: ChannelMessageItem; answerParts?: MessagePart[]; workspaceId?: string; onCardAction?: (request: CardActionRequest, slot: string, answerText: string) => Promise<void> }) {
   const answer = answerParts ?? channelAnswerParts(message)
   const parts: MessagePart[] = answer.some((part) => part.type === 'text' && part.content?.trim())
     ? answer
@@ -57,7 +60,11 @@ export function ChannelMessageContent({ message, answerParts }: { message: Chann
   return (
     <MessageHistoryContext.Provider value>
       <div className="channel-message-content min-w-0 space-y-3 break-words text-[13.5px] leading-relaxed [overflow-wrap:anywhere]" data-testid="channel-rich-content">
-        {parts.map((part) => <MessagePartRenderer interactive={false} key={part.id} part={part} settled siblingParts={parts} />)}
+        {parts.map((part) => part.type === 'text' && (part.content || '').toLowerCase().includes('<card')
+          ? workspaceId && onCardAction
+            ? <PersistentChannelIntelligentUI key={part.id} workspaceId={workspaceId} messageId={message.id} slot={part.id} text={part.content || ''} onAction={(request, index, answerText) => onCardAction(request, part.id + ':' + index, answerText)}/>
+            : <ChannelIntelligentUI key={part.id} text={part.content || ''} disabled />
+          : <MessagePartRenderer interactive={false} key={part.id} part={part} settled siblingParts={parts} />)}
       </div>
     </MessageHistoryContext.Provider>
   )

@@ -53,6 +53,19 @@ and are not official descriptions from the upstream projects.
   of changes, and ShareAlike where applicable. This asset license is not a
   declaration that LearnGraph application code is CC BY-SA.
 
+## simple-intelligent-ui
+
+- Source: https://github.com/FFatTiger/simple-intelligent-ui
+- Version: 0.5.0 (pinned in the frontend lockfile).
+- Copyright (c) 2026 FFatTiger. License: MIT.
+- The channel workspace uses the package's parser, React renderer, scoped styles,
+  and Chinese card cheatsheet. The cheatsheet was exported with
+  getCardCheatsheet("zh", { mermaid: false }); its license is included at
+  backend/app/prompts/SIMPLE_INTELLIGENT_UI_LICENSE.txt.
+- Interaction reference: https://github.com/FFatTiger/hob at
+  c1b06ed2067f480c99d47f3e5b96f9d4c581ba84. LearnGraph's companion avatar and workspace
+  integration are original code; Hob's server runtime is not bundled.
+
 ## Distribution and private imports
 
 `market.json` records each original path, image SHA-256, source revision, license,
@@ -65,3 +78,19 @@ published into the market.
 These sources require compliance with their published licenses, not an API key
 or a vendor's per-application API approval. No WeChat scraping or unapproved
 GIPHY/Tenor redistribution is part of this integration.
+
+## Channel 3D avatar
+
+The channel uses Three.js (MIT). The full license is included under
+frontend/public/avatars/companion/THREE-LICENSE.txt.
+
+The capybara geometry, surface shader, local poses, and animation are original
+LearnGraph code. The portrait is generated from this same model. No third-party
+character asset is included.
+
+WeChat and Feishu identifiers remain the trademarks of their respective owners.
+They identify the corresponding connected channels. The curved platform badges
+and their locally rendered portraits are implemented in
+frontend/src/features/channels/channel-platform-model.ts and
+frontend/public/avatars/platforms. Public visual references:
+https://wechat.design/tool/brand/ and https://www.feishu.cn/download .

@@ -919,6 +919,7 @@ def send_hub_message(
     *,
     conversation_id: str,
     mode: str,
+    intelligent_ui: bool = False,
     text: str | None = None,
     attachments: list[dict[str, Any]] | None = None,
     provider_id: str | None = None,
@@ -926,6 +927,7 @@ def send_hub_message(
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
+    from app.prompts.channel_ui import channel_card_plaintext
     from app.services.chat_service_factory import build_chat_service
     from app.services.im_channels import (
         _collect_assistant_part_media,
@@ -995,6 +997,8 @@ def send_hub_message(
         search_route="auto",
     )
     session_id = binding.session_id or conv.default_session_id
+    # This preference lives on this service instance, never on the shared IM session.
+    service._channel_intelligent_ui = intelligent_ui
     chat_row = db.get(ChatSession, session_id) if session_id else None
     if chat_row is None or chat_row.status == "closed":
         created = service.create_session(
@@ -1089,7 +1093,7 @@ def send_hub_message(
         settings,
         ctx,
         channel=conv.platform,
-        text=assistant_text or None,
+        text=(channel_card_plaintext(assistant_text) if intelligent_ui else assistant_text) or None,
         attachments=generated_media,
         idempotency_key=f"hub-deliver:{run_key}",
         source_kind="channel_chat",
