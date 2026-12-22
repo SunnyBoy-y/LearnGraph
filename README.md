@@ -201,7 +201,8 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.
 | --- | --- |
 | `npm run dev` | Start frontend and backend dev servers |
 | `npm run dev:install` | Install dependencies and start dev servers |
-| `npm run ci:local` | Run `ci:updater`, reinstall locked dependencies, build offline runtime libraries, then run `check` |
+| `npm run ci:local` | Check Git hygiene, run `ci:updater`, reinstall locked dependencies, build offline runtime libraries, then run `check` |
+| `npm run check:git` | Reject tracked logs, temporary files, and generated output covered by ignore rules |
 | `npm run ci:updater` | Run updater tests in Linux, validate four Compose configurations, and bootstrap a token without networking or a Docker socket |
 | `npm run check` | Run frontend, backend, and `sandboxd` checks |
 | `npm run check:frontend` | Run frontend checks |

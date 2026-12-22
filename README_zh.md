@@ -201,7 +201,8 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 | --- | --- |
 | `npm run dev` | 启动前后端 |
 | `npm run dev:install` | 安装依赖并启动 |
-| `npm run ci:local` | 推送前检查：先执行 `ci:updater`，再按锁文件重装依赖、生成离线运行库并执行 `check` |
+| `npm run ci:local` | 推送前检查：先检查 Git 文件卫生并执行 `ci:updater`，再按锁文件重装依赖、生成离线运行库并执行 `check` |
+| `npm run check:git` | 拦截已被忽略规则覆盖、却仍被 Git 跟踪的日志、临时文件和生成产物 |
 | `npm run ci:updater` | Linux 容器内的更新器单测、4 组 Compose 配置校验、断网且不挂载 Docker 套接字的令牌初始化测试 |
 | `npm run check` | 执行前端、后端和 `sandboxd` 检查 |
 | `npm run check:frontend` | 执行前端检查 |
