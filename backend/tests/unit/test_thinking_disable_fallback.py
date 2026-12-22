@@ -23,7 +23,7 @@ from app.providers.model_options import (
     resolve_model_call_options,
 )
 from app.providers.remote.openai import ProviderHTTPError
-from app.services.memory_profile import _rejected_request_shape
+from app.services.model_attempt import rejected_request_shape as _rejected_request_shape
 
 
 def _relay_snapshot(**overrides: object) -> dict:
