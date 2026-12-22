@@ -52,9 +52,9 @@ def test_answer_and_retry_preserve_search_setting(
     versions = client.get(
         f"/api/v1/sessions/{sid}/messages/{answer['id']}/versions", headers=headers,
     ).json()
-    assert len(versions) == 2
+    assert len(versions) == 1
     assert {row["version"]: row["provider_trace"]["web_search"] for row in versions} == {
-        1: web_search, 2: not web_search,
+        2: not web_search,
     }
 
 

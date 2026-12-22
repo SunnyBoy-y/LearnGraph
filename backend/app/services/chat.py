@@ -11162,6 +11162,8 @@ class ChatService:
                 "message_version_not_in_message",
                 "Message version does not belong to this message",
             )
+        if version.status == "replaced":
+            raise AppError(410, "message_replaced", "This answer has been replaced")
         return version
 
     def _event_views(
@@ -11307,7 +11309,10 @@ class ChatService:
         if message.session_id != session.id:
             raise AppError(404, "message_not_in_session", "Message does not belong to this session")
         return list(self.db.scalars(
-            self.message_versions.query().where(MessageVersion.message_id == message.id).order_by(MessageVersion.version)
+            self.message_versions.query().where(
+                MessageVersion.message_id == message.id,
+                MessageVersion.status != "replaced",
+            ).order_by(MessageVersion.version)
         ).all())
 
     def cancel_message(self, session_id: str, message_id: str) -> str:
@@ -11410,6 +11415,9 @@ class ChatService:
             ).all()
         )
         for target_version in target_versions:
+            trace = target_version.provider_trace or {}
+            node_ids.extend(trace.get("retry_context_node_ids", []))
+            file_ids.extend(trace.get("retry_context_file_ids", []))
             records = self.db.scalars(
                 self.message_parts.query().where(
                     MessagePartRecord.message_version_id == target_version.id
@@ -11437,6 +11445,71 @@ class ChatService:
                 file_ids.append(file_id)
         return list(dict.fromkeys(node_ids)), list(dict.fromkeys(file_ids))
 
+    def _retry_target(
+        self, session: ChatSession, message_id: str, payload: MessageRetryRequest
+    ) -> tuple[Message, Message, MessageVersion | None]:
+        target = self.messages.require(message_id, "message")
+        if target.session_id != session.id:
+            raise AppError(404, "message_not_in_session", "Message does not belong to this session")
+        if payload.edited_content is not None:
+            if target.role != "user":
+                raise AppError(422, "edit_target_invalid", "Only user messages can be edited")
+            parent = target
+            message = self.db.scalar(
+                self.messages.query().where(
+                    Message.parent_message_id == parent.id,
+                    Message.session_id == session.id,
+                    Message.role == "assistant",
+                ).order_by(Message.created_at, Message.id)
+            )
+            if message is None:
+                # A failed first send may have saved the question without an
+                # answer. Allocate its answer only after generation preflight.
+                return (Message(
+                    id=str(uuid4()), workspace_id=self.workspace_id,
+                    session_id=session.id, parent_message_id=parent.id,
+                    role="assistant", version=0, status="completed",
+                    content="", parts=[], provider_trace={},
+                ), parent, None)
+        else:
+            message = target
+            if message.role != "assistant":
+                raise AppError(404, "assistant_message_not_found", "Retry target must be an assistant message in this session")
+            parent = self.messages.require(message.parent_message_id or "", "parent user message")
+        if parent.session_id != session.id or parent.role != "user":
+            raise AppError(409, "retry_parent_invalid", "The retry target has no valid original user message")
+        if message.status in {"pending", "streaming"}:
+            raise AppError(409, "message_running", "Wait for the current answer to finish")
+        return message, parent, self._latest_version(message.id)
+
+    def _update_edited_prompt(self, parent: Message, content: str) -> None:
+        parent.content = content
+        parent.version += 1
+        version = self._latest_version(parent.id)
+        version.version = parent.version
+        # Preserve attachments, quotes, stickers and all other context parts.
+        text_parts = list(self.db.scalars(
+            self.message_parts.query().where(
+                MessagePartRecord.message_version_id == version.id,
+                MessagePartRecord.part_type == "text",
+            ).order_by(MessagePartRecord.ordinal)
+        ).all())
+        if text_parts:
+            text_parts[0].content = content
+            for part in text_parts[1:]:
+                part.content = ""
+        snapshots = []
+        text_seen = False
+        for part in parent.parts or []:
+            if part.get("type") == "text":
+                part = {**part, "content": "" if text_seen else content}
+                text_seen = True
+            snapshots.append(part)
+        if not text_seen and text_parts:
+            part = text_parts[0]
+            snapshots.append(self._part_snapshot(part.id, "text", "completed", content, part.data))
+        parent.parts = snapshots
+
     def preflight_retry_message(
         self,
         session_id: str,
@@ -11451,28 +11524,11 @@ class ChatService:
         if session.status == "closed":
             raise AppError(409, "session_closed", "Closed sessions cannot retry messages")
         self._ensure_model_provider_available()
-        message = self.messages.require(message_id, "message")
-        if message.session_id != session.id or message.role != "assistant":
-            raise AppError(
-                404,
-                "assistant_message_not_found",
-                "Retry target must be an assistant message in this session",
-            )
-        parent = self.messages.require(
-            message.parent_message_id or "",
-            "parent user message",
-        )
-        if parent.session_id != session.id or parent.role != "user":
-            raise AppError(
-                409,
-                "retry_parent_invalid",
-                "The retry target has no valid original user message",
-            )
+        message, parent, previous = self._retry_target(session, message_id, retry_payload)
         self.turn_origin = message_turn_origin(parent)
-        previous = self._latest_version(message.id)
         previous_trace = (
             previous.provider_trace
-            if isinstance(previous.provider_trace, dict)
+            if previous is not None and isinstance(previous.provider_trace, dict)
             else {}
         )
         retry_agent_mode = (
@@ -11483,7 +11539,7 @@ class ChatService:
         retry_goal_mode = bool(previous_trace.get("goal_mode")) and retry_agent_mode
         node_ids, file_ids = self._retry_learning_context_ids(message, parent)
         retry_context = MessageCreateRequest(
-            content=parent.content,
+            content=retry_payload.edited_content if retry_payload.edited_content is not None else parent.content,
             node_ids=node_ids,
             file_ids=file_ids,
             agent_mode=retry_agent_mode,
@@ -11544,31 +11600,15 @@ class ChatService:
         if session.status == "closed":
             raise AppError(409, "session_closed", "Closed sessions cannot retry messages")
         self._ensure_model_provider_available()
-        message = self.messages.require(message_id, "message")
-        if message.session_id != session.id or message.role != "assistant":
-            raise AppError(
-                404,
-                "assistant_message_not_found",
-                "Retry target must be an assistant message in this session",
-            )
-        previous = self._latest_version(message.id)
-        parent = self.messages.require(
-            message.parent_message_id or "",
-            "parent user message",
-        )
-        if parent.session_id != session.id or parent.role != "user":
-            raise AppError(
-                409,
-                "retry_parent_invalid",
-                "The retry target has no valid original user message",
-            )
+        message, parent, previous = self._retry_target(session, message_id, retry_payload)
+        retry_content = retry_payload.edited_content if retry_payload.edited_content is not None else parent.content
 
         self.turn_origin = message_turn_origin(parent)
         node_ids, file_ids = self._retry_learning_context_ids(message, parent)
 
         previous_trace = (
             previous.provider_trace
-            if isinstance(previous.provider_trace, dict)
+            if previous is not None and isinstance(previous.provider_trace, dict)
             else {}
         )
         self._response_locale = retry_payload.response_locale or previous_trace.get("response_locale")
@@ -11579,7 +11619,7 @@ class ChatService:
         )
         retry_goal_mode = bool(previous_trace.get("goal_mode")) and retry_agent_mode
         retry_context = MessageCreateRequest(
-            content=parent.content,
+            content=retry_content,
             node_ids=node_ids,
             file_ids=file_ids,
             agent_mode=retry_agent_mode,
@@ -11635,7 +11675,7 @@ class ChatService:
             agent_mode_enabled=retry_agent_mode,
             goal_mode_enabled=retry_goal_mode,
             node_ids=node_ids,
-            user_message=parent.content,
+            user_message=retry_content,
             session_id=session_id,
             file_ids=file_ids,
         )
@@ -11651,7 +11691,7 @@ class ChatService:
         )
         provider_messages: list[ProviderChatMessage] = []
         image_input_trace: dict = {}
-        current_content = parent.content + self._sticker_history_stub(parent.parts, current=True)
+        current_content = retry_content + self._sticker_history_stub(parent.parts, current=True)
         if structured_chat:
             provider_messages, context_summary = self._build_structured_messages(
                 session_id,
@@ -11670,7 +11710,7 @@ class ChatService:
             provider_messages, image_input_trace = self._with_image_inputs(
                 provider_messages,
                 attached_files,
-                user_prompt_hint=parent.content,
+                user_prompt_hint=retry_content,
             )
             provider_prompt = "\n".join(
                 provider_message.content or ""
@@ -11694,7 +11734,7 @@ class ChatService:
                 caption_block, media_trace = self._describe_media_via_vision(
                     media_files,
                     media_kind=media_kind,
-                    user_prompt_hint=parent.content,
+                    user_prompt_hint=retry_content,
                 )
                 image_input_trace = {
                     **image_input_trace,
@@ -11731,7 +11771,9 @@ class ChatService:
                 "search_route",
                 retry_payload.search_route or "disabled",
             ),
-            "retry_of_version_id": previous.id,
+            "retry_of_version_id": previous.id if previous is not None else None,
+            "retry_context_node_ids": node_ids,
+            "retry_context_file_ids": file_ids,
             "require_stream_svg": retry_context.require_stream_svg,
             "web_search": retry_context.web_search,
             "allowed_domains": list(retry_payload.allowed_domains) if retry_context.web_search else [],
@@ -11756,16 +11798,24 @@ class ChatService:
             provider_trace["search_remote_capability"] = (
                 self.search_provider.remote_capability
             )
-        # A retry updates the answer version, not the session's composer defaults.
+        # New generations replace only the current answer. Keep older saved
+        # history intact and retain a fresh stream identity for replay/cancel.
+        if previous is None:
+            self.messages.add(message)
+        if retry_payload.edited_content is not None:
+            self._update_edited_prompt(parent, retry_content)
         version = self.message_versions.add(
             MessageVersion(
                 workspace_id=self.workspace_id,
                 message_id=message.id,
-                version=previous.version + 1,
+                version=previous.version + 1 if previous is not None else 1,
                 status="streaming",
                 provider_trace=provider_trace,
             )
         )
+        if previous is not None:
+            from app.services.chat_message_replacement import discard_replaced_answer
+            discard_replaced_answer(self.db, previous, version)
         next_ordinal = 0
         source_record: MessagePartRecord | None = None
         if all_source_results:
@@ -11841,7 +11891,7 @@ class ChatService:
             resource_type="message",
             resource_id=message.id,
             details={
-                "from_version": previous.version,
+                "from_version": previous.version if previous is not None else None,
                 "to_version": version.version,
                 "provider_id": self.model_provider.provider_id,
                 "model_id": getattr(self.model_provider, "model_id", "unknown"),
@@ -12065,7 +12115,7 @@ class ChatService:
                     event_type="message.started",
                     payload={
                         "status": "streaming",
-                        "retry_of_version_id": previous.id,
+                        "retry_of_version_id": previous.id if previous is not None else None,
                     },
                 )
                 sequence += 1
@@ -13804,6 +13854,7 @@ class ChatService:
         session_id = submission.session_id
         message_id = submission.assistant_message_id
         message_version_id = submission.message_version_id
+        self._message_version(message_id, message_version_id)
         def fetch_envelopes(after_event_id: str | None) -> list[SSEEventEnvelope]:
             envelopes = self._event_views(
                 session_id=session_id,
