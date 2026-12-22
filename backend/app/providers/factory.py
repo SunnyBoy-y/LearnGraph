@@ -1266,6 +1266,10 @@ def search_provider_for_workspace(
             "unconfigured",
             f"No enabled SearchProvider matches route '{route or 'configured'}'",
         )
+    if provider.provider_type == "webrouter":
+        from app.providers.remote.search import WebRouterSearchProvider
+
+        return WebRouterSearchProvider(provider_id=provider.id)
     if not provider.base_url:
         return UnavailableSearchProvider(provider.id, "Configured SearchProvider has no base URL")
     try:

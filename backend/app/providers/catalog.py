@@ -515,6 +515,22 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         key_management_url="https://www.firecrawl.dev/app/api-keys",
     ),
     ProviderTypeSpec(
+        provider_type="webrouter",
+        role="search",
+        label="WebRouter",
+        description=(
+            "Keyless web search through the open source WebRouter library, "
+            "run inside the backend. Queries go to WebRouter's keyless search "
+            "providers; no API key or self-hosted service is needed."
+        ),
+        requires_base_url=False,
+        requires_secret=False,
+        probe_notice="The probe sends one bounded search request to WebRouter's keyless providers.",
+        brand_id="webrouter",
+        documentation_url="https://github.com/Nimbleway/webrouter",
+        is_free=True,
+    ),
+    ProviderTypeSpec(
         provider_type="crawl4ai_http",
         role="fetch",
         label="Crawl4AI HTTP",
