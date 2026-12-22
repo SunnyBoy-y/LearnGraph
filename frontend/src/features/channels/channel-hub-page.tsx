@@ -1,13 +1,11 @@
 import { getLocale as uiLocale } from '@/lib/i18n'
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
-import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent, type TouchEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type TouchEvent } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   ArrowDown,
-  ArrowLeft,
-  ArrowUp,
   ArrowUpRight,
   Bot,
   Check,
@@ -20,15 +18,12 @@ import {
   LoaderCircle,
   Menu,
   MessageCircle,
-  Mic,
   MoreHorizontal,
-  Paperclip,
   Plus,
   Quote,
   RefreshCw,
   Search,
   Send,
-  Settings2,
   SquareCheck,
   Trash2,
   X,
@@ -65,18 +60,23 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
-import { DictationBar } from '@/components/chat/dictation-bar'
 import { CompactModelPicker } from '@/components/shared/compact-model-picker'
 import { useAuth } from '@/features/auth/auth-context-value'
 import { useExperimentalFeatures } from '@/features/settings/use-experimental-features'
 import { IMChannelsSettings } from '@/features/settings/im-channels-settings'
-import { useComposerDictation } from '@/hooks/use-composer-dictation'
 import { useListSelection } from '@/lib/list-selection'
 import { toast } from '@/lib/notifications'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { cn } from '@/lib/utils'
-import { ChannelTasksDialog } from './channel-tasks-dialog'
+import { ledgerPayload } from './channel-ledger'
+import { ChannelAvatarNotch } from './channel-avatar-notch'
+import { ChannelPlatformAvatar } from './channel-platform-avatar'
+import { ChannelTools } from './channel-tools'
+import { ChannelComposer } from './channel-composer'
+import { ChannelWorkbench, ChannelWorkbenchNav } from './channel-workbench'
+import type { ChannelWorkbenchView } from './channel-companion'
+import { channelWorkspace } from '@/api/channel-workspace'
+import type { CardActionRequest } from 'simple-intelligent-ui'
 import { ChannelAttachmentPart } from './channel-attachment-part'
 import { channelAnswerParts, channelAttachmentParts, ChannelMessageContent } from './channel-message-content'
 import {
@@ -111,22 +111,6 @@ interface QuotedDraft {
   messageId: string
   senderLabel: string
   text: string
-}
-
-function PlatformAvatar({ platform }: { platform: string }) {
-  const isWeChat = platform === 'wechat'
-  return (
-    <div
-      className={cn(
-        'flex size-8 shrink-0 items-center justify-center rounded-lg border',
-        isWeChat
-          ? 'border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-          : 'border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300',
-      )}
-    >
-      {isWeChat ? <MessageCircle className="size-4" /> : <Send className="size-4" />}
-    </div>
-  )
 }
 
 function ConnectionDot({ conv }: { conv: ChannelConversationSummary }) {
@@ -284,6 +268,7 @@ export function ChannelHubPage() {
   const [selectedId, setSelectedId] = useState<string | null>(routeConversationId ?? null)
   const [mobileShowDetail, setMobileShowDetail] = useState(Boolean(routeConversationId))
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [workbenchView, setWorkbenchView] = useState<ChannelWorkbenchView>('im')
   const [createAgentOpen, setCreateAgentOpen] = useState(false)
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[]>([])
   const [conversationToDelete, setConversationToDelete] = useState<ChannelConversationSummary | null>(null)
@@ -302,7 +287,6 @@ export function ChannelHubPage() {
   const [detailMessage, setDetailMessage] = useState<ChannelMessageItem | null>(null)
   const [hasUnreadBelow, setHasUnreadBelow] = useState(false)
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const timelineRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -561,6 +545,7 @@ export function ChannelHubPage() {
         : trimmedDraft
       return sendChannelHubMessage(activeConversation.id, {
         mode: sendMode,
+        intelligent_ui: sendMode === 'agent',
         text: composedText || undefined,
         attachments: pendingFiles.map((f) => ({
           file_id: f.file_id,
@@ -603,6 +588,25 @@ export function ChannelHubPage() {
     },
   })
 
+  async function handleCardAction(message: ChannelMessageItem, request: CardActionRequest, slot: string, answerText: string) {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(message.id + ':' + slot))
+    const requestId = 'siu-' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+    if (request.action.action === 'ledger.save' || request.action.type === 'ledger.save') {
+      await channelWorkspace.saveEntry(ledgerPayload(request, requestId))
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'channel-workbench', 'ledger') })
+      toast.success('已保存到账本')
+      return
+    }
+    const result = await sendChannelHubMessage(message.conversation_id, {
+      mode: 'agent', intelligent_ui: true, idempotency_key: requestId,
+      text: answerText || request.button_text || '确认交互卡片',
+      provider_id: selectedModel.providerId || undefined, model_id: selectedModel.modelId || undefined,
+    })
+    if (result.message) await cacheDeliveryResult(result.message)
+    void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, 'channel-hub') })
+    if (!result.ok || result.partial) throw new Error(result.partial ? '回复已生成，但渠道投递未完全成功，请检查消息状态。' : '操作未完成，请重试。')
+  }
+
   const retryMutation = useMutation({
     mutationFn: async (messageId: string) => {
       setRetryingId(messageId)
@@ -628,11 +632,6 @@ export function ChannelHubPage() {
     },
   })
 
-  async function handleFileSelect(files: FileList | null) {
-    if (!files || !files.length) return
-    await uploadSelectedFiles(Array.from(files))
-    if (fileInputRef.current) fileInputRef.current.value = ''
-  }
 
   async function uploadSelectedFiles(files: File[]) {
     if (!files.length) return
@@ -660,13 +659,6 @@ export function ChannelHubPage() {
     }
   }
 
-  function handleComposerPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    const items = event.clipboardData?.files
-    if (items && items.length > 0) {
-      event.preventDefault()
-      void uploadSelectedFiles(Array.from(items))
-    }
-  }
 
   function handleSelectConversation(conv: ChannelConversationSummary) {
     setSelectedId(conv.id)
@@ -675,24 +667,11 @@ export function ChannelHubPage() {
   }
 
   function handleSubmit(textOverride?: string) {
-    if (sendMutation.isPending) return
+    if (!activeConversation?.can_send || uploadingFile || sendMutation.isPending) return
     const nextText = textOverride ?? draftText
     if (!nextText.trim() && pendingFiles.length === 0) return
     sendMutation.mutate(textOverride)
   }
-
-  const dictation = useComposerDictation({
-    workspaceId,
-    draft: draftText,
-    onDraftChange: setDraftText,
-    onSendRequest: (finalText) => {
-      if (activeConversation?.can_send && !sendMutation.isPending && finalText.trim()) {
-        handleSubmit(finalText)
-      }
-    },
-    disabled: !activeConversation?.can_send || sendMutation.isPending,
-    scopeKey: `channel-hub:${activeConversation?.id ?? 'none'}`,
-  })
 
   function openMessageContextMenu(
     message: ChannelMessageItem,
@@ -767,16 +746,10 @@ export function ChannelHubPage() {
 
   const isPersonal = conversationsQuery.data?.personal_workspace ?? true
   const connectedCount = conversations.filter((c) => c.bound).length
-  const canSubmit = Boolean(
-    activeConversation &&
-      activeConversation.can_send &&
-      !sendMutation.isPending &&
-      (draftText.trim().length > 0 || pendingFiles.length > 0),
-  )
   const platformLabel = activeConversation?.platform === 'wechat' ? translateUi("微信", "WeChat") : translateUi("飞书", "Feishu")
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background" data-testid="channel-hub-page">
+    <div className="channel-hub relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background" data-testid="channel-hub-page">
       {!isPersonal ? (
         <div className="flex flex-1 items-center justify-center p-6">
           <div className="max-w-md rounded-lg border border-border bg-muted/30 p-6 text-center">
@@ -792,7 +765,7 @@ export function ChannelHubPage() {
           <aside
             className={cn(
               'flex w-full shrink-0 flex-col border-r border-border bg-background md:w-[252px] lg:w-[264px]',
-              mobileShowDetail && activeConversation ? 'hidden md:flex' : 'flex',
+              mobileShowDetail && (activeConversation || workbenchView !== 'im') ? 'hidden md:flex' : 'flex',
             )}
             data-testid="channel-list-pane"
           >
@@ -929,7 +902,7 @@ export function ChannelHubPage() {
               ) : (
                 <ul className="space-y-1">
                   {conversations.map((conv) => {
-                    const selected = activeConversation?.id === conv.id
+                    const selected = workbenchView === 'im' && activeConversation?.id === conv.id
                     return (
                       <li
                         className={cn(
@@ -958,11 +931,12 @@ export function ChannelHubPage() {
                               conversationSelection.toggleItem(conv.id)
                               return
                             }
+                            setWorkbenchView('im')
                             handleSelectConversation(conv)
                           }}
                           type="button"
                         >
-                          <PlatformAvatar platform={conv.platform} />
+                          <ChannelPlatformAvatar platform={conv.platform} />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] font-medium">
@@ -1002,6 +976,7 @@ export function ChannelHubPage() {
                   })}
                 </ul>
               )}
+              <ChannelWorkbenchNav view={workbenchView} onChange={view => { setWorkbenchView(view); setMobileShowDetail(true) }} />
             </div>
 
             {livingAgentEnabled && <MyAgentsSidebarSection
@@ -1014,11 +989,11 @@ export function ChannelHubPage() {
           <section
             className={cn(
               'relative flex min-h-0 min-w-0 flex-1 flex-col bg-background',
-              !mobileShowDetail && activeConversation ? 'hidden md:flex' : 'flex',
+              !mobileShowDetail && (activeConversation || workbenchView !== 'im') ? 'hidden md:flex' : 'flex',
             )}
             data-testid="channel-detail-pane"
           >
-            {!activeConversation ? (
+            {workbenchView !== 'im' ? <ChannelWorkbench workspaceId={workspaceId} view={workbenchView} onChange={setWorkbenchView} onBack={() => setMobileShowDetail(false)} onSettings={() => setSettingsOpen(true)} conversations={conversations}/> : !activeConversation ? (
               <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
                 <div className="flex size-12 items-center justify-center rounded-xl border border-border bg-muted/40 text-muted-foreground">
                   <MessageCircle className="size-5" />
@@ -1034,70 +1009,41 @@ export function ChannelHubPage() {
               </div>
             ) : (
               <>
-                {/* Conversation header */}
-                <header
-                  className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border bg-background px-4"
-                  data-testid="channel-detail-header"
+                <ChannelTools
+                  key={'tools:' + activeConversation.id}
+                  workspaceId={workspaceId}
+                  label={activeConversation.title}
+                  status={connectionStatusText(activeConversation)}
+                  busy={Boolean(activeConversation.active_reply_in_progress || sendMutation.isPending)}
+                  conversation={activeConversation}
+                  onBack={() => setMobileShowDetail(false)}
+                  onChange={setWorkbenchView}
+                  onSettings={() => setSettingsOpen(true)}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Button
-                      aria-label="返回渠道列表"
-                      className="md:hidden"
-                      onClick={() => setMobileShowDetail(false)}
-                      size="icon-sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      <ArrowLeft className="size-4" />
-                    </Button>
-                    <PlatformAvatar platform={activeConversation.platform} />
-                    <div className="min-w-0">
-                      <h2 className="truncate text-sm font-semibold text-foreground">
-                        {activeConversation.title}
-                      </h2>
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <ConnectionDot conv={activeConversation} />
-                        <span className="truncate">{connectionStatusText(activeConversation)}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <ChannelTasksDialog key={activeConversation.id} workspaceId={workspaceId} conversationId={activeConversation.id} title={activeConversation.title} />
-                    {livingAgentEnabled && <ChannelAgentSelector
+                  {livingAgentEnabled && (
+                    <ChannelAgentSelector
                       conversation={activeConversation}
                       identities={identities}
                       onOpenCreate={() => setCreateAgentOpen(true)}
                       workspaceId={workspaceId}
-                    />}
-                    {activeConversation.default_session_id ? (
-                      <Button asChild size="sm" variant="ghost">
-                        <Link to={`/w/${workspaceId}/chat/${activeConversation.default_session_id}`}>
-                          <span className="hidden sm:inline">查看来源会话</span>
-                          <ArrowUpRight className="size-3.5" />
-                        </Link>
-                      </Button>
-                    ) : null}
-                    <Button
-                      aria-label={translateUi("渠道设置", "Channel settings")}
-                      onClick={() => setSettingsOpen(true)}
-                      size="icon-sm"
-                      title={translateUi("渠道设置", "Channel settings")}
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Settings2 className="size-4" />
-                    </Button>
-                  </div>
-                </header>
+                    />
+                  )}
+                </ChannelTools>
+                <ChannelAvatarNotch
+                  key={activeConversation.platform}
+                  kind={activeConversation.platform === 'wechat' ? 'wechat' : 'feishu'}
+                  testId="channel-conversation-avatar"
+                  state={uploadingFile || retryMutation.isPending ? 'working' : sendMutation.isPending || activeConversation.active_reply_in_progress ? 'thinking' : sendMutation.isError ? 'error' : 'idle'}
+                />
 
                 {/* Timeline */}
                 <div
-                  className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-4 sm:px-6"
+                  className="channel-im-timeline min-h-0 flex-1 overflow-y-auto bg-background"
                   data-testid="channel-ledger-timeline"
                   onScroll={handleTimelineScroll}
                   ref={timelineRef}
                 >
-                  <div className="mx-auto flex w-full max-w-[920px] flex-col">
+                  <div className="mx-auto flex w-full max-w-[var(--chat-content-width)] flex-col">
                     {messagesQuery.isPending && messages.length === 0 ? (
                       <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                         <LoaderCircle className="size-4 animate-spin" />
@@ -1193,7 +1139,7 @@ export function ChannelHubPage() {
                                           </div>
                                         ) : null}
                                         {!isInbound && msg.sender_role === 'assistant'
-                                          ? <ChannelMessageContent answerParts={richAnswer} message={msg} />
+                                          ? <ChannelMessageContent answerParts={richAnswer} message={msg} workspaceId={workspaceId} onCardAction={(request, slot, answerText) => handleCardAction(msg, request, slot, answerText)} />
                                           : msg.text ? <RichMessageText text={msg.text} /> : null}
                                       </div>
                                     ) : null}
@@ -1290,222 +1236,126 @@ export function ChannelHubPage() {
                   </div>
                 ) : null}
 
-                {/* Compact unified composer */}
-                <div
-                  className="shrink-0 border-t border-border bg-background px-4 py-2.5 sm:px-6"
-                  data-testid="channel-composer"
-                >
-                  <div className="mx-auto w-full max-w-[920px]">
-                    {!activeConversation.can_send ? (
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-                        <span>
-                          {activeConversation.can_send_reason === 'wechat_context_missing'
-                            ? '尚未获取微信会话上下文，请先在手机微信里给机器人发任意一条消息。'
-                            : activeConversation.session_expired
-                              ? '微信登录态已失效，请重新扫码登录。'
-                              : '当前渠道尚未连接或未绑定，暂不可发送消息。'}
-                        </span>
-                        <Button
-                          onClick={() => setSettingsOpen(true)}
-                          size="xs"
+                <ChannelComposer
+                  key={activeConversation.id}
+                  workspaceId={workspaceId}
+                  busy={sendMutation.isPending}
+                  disabled={!activeConversation.can_send || sendMutation.isPending}
+                  fileCount={pendingFiles.length}
+                  uploading={uploadingFile}
+                  onFiles={uploadSelectedFiles}
+                  attachLabel="添加附件"
+                  inputRef={textareaRef}
+                  label={`发送到${activeConversation.title}`}
+                  value={draftText}
+                  onChange={setDraftText}
+                  onSubmit={handleSubmit}
+                  sendLabel="发送"
+                  placeholder={sendMode === 'agent' ? `输入任务，让 AI 处理并发送到${platformLabel}…` : `直接发送消息到${platformLabel}…`}
+                  mode={
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          className="chat-composer__mode channel-delivery-trigger"
+                          disabled={sendMutation.isPending || uploadingFile}
+                          aria-label={sendMode === 'agent' ? 'AI 处理后发送' : '直接发送'}
+                          title={sendMode === 'agent' ? `AI 处理后发送到${platformLabel}` : `直接发送到${platformLabel}`}
+                          data-testid="channel-mode-trigger"
                           type="button"
-                          variant="outline"
                         >
-                          打开渠道设置
-                        </Button>
-                      </div>
-                    ) : null}
-
-                    <div
-                      className={cn(
-                        'chat-composer-anchor rounded-xl border border-border bg-background px-3 py-2 transition-colors focus-within:border-foreground/30',
-                        dictation.active && 'is-dictating',
-                      )}
-                    >
-                      {dictation.active ? (
-                        <DictationBar
-                          finalizing={dictation.finalizing}
-                          level={dictation.level}
-                          onCancel={dictation.cancelDictation}
-                          onSend={dictation.sendDictation}
-                          onStop={dictation.stopDictation}
-                        />
-                      ) : null}
-                      {quotedDraft ? (
-                        <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground">
-                          <span className="min-w-0 flex-1 truncate">
-                            {translateUi("引用", "Quote")} {quotedDraft.senderLabel}：{quotedDraft.text}
-                          </span>
-                          <button
-                            aria-label="取消引用"
-                            className="shrink-0 text-muted-foreground hover:text-foreground"
-                            onClick={() => setQuotedDraft(null)}
-                            type="button"
-                          >
-                            <X className="size-3.5" />
-                          </button>
-                        </div>
-                      ) : null}
-
-                      {pendingFiles.length > 0 ? (
-                        <div className="mb-1.5 flex flex-wrap gap-1.5">
-                          {pendingFiles.map((file) => (
-                            <span
-                              className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs"
-                              key={file.file_id}
-                            >
-                              <FileText className="size-3 text-muted-foreground" />
-                              <span className="max-w-[10rem] truncate">{file.filename}</span>
-                              <button
-                                aria-label={`移除 ${file.filename}`}
-                                className="text-muted-foreground hover:text-foreground"
-                                onClick={() =>
-                                  setPendingFiles((prev) => prev.filter((item) => item.file_id !== file.file_id))
-                                }
-                                type="button"
-                              >
-                                <X className="size-3" />
-                              </button>
-                            </span>
-                          ))}
-                        </div>
-                      ) : null}
-
-                      <Textarea
-                        className={cn(
-                          'min-h-[38px] max-h-[140px] resize-none border-0 bg-transparent px-0.5 py-0.5 text-[13.5px] leading-snug shadow-none focus-visible:ring-0',
-                          dictation.active && 'pb-12',
-                        )}
-                        disabled={!activeConversation.can_send || sendMutation.isPending}
-                        onChange={(e) => setDraftText(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                            e.preventDefault()
-                            handleSubmit()
-                          }
-                        }}
-                        onPaste={handleComposerPaste}
-                        placeholder={
-                          sendMode === 'agent'
-                            ? `输入任务，让 AI 处理并发送到${platformLabel}…`
-                            : `直接发送消息到${platformLabel}…`
-                        }
-                        ref={textareaRef}
-                        rows={1}
-                        value={draftText}
-                      />
-
-                      <div aria-hidden={dictation.active || undefined} className={cn('mt-1.5 flex items-center justify-between gap-2', dictation.active && 'invisible')}>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            className="hidden"
-                            multiple
-                            onChange={(e) => void handleFileSelect(e.target.files)}
-                            ref={fileInputRef}
-                            type="file"
-                          />
-                          <Button
-                            aria-label="添加附件"
-                            disabled={!activeConversation.can_send || uploadingFile}
-                            onClick={() => fileInputRef.current?.click()}
-                            size="icon-sm"
-                            title="添加附件（支持粘贴图片或文件）"
-                            type="button"
-                            variant="ghost"
-                          >
-                            {uploadingFile ? (
-                              <LoaderCircle className="size-4 animate-spin" />
-                            ) : (
-                              <Paperclip className="size-4" />
-                            )}
-                          </Button>
-
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                className="inline-flex h-7 items-center gap-1.5 rounded-md bg-muted/70 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                                data-testid="channel-mode-trigger"
-                                type="button"
-                              >
-                                {sendMode === 'agent' ? (
-                                  <Bot className="size-3.5 text-muted-foreground" />
-                                ) : (
-                                  <Send className="size-3.5 text-muted-foreground" />
-                                )}
-                                <span>{sendMode === 'agent' ? 'AI 处理后发送' : '直接发送'}</span>
-                                <ChevronDown className="size-3 text-muted-foreground" />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="start" className="w-56">
-                              <DropdownMenuRadioGroup
-                                onValueChange={(v) => setSendMode(v === 'direct' ? 'direct' : 'agent')}
-                                value={sendMode}
-                              >
-                                <DropdownMenuRadioItem data-testid="channel-mode-agent" value="agent">
-                                  <div className="flex flex-col">
-                                    <span className="text-xs font-medium">AI 处理后发送</span>
-                                    <span className="text-[11px] text-muted-foreground">
-                                      交由 Agent 生成并投递到{platformLabel}
-                                    </span>
-                                  </div>
-                                </DropdownMenuRadioItem>
-                                <DropdownMenuRadioItem data-testid="channel-mode-direct" value="direct">
-                                  <div className="flex flex-col">
-                                    <span className="text-xs font-medium">直接发送</span>
-                                    <span className="text-[11px] text-muted-foreground">
-                                      不触发 AI，直接投递到{platformLabel}
-                                    </span>
-                                  </div>
-                                </DropdownMenuRadioItem>
-                              </DropdownMenuRadioGroup>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-
-                          {sendMode === 'agent' ? (
-                            <CompactModelPicker
-                              workspaceId={workspaceId}
-                              providerId={selectedModel.providerId}
-                              modelId={selectedModel.modelId}
-                              onChange={setSelectedModel}
-                              disabled={!activeConversation.can_send || sendMutation.isPending}
-                              ariaLabel="选择渠道对话模型"
-                            />
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <Button
-                            aria-label={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("开始语音输入", "Start dictation")}
-                            aria-pressed={dictation.isListening}
-                            className="chat-composer__microphone"
-                            disabled={!activeConversation.can_send || sendMutation.isPending}
-                            onClick={dictation.toggleDictation}
-                            size="icon-sm"
-                            title={dictation.isListening ? translateUi("停止语音输入", "Stop dictation") : translateUi("语音输入", "Voice input")}
-                            type="button"
-                            variant="ghost"
-                          >
-                            <Mic className="size-4" />
-                          </Button>
-                          <Button
-                            aria-label="发送"
-                            className="rounded-full"
-                            disabled={!canSubmit}
-                            onClick={() => handleSubmit()}
-                            size="icon-sm"
-                            title={sendMode === 'agent' ? 'AI 处理后发送' : '直接发送'}
-                            type="button"
-                          >
-                            {sendMutation.isPending ? (
-                              <LoaderCircle className="size-4 animate-spin" />
-                            ) : (
-                              <ArrowUp className="size-4" />
-                            )}
-                          </Button>
-                        </div>
-                      </div>
+                          {sendMode === 'agent' ? <Bot className="size-4" /> : <Send className="size-4" />}
+                          <span>{sendMode === 'agent' ? 'AI 发送' : '直接发送'}</span>
+                          <ChevronDown className="size-3" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" side="top" className="w-56">
+                        <DropdownMenuRadioGroup onValueChange={v => setSendMode(v === 'direct' ? 'direct' : 'agent')} value={sendMode}>
+                          <DropdownMenuRadioItem data-testid="channel-mode-agent" value="agent">
+                            <div className="flex flex-col">
+                              <span className="text-xs font-medium">AI 处理后发送</span>
+                              <span className="text-[11px] text-muted-foreground">交由 Agent 生成并投递到{platformLabel}</span>
+                            </div>
+                          </DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem data-testid="channel-mode-direct" value="direct">
+                            <div className="flex flex-col">
+                              <span className="text-xs font-medium">直接发送</span>
+                              <span className="text-[11px] text-muted-foreground">不触发 AI，直接投递到{platformLabel}</span>
+                            </div>
+                          </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  }
+                  controls={sendMode === 'agent' ? (
+                    <CompactModelPicker
+                      workspaceId={workspaceId}
+                      providerId={selectedModel.providerId}
+                      modelId={selectedModel.modelId}
+                      onChange={setSelectedModel}
+                      disabled={!activeConversation.can_send || sendMutation.isPending}
+                      ariaLabel="选择渠道对话模型"
+                    />
+                  ) : null}
+                >
+                  {!activeConversation.can_send ? (
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+                      <span>
+                        {activeConversation.can_send_reason === 'wechat_context_missing'
+                          ? '尚未获取微信会话上下文，请先在手机微信里给机器人发任意一条消息。'
+                          : activeConversation.session_expired
+                            ? '微信登录态已失效，请重新扫码登录。'
+                            : '当前渠道尚未连接或未绑定，暂不可发送消息。'}
+                      </span>
+                      <Button
+                        onClick={() => setSettingsOpen(true)}
+                        size="xs"
+                        type="button"
+                        variant="outline"
+                      >
+                        打开渠道设置
+                      </Button>
                     </div>
-                  </div>
-                </div>
+                  ) : null}
+                  {quotedDraft ? (
+                    <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-muted/60 px-2.5 py-1 text-xs text-muted-foreground">
+                      <span className="min-w-0 flex-1 truncate">
+                        {translateUi("引用", "Quote")} {quotedDraft.senderLabel}：{quotedDraft.text}
+                      </span>
+                      <button
+                        aria-label="取消引用"
+                        className="shrink-0 text-muted-foreground hover:text-foreground"
+                        onClick={() => setQuotedDraft(null)}
+                        type="button"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {pendingFiles.length > 0 ? (
+                    <div className="mb-1.5 flex flex-wrap gap-1.5">
+                      {pendingFiles.map((file) => (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs"
+                          key={file.file_id}
+                        >
+                          <FileText className="size-3 text-muted-foreground" />
+                          <span className="max-w-[10rem] truncate">{file.filename}</span>
+                          <button
+                            aria-label={`移除 ${file.filename}`}
+                            className="text-muted-foreground hover:text-foreground"
+                            onClick={() =>
+                              setPendingFiles((prev) => prev.filter((item) => item.file_id !== file.file_id))
+                            }
+                            type="button"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </ChannelComposer>
               </>
             )}
           </section>

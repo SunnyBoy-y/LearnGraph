@@ -14,7 +14,7 @@ const executablePath = [process.env.LEARNGRAPH_CHROMIUM, chromium.executablePath
 ].find(candidate => candidate && existsSync(candidate));
 assert.ok(executablePath, 'A local Chrome, Edge or Playwright Chromium installation is required');
 const browser = await chromium.launch({ executablePath });
-const origin = process.env.CHANNEL_PREVIEW_ORIGIN || 'http://127.0.0.1:5227';
+const origin = process.env.CHANNEL_PREVIEW_ORIGIN || 'http://127.0.0.1:15281';
 const output = process.env.CHANNEL_PREVIEW_OUTPUT || path.resolve('../artifacts/channel-rich-history');
 mkdirSync(output, { recursive: true });
 
@@ -29,8 +29,8 @@ try {
         if (/\/api\//.test(request.url()) && request.method() !== 'GET') writes.push(request.url());
       });
       for (const before of [true, false]) {
-        await page.goto(`${origin}/channel-hub-preview.html?rich-history${before ? '&before' : ''}${dark ? '&dark' : ''}`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-        assert.match(await page.title(), /LearnGraph.*渠道中心/);
+        await page.goto(`${origin}/scripts/fixtures/channel-workbench.html?rich-history${before ? '&before' : ''}${dark ? '&dark' : ''}`, { waitUntil: 'domcontentloaded', timeout: 120000 });
+        assert.match(await page.title(), /渠道工作台/);
         if (width < 500) await page.getByText('飞书 · 学习助手', { exact: true }).first().click();
         const message = page.getByTestId('channel-msg-outbound').first();
         await message.waitFor({ timeout: 60000 });

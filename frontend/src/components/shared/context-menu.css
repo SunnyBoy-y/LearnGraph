@@ -28,6 +28,12 @@
   font-size: 14px;
 }
 .object-menu-popover [role="menuitem"] svg { width: 18px; height: 18px; }
+.object-menu-popover [role="menuitem"]:not(:is(:hover, [data-highlighted])):not([data-variant="destructive"]) svg { opacity: .65; }
+.object-menu-popover [role="menuitem"]:is(:hover, [data-highlighted]):not([data-disabled]) {
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  border-radius: 8px !important;
+  box-shadow: none;
+}
 .object-menu-popover [role="separator"] { margin: 4px; }
 @media (pointer: coarse) {
   .object-menu-popover [role="menuitem"] { min-height: 44px; }

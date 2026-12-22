@@ -133,6 +133,12 @@
   background: var(--background);
   font-size: 14px;
 }
+.create-project-dialog .create-project-dialog__name input:focus {
+  border-color: color-mix(in srgb, var(--foreground) 55%, transparent);
+  border-radius: 9px;
+  box-shadow: none;
+}
+.create-project-dialog .create-project-dialog__name input:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 .create-project-dialog .create-project-dialog__footer {
   display: flex;

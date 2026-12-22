@@ -1,0 +1,187 @@
+.channel-avatar-notch {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  width: 76px;
+  height: var(--channel-notch-height, 54px);
+  isolation: isolate;
+  pointer-events: none;
+  border-radius: 0 0 32px 32px;
+  background: radial-gradient(
+    ellipse 53% 106% at 50% 0,
+    #f4ba7157,
+    #f4ba7122 38%,
+    #f4ba710a 68%,
+    transparent
+  );
+}
+.channel-avatar-notch[data-avatar-kind="wechat"] {
+  --channel-accent: #20975d;
+  background: radial-gradient(
+    ellipse 53% 106% at 50% 0,
+    #37d98b38,
+    #37d98b16 38%,
+    #37d98b07 68%,
+    transparent
+  );
+}
+.channel-avatar-notch[data-avatar-kind="feishu"] {
+  --channel-accent: #477cdf;
+  background: radial-gradient(
+    ellipse 53% 106% at 50% 0,
+    #629cfa38,
+    #629cfa16 38%,
+    #629cfa07 68%,
+    transparent
+  );
+}
+.channel-avatar-notch__character {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: transparent;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+}
+.channel-avatar-notch__character:active {
+  cursor: grabbing;
+}
+.channel-avatar-notch__character:focus-visible {
+  outline: 2px solid var(--channel-accent);
+  outline-offset: 3px;
+}
+.channel-avatar-notch__scene {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+.channel-avatar-notch__scene canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.channel-avatar-notch__poster {
+  position: absolute;
+  inset: 1px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.15s;
+}
+.channel-avatar-notch__poster .channel-companion-avatar {
+  width: 49px;
+  height: 49px;
+  background: transparent;
+}
+.channel-avatar-notch__poster .channel-platform-avatar {
+  width: 49px;
+  height: 49px;
+}
+.channel-avatar-notch[data-avatar-ready="ready"] .channel-avatar-notch__poster {
+  opacity: 0;
+}
+.channel-avatar-notch__status {
+  position: absolute;
+  bottom: 3px;
+  left: calc(50% - 5px);
+  width: 10px;
+  height: 2px;
+  background: var(--channel-accent);
+  opacity: 0.25;
+  border-radius: 2px;
+}
+.channel-avatar-notch__mood {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font:
+    500 10px ui-rounded,
+    system-ui,
+    sans-serif;
+  color: var(--channel-accent);
+  opacity: 0.8;
+  transform: rotate(8deg);
+}
+.channel-avatar-notch[data-avatar-state="loafing"] .channel-avatar-notch__mood {
+  animation: channel-avatar-sleep 2.8s ease-in-out infinite;
+}
+@keyframes channel-avatar-sleep {
+  0%,
+  100% {
+    transform: translateY(2px) rotate(8deg);
+    opacity: 0.3;
+  }
+  50% {
+    transform: translateY(-2px) rotate(8deg);
+    opacity: 0.8;
+  }
+}
+.channel-avatar-notch[data-avatar-state="thinking"]
+  .channel-avatar-notch__status,
+.channel-avatar-notch[data-avatar-state="working"]
+  .channel-avatar-notch__status {
+  animation: channel-avatar-pulse 1.2s ease-in-out infinite;
+}
+.channel-avatar-notch[data-avatar-state="waiting"]
+  .channel-avatar-notch__status {
+  background: #e4a42c;
+  opacity: 0.8;
+}
+.channel-avatar-notch__menu {
+  position: absolute;
+  right: -8px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 17px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  border-radius: 7px;
+  opacity: 0;
+  pointer-events: auto;
+  color: var(--muted-foreground);
+  transition: opacity 0.15s;
+}
+.channel-avatar-notch:hover .channel-avatar-notch__menu,
+.channel-avatar-notch:focus-within .channel-avatar-notch__menu {
+  opacity: 1;
+}
+.channel-workbench-main {
+  position: relative;
+}
+@keyframes channel-avatar-pulse {
+  50% {
+    opacity: 0.9;
+    transform: scaleX(1.35);
+  }
+}
+@media (max-width: 767px) {
+  .channel-avatar-notch {
+    width: 68px;
+  }
+  .channel-avatar-notch__menu {
+    opacity: 0.8;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .channel-avatar-notch__status {
+    animation: none !important;
+  }
+  .channel-avatar-notch__mood {
+    animation: none !important;
+  }
+  .channel-avatar-notch__poster,
+  .channel-avatar-notch__menu {
+    transition: none;
+  }
+}

@@ -104,7 +104,7 @@ describe('ChannelHubPage', () => {
     await user.click(screen.getByRole('button', { name: '确认删除' }))
     await waitFor(() => expect(deleteButton).not.toBeInTheDocument())
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-    expect(screen.getByTestId('channel-detail-header')).toHaveTextContent('微信会话')
+    expect(screen.getByTestId('channel-conversation-title')).toHaveTextContent('微信会话')
   })
 
   it('starts batch selection empty and only deletes the confirmed selection', async () => {
@@ -439,7 +439,7 @@ describe('ChannelHubPage', () => {
     expect(card).toHaveTextContent('mmexport1795776263002.jpg')
     expect(card).toHaveTextContent('图片 · 本地预览不可用')
     expect(screen.getByText('平台已接受')).toBeInTheDocument()
-    expect(document.querySelectorAll('img')).toHaveLength(0)
+    expect(card.querySelectorAll('img')).toHaveLength(0)
   })
 
   it('allows switching channel agent binding and displays My Agents section', async () => {
@@ -564,6 +564,9 @@ describe('ChannelHubPage', () => {
     expect(await screen.findByTestId('agent-identity-row-cat-tuanzi')).toHaveTextContent('团子')
     expect(screen.getByTestId('agent-identity-row-cat-momo')).toHaveTextContent('墨墨')
 
+    expect(screen.queryByTestId('channel-agent-selector')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '助手信息' }))
+    expect(await screen.findByRole('link', { name: '查看来源会话' })).toHaveAttribute('href', '/w/ws-1/chat/sess-wx-default')
     await user.click(screen.getByTestId('channel-agent-selector'))
     await user.click(await screen.findByTestId('bind-agent-option-cat-momo'))
 

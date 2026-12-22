@@ -17,6 +17,14 @@
 .generation-config-menu [data-slot="dropdown-menu-radio-item"][data-state="checked"][data-highlighted] {
   background: var(--muted);
 }
+.model-selector__search[data-slot="input"],
+.dark .model-selector__search[data-slot="input"] {
+  border-radius: 8px;
+  border-color: color-mix(in srgb, var(--foreground) 15%, transparent);
+  background: color-mix(in srgb, var(--foreground) 3%, var(--background));
+  box-shadow: none;
+}
+.model-selector__search:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 /* Clickable stop labels under the thinking slider */
 .thinking-slider__label {

@@ -286,6 +286,7 @@ export function AudioLearningPlayer({ blob, url, filename }: { blob?: Blob; url?
       {playbackError ? <p className="audio-learning-player__notice" role="alert">{playbackError}</p> : null}
       <div className="audio-learning-player__controls">
         <Button
+          className="audio-learning-player__play"
           aria-label={playing ? translateUi("暂停", "Pause") : translateUi("播放", "Play")}
           onClick={() => {
             const audio = audioRef.current;

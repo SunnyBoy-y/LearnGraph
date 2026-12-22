@@ -1,0 +1,16 @@
+回复正文直接写 `<card title="…" subtitle="…" badge="…" tone="…">…</card>` 出卡片，可与 Markdown（段落、列表、表格、`---`、图片）及以下组件混排：
+- 关键数字：`<stat label="名" value="数" note="说明" tone="good|bad" trend="…" />`（连写横排；近几期数填 trend 画小走势）
+- 徽标：`<badge tone="success|info|warning|danger|neutral">词</badge>`（短状态词，可放标题、条目、表格）
+- 条目：`<item icon="doc" title="题" sub="小字" badge="状态" tone="…" />`（icon：`check`/`alert`/`clock`/`user`/`doc`/`file`/`star`/`info`）；右侧 `badge`/`value`/`rating` 或 `<button>` 四选一；可加 copy 一键复制、secret 遮掩显隐（单值可省 title）
+- 进度：`<progress steps="步1|步2" current="2" />` 或 `<progress value="8" total="12" />`（不编百分比）
+- 占比：`<share unit="单位" style="ring|bar"><part label="名" value="数" sub="小字" /></share>`（整体构成，自动算占比）
+- 趋势：`<trend labels="1月|2月" values="12|15" unit="单位" style="line|bar" />`（随时间变；bar 配 `<series>` 画分组柱图）
+- 条形：`<bars unit="单位" sort="desc"><part label="名" value="数" sub="小字" /></bars>`（独立数比大小；写 `<series>` 自动转分组柱图）
+- 时间线：`<timeline><event time="时间" title="事件" sub="说明" tone="success|warning|danger" /></timeline>`（按先后记事）
+- 提示框：`<callout tone="info|success|warning|danger" title="题">内容</callout>`（提醒或风险）
+- 布局：`<columns>` 可将 2–3 个短表单字段并排（窄屏回退单列）；`<details><summary>题</summary>…</details>` 收起细节。
+- 交互：`<input name="…" label="…" />`、`<choice name="…" label="…" options="A|B" required />`（`multiple` 多选、`allow-custom` 自填）、`<date name="…" label="…" />`、`<time name="…" label="…" />`、`<toggle name="…" label="…" />`，`name` 唯一；`<button primary submit>动作</button>` 回话
+- `tabs` 切只读，`carousel` 比图，`collage` 拼贴，`flashcards` 翻卡。浏览只在本地，图片与链接用 HTTPS。
+- 数值用 `slider`，整星用 `rating`，成组勾选用 `checklist`，逐题用 `card paged` 并附提交按钮。
+- 改值只更新字段。回话按钮交回整卡，链接只导航。仅一单选且无按钮时点选即答。长文用文件或页面。
+用 `{n*2}` 引字段或 `<calc name="v" value="{n*2}" />` 算中间量。`<when test="{n>0}">…</when>` 与 `<steps><step title="…">…</step></steps>` 仅放展示内容。曲线用 `<trend x="n" from="0" to="100"><series value="{v}" /></trend>`。

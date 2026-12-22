@@ -57,6 +57,9 @@
 .study-entry small { display: block; font-weight: 400; color: var(--muted-foreground); margin-top: 3px; }
 .study-entry em { color: #3278d4; font-style: normal; }
 .study-entries p { text-align: center; padding: 36px 0; color: var(--muted-foreground); }
+.study-delete-dialog [data-slot='alert-dialog-cancel'] { border-color: transparent; border-radius: 8px; background: color-mix(in srgb, var(--foreground) 5%, var(--background)); box-shadow: none; }
+.study-delete-dialog [data-slot='alert-dialog-action'] { border-radius: 8px; background-image: none; box-shadow: none; }
+.study-delete-dialog button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .study-tools { padding: 5px 6px; flex-wrap: wrap; gap: 2px; justify-content: center; min-width: 0; }
 .study-page { flex: 1; min-height: 0; overflow: auto; padding-block: 44px 20vh; overscroll-behavior: contain; }
 .study-page .bn-container, .study-title { display: block; width: min(100%,900px); margin: 0 auto; }

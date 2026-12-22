@@ -58,6 +58,10 @@
 .settings-row__control--compact > button[aria-haspopup] { width: auto; min-width: 136px; }
 .settings-modal__body :is(input, textarea, [role="combobox"]) { max-width: 100%; }
 .settings-modal__body button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.settings-modal [data-slot='switch'] { box-shadow: none; }
+.settings-modal [data-slot='switch'][data-state='unchecked'] { background: color-mix(in srgb, var(--foreground) 24%, var(--background)); }
+.settings-modal [data-slot='switch-thumb'] { scale: .86; box-shadow: none; background-image: none; }
+.settings-modal [data-slot='switch']:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .settings-modal__body .settings-section > .settings-rows > .grid { grid-template-columns: minmax(0, 1fr); }
 /* Dialog -> group -> field. Keep the title bar on the dialog's surface. */
 .dark .settings-modal,

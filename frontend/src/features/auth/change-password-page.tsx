@@ -83,7 +83,7 @@ export function ChangePasswordPage() {
           <ProductMark className="brand__mark" />
           <strong>LearnGraph</strong>
         </div>
-        <form onSubmit={submitPasswordChange}>
+        <form className="auth-password-form" onSubmit={submitPasswordChange}>
           <div className="eyebrow">
             <ShieldCheck /> {tx("首次登录保护", "First sign-in protection")}
           </div>

@@ -407,7 +407,7 @@ export function ProviderDialog({
           {translateUi("添加连接", "Add connection")}
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-w-2xl">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-hidden rounded-[16px] border-[color-mix(in_srgb,var(--foreground)_15%,transparent)] p-0 sm:max-w-2xl">
         <form
           className="flex min-h-0 max-h-[calc(100dvh-2rem)] flex-col"
           onSubmit={submit}

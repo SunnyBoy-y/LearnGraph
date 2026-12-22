@@ -68,11 +68,11 @@ export function ExportNoteMenu({ noteId, getTitle, disabled, beforeExport, showL
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="z-[120] w-max min-w-48">
         <DropdownMenuItem className="whitespace-nowrap" disabled={exporting} onSelect={() => void handleExport('pdf')}>
-          <FileText />
+          <FileText className="rounded-[3px] bg-[#f9eae9] text-[#9c413e]" />
           <span>{tx('导出为 PDF (.pdf)', 'Export as PDF (.pdf)')}</span>
         </DropdownMenuItem>
         <DropdownMenuItem className="whitespace-nowrap" disabled={exporting} onSelect={() => void handleExport('docx')}>
-          <FileType2 />
+          <FileType2 className="rounded-[3px] bg-[#eaf1fa] text-[#315f9b]" />
           <span>{tx('导出为 Word (.docx)', 'Export as Word (.docx)')}</span>
         </DropdownMenuItem>
       </DropdownMenuContent>

@@ -50,8 +50,8 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 6px;
-  background: var(--muted, #f3f4f6);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--foreground) 5%, var(--background));
 }
 
 .reflections-period-tab {
@@ -67,11 +67,15 @@
 }
 
 .reflections-period-tab.is-active {
-  background: var(--card, #ffffff);
-  color: var(--foreground, #111827);
+  background: var(--background);
+  color: var(--foreground);
+  border-radius: 8px;
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  outline: 1px solid color-mix(in srgb, var(--foreground) 17%, transparent);
+  outline-offset: -1px;
+  box-shadow: none;
 }
+.reflections-period-tab:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 
 .reflections-date-stepper {
   display: inline-flex;

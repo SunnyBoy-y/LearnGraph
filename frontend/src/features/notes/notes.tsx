@@ -91,7 +91,7 @@ export function NotesLibrary({ workspaceId, onBack, compact }: Props) {
     <AlertDialog open={!!deleteTarget} onOpenChange={open => {
       if (!open && !remove.isPending) setDeleteTarget(null)
     }}>
-      <AlertDialogContent>
+      <AlertDialogContent className="study-delete-dialog">
         <AlertDialogHeader>
           <AlertDialogTitle className="[overflow-wrap:anywhere]">
             {tx('删除笔记「{title}」？', 'Delete note “{title}”?', {
