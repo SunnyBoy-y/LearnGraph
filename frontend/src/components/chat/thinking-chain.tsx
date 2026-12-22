@@ -59,6 +59,7 @@ export function ThinkingChain({
   completedDurationSec,
   finalAnswerStarted = false,
   thinkingDurationMs,
+  showDuration = true,
   toolCallCount: toolCalls = 0,
   defaultOpen = false,
   renderPart,
@@ -73,6 +74,8 @@ export function ThinkingChain({
   finalAnswerStarted?: boolean;
   /** Frozen thinking duration (ms) from `answer.started` / provider_trace. */
   thinkingDurationMs?: number;
+  /** Show message-wide timing once when progress divides the process. */
+  showDuration?: boolean;
   /** Settled tool-call count shown in the expanded details. */
   toolCallCount?: number;
   /** Processing-phase default open state (user setting; default collapsed). */
@@ -228,12 +231,12 @@ export function ThinkingChain({
   if (!chainParts.length) return null;
 
   const seconds = phase === "thinking" ? durationSec : frozenSeconds ?? (isTerminal ? completedDurationSec : undefined) ?? durationSec;
-  const duration = seconds === undefined ? undefined : formatThinkingDuration(seconds);
+  const duration = !showDuration || seconds === undefined ? undefined : formatThinkingDuration(seconds);
   const statusLabel = isFailed ? (messageStatus === "cancelled" ? translateUi("已取消", "Canceled") : translateUi("处理失败", "Processing failed"))
     : isTerminal ? (duration ? translateUi("思考了", "Reasoned for ") : translateUi("思考完成", "Reasoning complete"))
     : finalAnswerStarted ? translateUi("正在生成回答", "Generating response")
     : activity.label;
-  const showDuration = duration && (isTerminal || (!finalAnswerStarted && !activity.runningTool));
+  const showElapsedDuration = duration && (isTerminal || (!finalAnswerStarted && !activity.runningTool));
 
   return (
     <Collapsible
@@ -258,7 +261,7 @@ export function ThinkingChain({
         className="thinking-chain__trigger"
       >
         <span className="text-[13px] font-medium text-muted-foreground">
-          {statusLabel}{showDuration ? ` ${isFailed ? "用时 " : ""}${duration}` : ""}
+          {statusLabel}{showElapsedDuration ? ` ${isFailed ? "用时 " : ""}${duration}` : ""}
         </span>
         <ChevronDown
           className={cn(

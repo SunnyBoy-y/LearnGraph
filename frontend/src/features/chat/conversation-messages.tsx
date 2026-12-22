@@ -481,6 +481,7 @@ function AssistantMessageInner({
     boundary: finalAnswerStarted,
     live: shown.status === "streaming",
   });
+  const lastProcessSegment = displaySegments.filter(segment => segment.kind === "chain").at(-1);
   // Budget approval needs a clickable card outside the collapsed thinking fold.
   const fullText = messageCopyText(shown.parts, shown.content);
     const renderPart = (part: MessagePart) => {
@@ -666,16 +667,18 @@ function AssistantMessageInner({
           answerRef={messageContentRef}
           managedOutline
           key={shown.version}
-          process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
-            <div key={`chain-wrap-${message.id}`}>
+        >
+          {displaySegments.map((segment, segmentIndex) => segment.kind === "chain" ? (
+            <div className="message-reading__process" key={`chain-${segment.parts[0].id}`}>
               <ThinkingChain
                 chainParts={segment.parts}
+                showDuration={segment === lastProcessSegment}
                 completedDurationSec={thinkingDurationSeconds(
                   shown.provider_trace,
                 )}
                 defaultOpen={thinkingChainDefaultOpen}
                 finalAnswerStarted={Boolean(finalAnswerStarted)}
-                messageStatus={shown.status}
+                messageStatus={segmentIndex < displaySegments.length - 1 ? "completed" : shown.status}
                 renderPart={(part) =>
                   isReasoningTextPart(part) ? (
                     <ReasoningSummaryRow
@@ -693,13 +696,11 @@ function AssistantMessageInner({
                     : shown.created_at
                 }
                 thinkingDurationMs={finalAnswerStarted?.thinkingDurationMs}
-                toolCallCount={toolCallCount(orderedParts)}
+                toolCallCount={toolCallCount(segment.parts)}
               />
             </div>
-          ))}
-        >
-          {displaySegments.filter(segment => segment.kind !== "chain").map(segment => (
-            <div className="message-answer-segment answer-flow" key={`parts-${message.id}`}>
+          ) : (
+            <div className="message-answer-segment answer-flow" key={`parts-${segment.parts[0].id}`}>
               {renderAnswerParts(segment.parts)}
             </div>
           ))}
