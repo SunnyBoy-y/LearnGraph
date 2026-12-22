@@ -646,7 +646,7 @@ def intake(
                 text=clean_text,
                 media_parts=merged_media or None,
                 reply_to_message_id=quoted_source.id if quoted_source else None,
-                reply_to_preview=inbound_quote_preview(ref_message_id) if quoted_source else None,
+                reply_to_preview=inbound_quote_preview(ref_message_id) if ref_message_id else None,
             )
         if not is_bind and is_reply_stop_command(own_text):
             from app.core.config import get_settings

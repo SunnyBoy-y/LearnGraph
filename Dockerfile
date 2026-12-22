@@ -73,7 +73,7 @@ COPY backend/app ./app
 COPY backend/sandbox ./sandbox
 
 FROM ${PYTHON_IMAGE} AS release-version
-ARG APP_VERSION=v0.8.5
+ARG APP_VERSION=v0.8.6
 COPY VERSION /VERSION
 RUN python -c "import os,pathlib; expected=pathlib.Path('/VERSION').read_text().strip(); assert os.environ['APP_VERSION']==expected, 'APP_VERSION must exactly match VERSION / GitHub Release tag'"
 
@@ -192,7 +192,7 @@ ENV NLTK_DATA=/usr/local/share/nltk_data
 COPY --link --from=backend --chown=1000:1000 /app/app /app/app
 COPY --link --from=backend --chown=1000:1000 /app/sandbox /app/sandbox
 
-ARG APP_VERSION=v0.8.5
+ARG APP_VERSION=v0.8.6
 ARG UPDATE_COMPATIBILITY=1
 ARG SOURCE_REPOSITORY=https://github.com/SunnyBoy-y/LearnGraph
 LABEL org.opencontainers.image.version=$APP_VERSION \

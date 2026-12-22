@@ -35,8 +35,7 @@ function CompactionRatioField({
 }) {
   useUiLocale();
   const percent = clampCompactionPercent(ratio * 100);
-  const effectiveThreshold = Math.max(1, Math.floor(tokenLimit * Math.min(0.75, ratio)));
-  const preTurnThreshold = Math.max(1, Math.floor(tokenLimit * ratio));
+  const effectiveThreshold = Math.max(1, Math.floor(Number((tokenLimit * ratio).toFixed(8))));
   const updatePercent = (value: number) => onChange(clampCompactionPercent(value) / 100);
 
   return (
@@ -47,10 +46,7 @@ function CompactionRatioField({
           <p className="mt-1 text-xs text-muted-foreground">{description}</p>
         </div>
         <div className="text-xs tabular-nums text-muted-foreground">
-          <p>{translateUi("实际门槛", "Effective")} {effectiveThreshold.toLocaleString()} tokens</p>
-          {preTurnThreshold !== effectiveThreshold && (
-            <p>{translateUi("轮前预检", "Pre-turn")} {preTurnThreshold.toLocaleString()} tokens</p>
-          )}
+          <p>{translateUi("自动摘要", "Auto-summary")} {effectiveThreshold.toLocaleString()} tokens</p>
         </div>
       </div>
       <Slider
@@ -140,10 +136,10 @@ export function CapabilityFormFields({
         <div>
           <p className="text-sm font-semibold">{translateUi("上下文限制", "Context limits")}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {translateUi("分别设置模型可接收的最大输入和最大输出，并按模式控制历史消息压缩门槛。", "Set maximum input and output sizes, and history compaction thresholds for each mode.")}
+            {translateUi("输入和输出共享上下文窗口。每次请求按剩余空间调整输出上限，达到门槛时自动摘要较早的对话。", "Input and output share the context window. Output fits the space left on each request. Earlier turns are summarized at the threshold.")}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {translateUi("当前输入上限来源：", "Input limit source: ")}{capabilities.context_window_source === "provider"
+            {translateUi("可用窗口", "Effective window")} {inputBudget.toLocaleString()} tokens · {capabilities.context_window_source === "provider"
               ? translateUi("供应商声明", "Provider declaration")
               : capabilities.context_window_source === "official_catalog"
                 ? translateUi("模型目录", "Model catalog")
@@ -154,7 +150,7 @@ export function CapabilityFormFields({
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <Label className="block">
-            {translateUi("最大输入上下文", "Maximum input context")}
+            {translateUi("上下文窗口", "Context window")}
             <Input
               className="mt-2"
               max={10_000_000}
@@ -175,7 +171,7 @@ export function CapabilityFormFields({
           <Label className="block">
             {providerType === "codex_chatgpt"
               ? translateUi("本地输出估算（服务端自行限额）", "Estimated output (server controls limit)")
-              : translateUi("最大输出上下文", "Maximum output context")}
+              : translateUi("单次最大输出", "Maximum output per request")}
             <Input
               className="mt-2"
               max={1_000_000}
@@ -205,7 +201,7 @@ export function CapabilityFormFields({
             tokenLimit={inputBudget}
           />
           <CompactionRatioField
-            description={translateUi("为后续工具调用和结果预留空间。", "Reserve space for subsequent tool calls and results.")}
+            description={translateUi("计入工具定义和工具返回的内容。", "Includes tool definitions and results.")}
             label={translateUi("智能体模式压缩门槛", "Agent compaction threshold")}
             onChange={(ratio) =>
               setCapabilities((current) => ({

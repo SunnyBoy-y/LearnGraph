@@ -24,7 +24,7 @@ def test_slide_order():
 def test_live_teach_back(client, register_user, auth_headers, stub_chat_service, monkeypatch):
     import json
     from app.providers.ports.model import ProviderStreamEvent
-    from conftest import StubModelProvider
+    from model_stub import StubModelProvider
 
     token, ws, *_ = register_user()
     headers = auth_headers(token, ws)
@@ -84,7 +84,7 @@ def test_full_history_and_page_scope(client, register_user, auth_headers, stub_c
     from app.domain.models import FileRecord, FileTextChunk, Message
     from app.services.chat import ChatService
     from app.services.teach_back_context import Sources
-    from conftest import StubModelProvider
+    from model_stub import StubModelProvider
     token, ws, *_ = register_user()
     headers = auth_headers(token, ws)
     root = "/api/v1/sessions"
@@ -225,7 +225,7 @@ def test_change_topics_during_explanation(practice):
 def test_material_only_with_page_citations(client, register_user, auth_headers, stub_chat_service, monkeypatch):
     from app.core.database import SessionLocal
     from app.domain.models import FileRecord, FileTextChunk
-    from conftest import StubModelProvider
+    from model_stub import StubModelProvider
 
     token, ws, *_ = register_user()
     headers = auth_headers(token, ws)

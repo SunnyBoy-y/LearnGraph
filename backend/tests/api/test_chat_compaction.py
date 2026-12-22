@@ -59,6 +59,7 @@ class CompactionTestProvider:
         self.calls = 0
         self.histories: list[list[dict]] = []
         self.summary_prompts: list[str] = []
+        self.output_limits: list[int] = []
         self._overflow_raised = False
 
     def stream_chat(self, messages, **kwargs):
@@ -81,6 +82,7 @@ class CompactionTestProvider:
             return
 
         self.calls += 1
+        self.output_limits.append(self.max_output_tokens)
         self.histories.append([m.as_payload() for m in messages])
 
         if self.overflow_on_round is not None and self.calls == self.overflow_on_round and not self._overflow_raised:
@@ -173,10 +175,10 @@ def _attach_scope_goal(sid: str, objective: str) -> None:
 
 
 # Allow the initial goal and tool schema to fit. The provider simulates overflow on call six.
-@pytest.mark.parametrize("window,output_chars,recoverable", [(20_000, 4000, True), (10_000, 1800, False)],
-                         ids=["recoverable-overflow", "no-safe-reduction"])
+@pytest.mark.parametrize("window,output_chars", [(20_000, 4000), (10_000, 1800)],
+                         ids=["recoverable-overflow", "small-window-recovery"])
 def test_complete_goal_scope_reaches_every_execution_request_after_overflow(
-    client, register_user, auth_headers, monkeypatch, window, output_chars, recoverable
+    client, register_user, auth_headers, monkeypatch, window, output_chars
 ):
     objective = "Inspect the five notes. " + "a" * 1000 + " NEVER_PUBLISH_PRIVATE_FILES " + "b" * 1000 + " REQUIRE_OWNER_APPROVAL"
     provider = CompactionTestProvider(context_window_tokens=window, tool_rounds=5, overflow_on_round=6)
@@ -187,9 +189,8 @@ def test_complete_goal_scope_reaches_every_execution_request_after_overflow(
                            json={"content": objective, "agent_mode": True})
     assert response.status_code == 200, response.text
     events = _events(response.text)
-    terminal = "message.completed" if recoverable else "message.failed"
-    assert any(event["type"] == terminal for event in events), response.text[-2000:]
-    assert provider.calls == (7 if recoverable else 6)
+    assert any(event["type"] == "message.completed" for event in events), response.text[-2000:]
+    assert provider.calls == 7
     assert any(event["type"] == "context.compaction.completed" for event in events)
     assert executed == ["call_1", "call_2", "call_3", "call_4", "call_5"]
     assert provider.summary_prompts
@@ -218,6 +219,12 @@ def test_irreducible_goal_scope_blocks_execution_instead_of_losing_constraints(
     assert any(event["type"] == "message.failed" for event in events), response.text
     assert "context_budget_exceeded" in response.text
     assert provider.calls == 0 and executed == []
+    assert not provider.summary_prompts
+    failed = next(e for e in events if e["type"] == "message.failed")
+    with SessionLocal() as db:
+        saved = db.get(Message, failed["message_id"])
+        assert saved.provider_trace["last_error"]["code"] == "context_budget_exceeded"
+        assert saved.provider_trace["last_error"]["kind"] == "context_limit"
 
 
 def test_context_usage_includes_tool_definitions_and_090_default_ratio(
@@ -367,7 +374,7 @@ def test_reactive_overflow_compact_recovers_without_reexecuting_tools(
 def test_proactive_in_loop_microcompact_and_split_turn_on_tight_budget(
     client, register_user, auth_headers, monkeypatch
 ):
-    # Context window 6_000 (input_budget = 3_952): microcompact triggers at ~2_173, split-turn at ~3_082
+    # The effective threshold is 90% of the 6,000-token window.
     provider = CompactionTestProvider(
         context_window_tokens=6_000,
         tool_rounds=8,
@@ -393,3 +400,76 @@ def test_proactive_in_loop_microcompact_and_split_turn_on_tight_budget(
         assert all(any(item["role"] == "system" for item in request) for request in provider.histories)
         assert all(item["role"] == "user" for request in provider.histories for item in request
                    if (item.get("content") or "").startswith(IN_LOOP_SUMMARY_PREFIX))
+
+
+def test_old_turns_are_summarized_only_at_threshold_and_reused_after_reload(
+    client, register_user, auth_headers, monkeypatch
+):
+    provider = CompactionTestProvider(context_window_tokens=100_000, capabilities={"chat_compaction_ratio": 0.9})
+    provider.max_output_tokens = 100_000
+    _install_provider(monkeypatch, provider)
+    headers, sid = _start_session(client, register_user, auth_headers)
+
+    def ask(content):
+        response = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
+                               json={"content": content, "agent_mode": False})
+        events = _events(response.text)
+        assert any(event["type"] == "message.completed" for event in events), response.text[-800:]
+        return events
+
+    ask("ORIGINAL " + "天" * 15000 + " KEEP_THIS_TAIL")
+    with SessionLocal() as db:
+        first = db.scalar(select(Message).where(Message.session_id == sid, Message.role == "user"))
+        db.add(ContextSummary(workspace_id=first.workspace_id, session_id=sid, version=1, kind="background",
+               source_message_ids=[first.id], source_hash=ChatService._hash(f"{first.id}:{first.content}"),
+               summary="BACKGROUND_ONLY", estimated_tokens_before=15000, estimated_tokens_after=5))
+        db.commit()
+    ask("recent original")
+    assert not provider.summary_prompts
+    assert "KEEP_THIS_TAIL" in str(provider.histories[-1]) and "BACKGROUND_ONLY" not in str(provider.histories[-1])
+    status = client.get(f"/api/v1/sessions/{sid}/context-usage?agent_mode=false", headers=headers).json()
+    assert status["compaction_threshold_tokens"] == status["pre_turn_threshold_tokens"] == 90000
+    assert status["compacted_message_count"] == 0
+    provider.capabilities["chat_compaction_ratio"] = 0.12
+    # Retry the database transaction without repeating the summary API call.
+    import sqlite3
+    from sqlalchemy.exc import OperationalError
+
+    original = ChatService._apply_first_message_title_fallback
+    attempts = []
+
+    def transient_lock(service, session, content):
+        attempts.append(content)
+        if len(attempts) == 1:
+            raise OperationalError(None, None, sqlite3.OperationalError("database is locked"))
+        return original(service, session, content)
+
+    monkeypatch.setattr(ChatService, "_apply_first_message_title_fallback", transient_lock)
+    ask("current original")
+    assert attempts == ["current original", "current original"]
+    assert len(provider.summary_prompts) == 1
+    assert "KEEP_THIS_TAIL" in provider.summary_prompts[0] and "recent original" not in provider.summary_prompts[0]
+    ask("after reload")
+    assert len(provider.summary_prompts) == 1
+    replay = str(provider.histories[-1])
+    assert "compacted test summary" in replay and "KEEP_THIS_TAIL" not in replay
+    assert "recent original" in replay and "current original" in replay
+    with SessionLocal() as db:
+        assert len(db.scalars(select(Message).where(Message.session_id == sid)).all()) == 8
+        summary = db.scalar(select(ContextSummary).where(ContextSummary.session_id == sid, ContextSummary.kind == "model"))
+        assert len(summary.source_message_ids) == 2
+
+
+def test_first_turn_reduces_output_if_upstream_tokenizer_overflows(client, register_user, auth_headers, monkeypatch):
+    provider = CompactionTestProvider(context_window_tokens=100_000, overflow_on_round=1)
+    provider.max_output_tokens = 100_000
+    _install_provider(monkeypatch, provider)
+    headers, sid = _start_session(client, register_user, auth_headers)
+    response = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
+                           json={"content": "请解释晚霞", "agent_mode": True})
+    assert any(e["type"] == "message.completed" for e in _events(response.text))
+    assert not provider.summary_prompts
+    assert provider.calls == 2
+    assert provider.histories[0] == provider.histories[1]
+    assert provider.output_limits[1] < provider.output_limits[0]
+    assert provider.max_output_tokens == 100_000

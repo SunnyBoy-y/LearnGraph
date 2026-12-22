@@ -383,3 +383,58 @@ def test_file_metadata_summary_with_optional_chunks():
     metadata = _extract_offload_metadata(json.dumps(payload))
     assert metadata["summary"] == "menu.png (2 chunks)"
     assert metadata["locators"] == ["a", "b"]
+
+
+def test_summary_slices_reach_the_tail_and_discard_partial_results():
+    from app.services.context_compaction import summarize_transcript
+    from app.services.token_estimate import estimate_tokens
+
+    transcript = "first correction\n" + "长" * 26000 + "\nFINAL_CONSTRAINT"
+    prompts = []
+
+    def summarize(prompt):
+        assert estimate_tokens(prompt) <= 8000
+        if prompts:
+            assert f"state-{len(prompts)}" in prompt
+        prompts.append(prompt)
+        return f"state-{len(prompts)}"
+
+    result = summarize_transcript(transcript, summarize=summarize, input_budget=8000, base_summary="initial")
+    assert len(prompts) > 2 and result == f"state-{len(prompts)}"
+    assert "initial" in prompts[0] and "first correction" in prompts[0]
+    assert "FINAL_CONSTRAINT" in prompts[-1]
+    assert sum(p.count("长") for p in prompts) == 26000
+    failed = summarize_transcript(transcript, summarize=lambda p: "" if "FINAL_CONSTRAINT" in p else "partial",
+                                  input_budget=8000)
+    assert failed == ""
+
+
+def test_failed_summary_does_not_replace_history_or_current_user_request():
+    messages = [ProviderChatMessage("system", "policy"),
+                ProviderChatMessage("user", "A" * 8000),
+                ProviderChatMessage("assistant", "B" * 8000),
+                ProviderChatMessage("user", "KEEP_ACTIVE_REQUEST")]
+    result, stats = compact_in_loop_provider_messages(
+        messages, keep_tail_tokens=500, summary_fn=lambda *_: "", preserve_latest_user=True,
+    )
+    assert result == messages and not stats.compacted
+    assert stats.summary_kind == "summary_failed"
+
+
+def test_separate_summary_uses_only_verified_prefix_and_ignores_stale_edits():
+    from app.services.chat import ChatService
+    from unittest.mock import Mock
+
+    service = object.__new__(ChatService)
+    service.db = Mock()
+    service.workspace_id = "workspace"
+    service.model_provider = SimpleNamespace(available=True, supports_sync_compaction=True)
+    service._summarize_older_with_model = Mock(return_value="new summary")
+    older = [SimpleNamespace(id="a", content="prior", parts=[]), SimpleNamespace(id="b", content="fresh", parts=[])]
+    service.db.scalar.return_value = SimpleNamespace(
+        summary="old summary", source_message_ids=["a"], source_hash=service._hash("a:prior"))
+    assert service._compose_context_summary_text("session", older, allow_model_fallback=True) == ("new summary", "model")
+    service._summarize_older_with_model.assert_called_once_with(older[1:], base_summary="old summary", focus="")
+    older[0].content = "edited"
+    service._compose_context_summary_text("session", older, allow_model_fallback=True)
+    service._summarize_older_with_model.assert_called_with(older, base_summary="", focus="")

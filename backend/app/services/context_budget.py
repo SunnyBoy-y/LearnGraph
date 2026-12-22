@@ -1,17 +1,12 @@
-"""Unified, provider-agnostic Context Budget Manager for LearnGraph Harness.
-
-Computes exact pre-request token budgets across system prompts, tool
-definitions, conversation history, task state, output reserve, reasoning
-reserve, and safety margin. Enforces tiered actions (normal -> offload ->
-compact -> checkpoint -> hard block) before any LLM provider request is sent
-and dynamically clamps document tool read budgets to the remaining window.
-"""
+"""Estimate input first, then fit a single generation into the remaining window."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 from app.core.errors import AppError
+from app.providers.model_options import ModelCallOptions
 from app.providers.ports.model import ProviderChatMessage
 from app.services.context_compaction import (
     estimate_provider_messages_tokens,
@@ -19,19 +14,54 @@ from app.services.context_compaction import (
 )
 
 
+def chat_output_limit(provider) -> int:
+    capabilities = getattr(provider, "capabilities", None)
+    declared = capabilities.get("chat_max_output_tokens") if isinstance(capabilities, dict) else None
+    limit = int(declared or getattr(provider, "max_output_tokens", None) or 4_000)
+    options = getattr(provider, "call_options", None)
+    if isinstance(options, ModelCallOptions):
+        for name in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            value = options.provider_options.get(name)
+            if isinstance(value, int) and value > 0:
+                limit = min(limit, value)
+    return max(1, limit)
+
+
+@contextmanager
+def request_output_limit(provider, limit: int):
+    """Scope the wire cap to one invocation of the turn-local adapter, including lazy streams."""
+    previous = getattr(provider, "max_output_tokens", None)
+    options = getattr(provider, "call_options", None)
+    if isinstance(options, ModelCallOptions):
+        overrides = dict(options.provider_options)
+        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            if key in overrides:
+                overrides[key] = limit
+        if overrides != options.provider_options:
+            provider.call_options = replace(options, provider_options=overrides)
+    provider.max_output_tokens = limit
+    try:
+        yield
+    finally:
+        if previous is None:
+            del provider.max_output_tokens
+        else:
+            provider.max_output_tokens = previous
+        if isinstance(options, ModelCallOptions):
+            provider.call_options = options
+
+
 @dataclass(frozen=True, slots=True)
 class ContextBudgetPolicy:
     """Configurable occupancy thresholds and default caps."""
 
-    offload_ratio: float = 0.60
-    compact_ratio: float = 0.75
-    checkpoint_ratio: float = 0.85
-    hard_limit_ratio: float = 1.00
-    safety_margin_ratio: float = 0.10
-    min_safety_margin_tokens: int = 512
+    compact_ratio: float = 0.90
     default_output_reserve_tokens: int = 4_000
     default_single_read_cap_tokens: int = 8_000
     reduced_retrieval_factor: float = 0.50
+
+    def threshold(self, window: int) -> int:
+        return max(1, int(round(window * self.compact_ratio, 8)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +82,7 @@ class ContextBudgetSnapshot:
     available_document_tokens: int
     recommended_read_tokens: int
     occupancy_ratio: float
-    tier: str  # normal | offload | compact | checkpoint | exceeded
+    tier: str  # normal | compact | exceeded
     allow_send: bool
 
     def to_dict(self) -> dict[str, Any]:
@@ -64,6 +94,7 @@ class ContextBudgetSnapshot:
             "history_tokens": self.history_tokens,
             "task_state_tokens": self.task_state_tokens,
             "output_reserve_tokens": self.output_reserve_tokens,
+            "max_output_tokens": self.output_reserve_tokens,
             "reasoning_reserve_tokens": self.reasoning_reserve_tokens,
             "safety_margin_tokens": self.safety_margin_tokens,
             "current_input_tokens": self.current_input_tokens,
@@ -92,48 +123,35 @@ class ContextBudgetManager:
         reasoning_budget_tokens: int = 0,
         task_state_tokens: int = 0,
     ) -> ContextBudgetSnapshot:
-        window = max(2_048, int(context_window_tokens or 32_000))
+        window = max(1, int(context_window_tokens or 32_000))
         tool_tokens = estimate_tool_definitions_tokens(tool_definitions)
 
         system_messages = [m for m in messages if m.role == "system"]
         non_system_messages = [m for m in messages if m.role != "system"]
-        system_tokens = estimate_provider_messages_tokens(system_messages)
-        history_tokens = estimate_provider_messages_tokens(non_system_messages)
+        system_tokens = estimate_provider_messages_tokens(system_messages) if system_messages else 0
+        history_tokens = estimate_provider_messages_tokens(non_system_messages) if non_system_messages else 0
         system_and_tools = system_tokens + tool_tokens
         task_tokens = max(0, int(task_state_tokens or 0))
 
-        # Cap reserves so small-window models still retain usable input room.
-        default_output = min(self.policy.default_output_reserve_tokens, max(512, window // 4))
-        output_reserve = (
-            int(max_output_tokens)
-            if max_output_tokens is not None and max_output_tokens > 0
-            else default_output
-        )
-        reasoning_reserve = min(max(0, int(reasoning_budget_tokens or 0)), window // 3)
-        safety_margin = max(
-            self.policy.min_safety_margin_tokens,
-            int(window * self.policy.safety_margin_ratio),
-        )
-        # Never scale down a declared reserve independently of the wire cap.
-        total_reserves = output_reserve + reasoning_reserve + safety_margin
-        max_input_tokens = max(0, window - total_reserves)
+        # The configured output ceiling is not a reservation. Recompute this
+        # allowance after each tool result and each successful compaction.
+        reasoning_reserve = max(0, int(reasoning_budget_tokens or 0))
+        max_input_tokens = max(0, window - reasoning_reserve)
         current_input_tokens = system_and_tools + history_tokens + task_tokens
         occupancy_ratio = current_input_tokens / float(max(1, max_input_tokens))
-        available_document_tokens = max(0, max_input_tokens - current_input_tokens)
+        room = max(0, max_input_tokens - current_input_tokens)
+        output_reserve = min(room, int(max_output_tokens or self.policy.default_output_reserve_tokens))
+        available_document_tokens = max(0, room - 1)
 
-        if occupancy_ratio > self.policy.hard_limit_ratio:
+        if output_reserve <= 0:
             tier = "exceeded"
-        elif occupancy_ratio >= self.policy.checkpoint_ratio:
-            tier = "checkpoint"
-        elif occupancy_ratio >= self.policy.compact_ratio:
+        elif current_input_tokens >= self.policy.threshold(max_input_tokens):
             tier = "compact"
-        elif occupancy_ratio >= self.policy.offload_ratio:
-            tier = "offload"
         else:
             tier = "normal"
 
         recommended = min(self.policy.default_single_read_cap_tokens, available_document_tokens)
-        if tier in {"compact", "checkpoint"}:
+        if tier == "compact":
             recommended = int(recommended * self.policy.reduced_retrieval_factor)
         if tier == "exceeded":
             recommended = 0
@@ -147,14 +165,14 @@ class ContextBudgetManager:
             task_state_tokens=task_tokens,
             output_reserve_tokens=output_reserve,
             reasoning_reserve_tokens=reasoning_reserve,
-            safety_margin_tokens=safety_margin,
+            safety_margin_tokens=0,
             current_input_tokens=current_input_tokens,
             max_input_tokens=max_input_tokens,
             available_document_tokens=available_document_tokens,
             recommended_read_tokens=max(0, recommended),
             occupancy_ratio=occupancy_ratio,
             tier=tier,
-            allow_send=(occupancy_ratio <= self.policy.hard_limit_ratio),
+            allow_send=output_reserve > 0,
         )
 
     def clamp_tool_budget(
@@ -172,7 +190,7 @@ class ContextBudgetManager:
         if snapshot.available_document_tokens <= 0:
             return 0
         dynamic_cap = snapshot.available_document_tokens
-        if snapshot.tier in {"compact", "checkpoint"}:
+        if snapshot.tier == "compact":
             dynamic_cap = max(1, int(dynamic_cap * self.policy.reduced_retrieval_factor))
         return min(target, dynamic_cap)
 
@@ -183,6 +201,7 @@ class ContextBudgetManager:
             raise AppError(
                 409,
                 "context_budget_exceeded",
-                "当前请求上下文预计超过模型安全预算上限，已在发送前拦截。请先压缩上下文或缩小单次文档读取范围。",
+                f"预计输入 {snapshot.current_input_tokens:,} tokens，窗口 {snapshot.context_window_tokens:,}，"
+                f"其中工具定义占 {snapshot.tool_definition_tokens:,}。已无回答空间，请缩短输入或切换更大窗口。",
                 snapshot.to_dict(),
             )

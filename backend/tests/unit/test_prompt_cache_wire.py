@@ -45,13 +45,14 @@ def test_chat_prefix_survives_provider_recreation_and_turn_changes(monkeypatch, 
         else:
             provider = OpenAIResponsesProvider(**kwargs, base_url="https://api.openai.com/v1")
         service = ChatService(None, "workspace", actor_id, provider, settings=Settings(_env_file=None))
-        monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal"))
+        monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal", context_capsule={}, title="Fixture", id="session"))
         monkeypatch.setattr(service, "_session_timeline", lambda *_: [])
         monkeypatch.setattr(service, "_latest_prefix_summary", lambda *_: None)
         monkeypatch.setattr(service, "_structured_history_messages", lambda *_, **__: history)
         monkeypatch.setattr(service, "_style_instruction_parts", lambda: ("stable persona", state["style"]))
         monkeypatch.setattr(service, "_authorized_context", lambda *_, **__: f"retrieval: {question}")
         monkeypatch.setattr(service, "_build_v2_memory_context", lambda *_, **__: (None, {}))
+        monkeypatch.setattr(service, "_is_im_channel_session", lambda *_: False)
         messages, _ = service._build_structured_messages(session_id, question)
         list(provider.stream_chat(messages))
         assert provider.last_usage["cached_input_tokens"] == 1024
@@ -163,7 +164,7 @@ def test_live_working_state_does_not_interrupt_compacted_history(monkeypatch):
     service = ChatService(None, "workspace", "user", None, settings=Settings(_env_file=None))
     state = {"note": "old state"}
     history = [ProviderChatMessage("user", "prior question"), ProviderChatMessage("assistant", "prior answer")]
-    monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal"))
+    monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal", context_capsule={}, title="Fixture", id="session"))
     monkeypatch.setattr(service, "_session_timeline", lambda *_: [])
     monkeypatch.setattr(service, "_latest_prefix_summary", lambda *_: (SimpleNamespace(summary="durable summary"), set()))
     monkeypatch.setattr(service, "_structured_history_messages", lambda *_, **__: history)
@@ -171,6 +172,7 @@ def test_live_working_state_does_not_interrupt_compacted_history(monkeypatch):
     monkeypatch.setattr(service, "_style_instruction_parts", lambda: ("stable policy", ""))
     monkeypatch.setattr(service, "_authorized_context", lambda *_, **__: "")
     monkeypatch.setattr(service, "_build_v2_memory_context", lambda *_, **__: (None, {}))
+    monkeypatch.setattr(service, "_is_im_channel_session", lambda *_: False)
 
     first, _ = service._build_structured_messages("session", "first question")
     state["note"] = "new state"
@@ -193,12 +195,13 @@ def test_relay_replays_durable_user_time_and_preserves_private_evidence_boundary
             model_id="gpt-6.2-sol", api_key="fixture",
             capabilities={"prompt_cache_replay_turn_time": True} if replay_time else None)
         service = ChatService(None, "workspace", "user", provider, settings=Settings(_env_file=None))
-        monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal"))
+        monkeypatch.setattr(service.sessions, "require", lambda *_: SimpleNamespace(session_kind="normal", context_capsule={}, title="Fixture", id="session"))
         monkeypatch.setattr(service, "_session_timeline", lambda *_: timeline)
         monkeypatch.setattr(service, "_latest_prefix_summary", lambda *_: None)
         monkeypatch.setattr(service, "_style_instruction_parts", lambda: ("stable policy", ""))
         monkeypatch.setattr(service, "_authorized_context", lambda *_, **__: evidence)
         monkeypatch.setattr(service, "_build_v2_memory_context", lambda *_, **__: (None, {}))
+        monkeypatch.setattr(service, "_is_im_channel_session", lambda *_: False)
         service.prompt_timezone = "Asia/Shanghai"
         messages, _ = service._build_structured_messages(scope, question, user_sent_at=when)
         return provider._response_chat_context(messages)["input"]

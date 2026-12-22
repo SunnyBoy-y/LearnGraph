@@ -443,12 +443,6 @@ def validate_model_capability_update(payload: dict[str, Any]) -> dict[str, Any]:
     context_confidence = str(payload.get("context_window_confidence") or "").strip() or (
         "confirmed" if context_source in {"provider", "official_catalog"} else "unknown"
     )
-    if context_source == "conservative_default":
-        context_limit_tokens = min(
-            context_limit_tokens,
-            max(8_000, context_window_tokens - max_output_tokens - 8_192),
-        )
-
     try:
         chat_compaction_ratio = float(payload.get("chat_compaction_ratio", 0.9))
         agent_compaction_ratio = float(payload.get("agent_compaction_ratio", 0.9))

@@ -670,6 +670,9 @@ def model_provider_for_workspace(
             "image_input_mode": image_mode,
             "context_window_tokens": context_window_tokens,
             "context_limit_tokens": context_limit_tokens,
+            # Chat sizes its output after assembling each prompt. Keep the
+            # conservative static cap for independent structured generators.
+            "chat_max_output_tokens": int(effective_model_capabilities.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS),
             "max_output_tokens": common["max_output_tokens"],
         }
         try:

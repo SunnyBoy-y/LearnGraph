@@ -93,6 +93,7 @@ function inferKind(
   combinedText: string,
   statusCode: number | null,
 ): TurnErrorKind {
+  if (input.code === "context_budget_exceeded") return "context_limit";
   if (input.kind && VALID_KINDS.has(input.kind as TurnErrorKind)) {
     return input.kind as TurnErrorKind;
   }

@@ -562,7 +562,7 @@ def get_session_context_summary(
         .where(
             ContextSummary.workspace_id == context.workspace_id,
             ContextSummary.session_id == session_id,
-            ContextSummary.kind == "model",
+            ContextSummary.kind.in_(("model", "background")),
         )
         .order_by(ContextSummary.version.desc())
         .limit(1)

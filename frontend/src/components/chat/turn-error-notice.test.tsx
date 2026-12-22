@@ -9,6 +9,7 @@ describe("turn-error classification and TurnErrorNotice", () => {
     expect(classifyTurnError({ kind: "auth", statusCode: 401, message: "bad key" }).primaryAction).toBe(
       "open_provider_settings",
     );
+    expect(classifyTurnError({ kind: "bad_request", code: "context_budget_exceeded", statusCode: 409 }).kind).toBe("context_limit");
     expect(classifyTurnError("HTTP 429 · rate_limit · Too Many Requests").kind).toBe("rate_limit");
     expect(
       classifyTurnError({ message: "maximum context length exceeded", statusCode: 400 }).kind,

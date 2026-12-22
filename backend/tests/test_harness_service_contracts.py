@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.domain.models import SandboxAgentTask, SandboxJob
+from app.domain.models import Message, SandboxAgentTask, SandboxJob
 from app.domain.schemas.sandbox import SandboxAgentSubagentRequest
 from app.services.mcp_skills import MCPAndSkillService, SKILL_READ_MAX_CONTENT_CHARS
 from app.services.sandbox_scheduler import SandboxSchedulerService
@@ -19,6 +19,7 @@ class SubagentCreationTests(unittest.TestCase):
 
     def setUp(self):
         access.SubagentAccessTests.setUp(self)
+        Message.__table__.create(self.engine)
         self.service.settings = SimpleNamespace(
             sandbox_subagent_enabled=True, sandbox_subagent_max_rounds=12,
             sandbox_subagent_max_seconds=300, sandbox_subagent_default_max_tokens=20000,

@@ -16,6 +16,12 @@ Unicode true
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTALL_KEY}"
 
+VIProductVersion "${PRODUCT_VERSION}.0"
+VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT_NAME}"
+VIAddVersionKey /LANG=1033 "FileDescription" "LearnGraph Windows x64 Installer"
+VIAddVersionKey /LANG=1033 "FileVersion" "${PRODUCT_VERSION}.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "LearnGraph contributors"
 Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT_EXE}"
 RequestExecutionLevel user

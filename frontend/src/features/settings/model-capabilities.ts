@@ -141,10 +141,7 @@ export function clampCompactionPercent(value: number): number {
 // Preview unsaved edits with the same output headroom and safety margin as
 // clamp_max_output_tokens and ContextBudgetManager.evaluate in the backend.
 export function previewInputBudget(capabilities: ProviderModelCapabilities): number {
-  const window = Math.min(capabilities.context_limit_tokens, capabilities.context_window_tokens);
-  const headroom = Math.max(Math.min(12_288, Math.floor(window / 2)), Math.floor(window / 4));
-  const output = Math.min(capabilities.max_output_tokens, Math.max(1, window - headroom));
-  return Math.max(0, window - output - Math.max(512, Math.floor(window * 0.1)));
+  return Math.min(capabilities.context_limit_tokens, capabilities.context_window_tokens);
 }
 
 export function capabilityContextError(capabilities: ProviderModelCapabilities): string | null {
@@ -153,14 +150,14 @@ export function capabilityContextError(capabilities: ProviderModelCapabilities):
     capabilities.context_window_tokens < 8_000 ||
     capabilities.context_window_tokens > 10_000_000
   ) {
-    return translateUi("最大输入上下文必须在 8,000 到 10,000,000 tokens 之间", "Maximum input context must be between 8,000 and 10,000,000 tokens");
+    return translateUi("上下文窗口必须在 8,000 到 10,000,000 tokens 之间", "Maximum input context must be between 8,000 and 10,000,000 tokens");
   }
   if (
     !Number.isFinite(capabilities.max_output_tokens) ||
     capabilities.max_output_tokens < 1 ||
     capabilities.max_output_tokens > 1_000_000
   ) {
-    return translateUi("最大输出上下文必须在 1 到 1,000,000 tokens 之间", "Maximum output context must be between 1 and 1,000,000 tokens");
+    return translateUi("单次最大输出必须在 1 到 1,000,000 tokens 之间", "Maximum output context must be between 1 and 1,000,000 tokens");
   }
   if (
     capabilities.chat_compaction_ratio < 0.1 ||

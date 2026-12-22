@@ -6,7 +6,7 @@ on:
       version:
         description: Existing stable release tag to complete
         required: true
-        default: v0.8.5
+        default: v0.8.6
   release:
     types: [published]
 
@@ -182,5 +182,5 @@ jobs:
         run: |
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
           python scripts/docker-release.py --source .release-source --version "$RELEASE_TAG" --image "$image" --output "$RUNNER_TEMP/bundle"
-          sed "s/v0.8.5/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
+          sed "s/v0.8.6/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bundle/docker-compose.yml" "$RUNNER_TEMP/bundle/VERSION" "$RUNNER_TEMP/bundle/NAS_INSTALL.md" --clobber

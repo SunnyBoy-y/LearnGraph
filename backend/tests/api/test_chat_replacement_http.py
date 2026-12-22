@@ -76,7 +76,7 @@ def test_retry_keeps_preexisting_older_history(
 def test_edit_resends_in_place_without_creating_a_branch(
     client, register_user, auth_headers, stub_chat_service, monkeypatch, without_answer
 ):
-    from conftest import StubModelProvider
+    from model_stub import StubModelProvider
 
     prompts = []
     def stream_answer(self, prompt):

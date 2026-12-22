@@ -11,7 +11,7 @@ from __future__ import annotations
 import threading
 import time
 
-from conftest import StubModelProvider
+from model_stub import StubModelProvider
 
 
 def _create_session(client, headers):

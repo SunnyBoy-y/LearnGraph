@@ -23,9 +23,9 @@ describe('model parameter drafts', () => {
     } })
     const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ provider_id: provider.id, model_id: 'a/b', capabilities: {} })
     renderWithProviders(<ModelOverrideDialog provider={provider} modelId="a/b" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(3333))
-    expect(screen.getAllByText(/170,300 tokens/)).toHaveLength(2)
-    expect(screen.getAllByText(/204,360 tokens/)).toHaveLength(2)
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '单次最大输出' })).toHaveValue(3333))
+    expect(screen.getAllByText(/230,400 tokens/)).toHaveLength(2)
+    expect(screen.queryByText(/轮前预检/)).toBeNull()
     fireEvent.click(screen.getByRole('switch', { name: '支持原生音频输入' }))
     fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
     await waitFor(() => expect(put).toHaveBeenCalledWith('/providers/provider-a/model-capabilities?model_id=a%2Fb', expect.objectContaining({
@@ -33,14 +33,27 @@ describe('model parameter drafts', () => {
     })))
   })
 
+  it('keeps the 90% trigger independent of the output ceiling on a 100k window', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ capabilities: {
+      context_window_tokens: 100000, context_limit_tokens: 100000, max_output_tokens: 100000,
+    } })
+    renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
+    expect(await screen.findAllByText(/90,000 tokens/)).toHaveLength(2)
+    fireEvent.change(screen.getByRole('spinbutton', { name: '单次最大输出' }), { target: { value: '4096' } })
+    expect(screen.getAllByText(/90,000 tokens/)).toHaveLength(2)
+    fireEvent.click(screen.getAllByRole('button', { name: '80%' })[0])
+    expect(screen.getByText(/80,000 tokens/)).toBeVisible()
+    expect(screen.getByText(/90,000 tokens/)).toBeVisible()
+  })
+
   it('restores automatic configuration without pinning a full catalog snapshot', async () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({ capabilities: { capability_source: 'user_declared', max_output_tokens: 3333 } })
       .mockResolvedValue({ capabilities: { max_output_tokens: 8192 } })
     const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ provider_id: provider.id, model_id: 'model-a', capabilities: {} })
     renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(3333))
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '单次最大输出' })).toHaveValue(3333))
     fireEvent.click(screen.getByRole('button', { name: '恢复自动更新' }))
-    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '最大输出上下文' })).toHaveValue(8192))
+    await waitFor(() => expect(screen.getByRole('spinbutton', { name: '单次最大输出' })).toHaveValue(8192))
     fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
     await waitFor(() => expect(put).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ override_fields: [] })))
   })
@@ -57,7 +70,7 @@ describe('model parameter drafts', () => {
     }))
     const saved = vi.fn()
     renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={saved} onClose={() => {}} />)
-    const input = await screen.findByRole('spinbutton', { name: '最大输入上下文' })
+    const input = await screen.findByRole('spinbutton', { name: '上下文窗口' })
     await waitFor(() => expect(input).toHaveValue(256000))
     for (const value of edits) fireEvent.change(input, { target: { value } })
     fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
@@ -71,7 +84,7 @@ describe('model parameter drafts', () => {
     vi.mocked(apiClient.get).mockResolvedValue({ provider_id: provider.id, model_id: 'model-a', capabilities: { context_window_tokens: 32000, context_limit_tokens: 0, max_output_tokens: 1000 } })
     const put = vi.spyOn(apiClient, 'put').mockResolvedValue({ provider_id: provider.id, model_id: 'model-a', capabilities: {} })
     renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
-    const input = await screen.findByRole('spinbutton', { name: '最大输入上下文' })
+    const input = await screen.findByRole('spinbutton', { name: '上下文窗口' })
     await waitFor(() => expect(input).toHaveValue(32000))
     fireEvent.click(screen.getByRole('button', { name: '保存该模型配置' }))
     await waitFor(() => expect(put).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ context_window_tokens: 32000, context_limit_tokens: 32000 })))
@@ -80,7 +93,7 @@ describe('model parameter drafts', () => {
   it('does not submit an unfinished context value below the minimum', async () => {
     const put = vi.spyOn(apiClient, 'put')
     renderWithProviders(<ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={() => {}} />)
-    const input = await screen.findByRole('spinbutton', { name: '最大输入上下文' })
+    const input = await screen.findByRole('spinbutton', { name: '上下文窗口' })
     await waitFor(() => expect(input).toHaveValue(256000))
     fireEvent.change(input, { target: { value: '1000' } })
     fireEvent.submit(input.closest('form')!)
@@ -93,7 +106,7 @@ describe('model parameter drafts', () => {
     const result = renderWithProviders(<SettingsDirtyContext.Provider value={register}><TooltipProvider>
       <ModelOverrideDialog provider={provider} modelId="model-a" globalOverrideOn={false} onSaved={() => {}} onClose={close}/>
     </TooltipProvider></SettingsDirtyContext.Provider>)
-    const input = await screen.findByRole('spinbutton', { name: '最大输出上下文' })
+    const input = await screen.findByRole('spinbutton', { name: '单次最大输出' })
     await waitFor(() => expect(input).toHaveValue(1000))
     fireEvent.change(input, { target: { value: '2000' } })
     await waitFor(() => expect(register).toHaveBeenLastCalledWith('model-parameters-provider-a-model-a', true))

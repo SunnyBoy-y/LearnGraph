@@ -168,7 +168,7 @@ jobs:
   macos-desktop:
     name: macOS native desktop
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       NLTK_DATA: ${{ github.workspace }}/docker/nltk_data
     defaults:

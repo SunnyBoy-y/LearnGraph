@@ -173,19 +173,31 @@ def test_summary_and_thinking_fallback():
     assert not rejected_thinking_option(ProviderHTTPError("invalid schema", status_code=400))
     assert rejected_thinking_option(ProviderHTTPError("unknown enable_thinking", status_code=400))
     service = object.__new__(ChatService)
-    provider = MagicMock(available=True, provider_type="test", supports_sync_compaction=False)
+    class SummaryProvider:
+        available = True
+        provider_type = "test"
+        provider_id = "test"
+        remote_capability = True
+        supports_sync_compaction = False
+        last_usage = {"input_tokens": 999, "output_tokens": 7}
+
+        def stream_chat(self, messages):
+            self.last_usage = {"input_tokens": 123, "output_tokens": 50}
+            yield ProviderStreamEvent("text_delta", content="summary")
+            yield ProviderStreamEvent("completed")
+
+    provider = SummaryProvider()
     service.model_provider, service.billing = provider, MagicMock()
     assert not service._can_sync_model_summarize()
     assert not service._summarize_prompt_with_model("test")
     provider.supports_sync_compaction = True
-    provider.last_usage = {"input_tokens": 123, "output_tokens": 50}
-    provider.stream_chat.return_value = [ProviderStreamEvent("text_delta", content="summary"), ProviderStreamEvent("completed")]
     assert service._summarize_prompt_with_model("test") == "summary"
+    assert provider.last_usage["input_tokens"] == 999
     assert service.billing.preflight_model_call.call_args.kwargs["feature"] == "context_summary"
     assert service.billing.record_usage.call_args.kwargs["input_tokens"] == 123
 
 
-@pytest.mark.parametrize(("configured", "effective"), [(0.1, 0.1), (0.75, 0.75), (0.95, 0.75), (1, 0.75)])
+@pytest.mark.parametrize(("configured", "effective"), [(0.1, 0.1), (0.75, 0.75), (0.95, 0.95), (1, 1)])
 def test_status_matches_loop_threshold_and_quotes_include_tools(configured, effective):
     service = object.__new__(ChatService)
     service.model_provider = NS(

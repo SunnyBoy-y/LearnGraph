@@ -252,7 +252,7 @@ def guarded_session_job(kind):
             else:
                 latest = db.scalar(select(ContextSummary).where(
                     ContextSummary.workspace_id == workspace.id, ContextSummary.session_id == session_id,
-                    ContextSummary.kind == 'model').order_by(ContextSummary.version.desc()).limit(1))
+                    ContextSummary.kind.in_(('model', 'background'))).order_by(ContextSummary.version.desc()).limit(1))
                 # Success changes version; failures cannot reset on each appended turn.
                 first = db.execute(select(Message.id, Message.content).where(Message.workspace_id == workspace.id,
                     Message.session_id == session_id, Message.status == 'completed')

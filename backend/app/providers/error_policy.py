@@ -79,7 +79,7 @@ def classify_provider_error(error: BaseException) -> dict[str, Any]:
     if status_code in {429, 529} or _RATE_LIMIT_RE.search(combined):
         return {"kind": "rate_limit", "status_code": status_code, "retryable": True}
 
-    if status_code == 413 or _CONTEXT_LIMIT_RE.search(combined):
+    if code == "context_budget_exceeded" or status_code == 413 or _CONTEXT_LIMIT_RE.search(combined):
         return {"kind": "context_limit", "status_code": status_code, "retryable": False}
 
     if status_code is not None and status_code >= 500:

@@ -10,7 +10,7 @@ docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD:$PWD" -w "$PWD" \
   --entrypoint python3 \
-  ghcr.io/sunnyboy-y/learngraph:v0.8.5-updater \
+  ghcr.io/sunnyboy-y/learngraph:v0.8.6-updater \
   /opt/learngraph/install.py --host 192.168.1.100
 ~~~
 

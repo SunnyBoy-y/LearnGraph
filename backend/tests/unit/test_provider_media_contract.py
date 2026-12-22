@@ -153,12 +153,12 @@ def test_tool_rounds_share_one_upload_and_cleanup_on_cancel():
     assert provider._turn_video_files is None
 
 
-def test_window_reserve_matches_declared_output_cap():
+def test_effective_output_fits_remaining_window_without_starving_input():
     manager = ContextBudgetManager()
     snapshot = manager.evaluate([], context_window_tokens=128000, max_output_tokens=96000, task_state_tokens=45000)
-    assert not snapshot.allow_send
-    assert snapshot.output_reserve_tokens == 96000
-    assert manager.clamp_tool_budget(3000, default_cap=3000, snapshot=snapshot) == 0
+    assert snapshot.allow_send
+    assert snapshot.output_reserve_tokens == 83000
+    assert manager.clamp_tool_budget(3000, default_cap=3000, snapshot=snapshot) == 3000
 
 
 @pytest.mark.parametrize("agent_mode", [False, True])
@@ -230,3 +230,54 @@ def test_same_model_uses_supplier_record_without_requiring_prices(monkeypatch):
         assert caps["context_window_tokens"] == 16000 and not caps["supports_audio_input"]
         assert models_dev.lookup_model("other/shared") is None
     assert not qwen_model_defaults("kimi-k2.5")["supports_video_input"]
+
+
+def test_deepseek_100k_sends_all_tools_bills_wire_cap_and_isolates_summary():
+    from unittest.mock import MagicMock
+    from app.providers.model_options import ModelCallOptions
+    from app.providers.remote.deepseek import DeepSeekChatProvider
+
+    requests = []
+
+    def send(request):
+        requests.append(json.loads(request.read()))
+        return httpx.Response(200, text=(
+            'data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\n'
+            'data: {"choices":[],"usage":{"prompt_tokens":50,"completion_tokens":7}}\n\n'
+            'data: [DONE]\n\n'
+        ), headers={"content-type": "text/event-stream"})
+
+    provider = DeepSeekChatProvider(
+        provider_id="ds", model_id="deepseek-flash", base_url="https://api.deepseek.com", api_key="fixture",
+        context_window_tokens=100000, max_output_tokens=75000, transport=httpx.MockTransport(send),
+        capabilities={"chat_max_output_tokens": 100000, "agent_compaction_ratio": 0.90},
+        call_options=ModelCallOptions("off", None, "reasoning_effort", "model_native", True, {}),
+    )
+    service = object.__new__(ChatService)
+    service.model_provider, service.billing, service.db = provider, MagicMock(), MagicMock()
+    service.agent_tool_runtime = None
+    service._buffer_provider = lambda stream, cancelled: stream
+    service._release_write_lock_before_wait = lambda: None
+    tools = [{"type": "function", "function": {"name": f"tool_{i}", "description": "T" * 1360,
+              "parameters": {"type": "object", "properties": {}}}} for i in range(93)]
+    trace = {"agent_mode": True}
+    messages = [ProviderChatMessage("system", "约" * 3600), ProviderChatMessage("user", "解释晚霞")]
+    for feature in ("chat", "chat_retry"):
+        service._final_model_quote(messages, tools, feature, provider_trace=trace)
+        quote = service.billing.preflight_model_call.call_args.kwargs
+        events = list(service._stream_agent_chat(messages, tools=tools, session_id="s", provider_trace=trace))
+        wire = requests[-1]
+        assert any(event.type == "completed" for event in events)
+        assert len(wire["tools"]) == 93 and quote["estimated_input_tokens"] > 37000
+        assert wire["max_tokens"] == quote["estimated_output_tokens"] == 100000 - quote["estimated_input_tokens"]
+        assert provider.max_output_tokens == 75000
+        messages.append(ProviderChatMessage("user", "附" * 6000))
+    # The second input also includes the message's role and envelope.
+    assert requests[1]["max_tokens"] < requests[0]["max_tokens"] - 6000
+    main_usage = provider.last_usage
+    assert service._summarize_prompt_with_model("standalone") == "answer"
+    assert len(requests[-1]["messages"]) == 1 and "tools" not in requests[-1]
+    assert requests[-1]["max_tokens"] == 4096
+    assert provider.last_usage is main_usage and provider.call_options.native_web_search
+    assert service.billing.preflight_model_call.call_args.kwargs["estimated_output_tokens"] == 4096
+    provider.reset_transport()

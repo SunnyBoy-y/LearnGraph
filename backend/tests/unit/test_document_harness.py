@@ -110,7 +110,7 @@ def _store_and_index_file(
 
 def test_context_budget_manager_tiers_and_hard_block():
     mgr = ContextBudgetManager()
-    # Normal tier (<60%)
+    # Normal tier below the configured compaction threshold
     snap_normal = mgr.evaluate(
         [
             ProviderChatMessage(role="system", content="System prompt"),
@@ -124,7 +124,7 @@ def test_context_budget_manager_tiers_and_hard_block():
     assert snap_normal.recommended_read_tokens == 8_000
 
     # Exceeded tier (>100%) triggers hard block before sending to provider
-    huge_cjk = "测" * 26_000
+    huge_cjk = "测" * 30_000
     snap_exceeded = mgr.evaluate(
         [ProviderChatMessage(role="user", content=huge_cjk)],
         context_window_tokens=32_000,
@@ -139,7 +139,7 @@ def test_context_budget_manager_tiers_and_hard_block():
     assert exc.value.code == "context_budget_exceeded"
 
     # Tight budget dynamically clamps document tool max_tokens
-    tight_text = "测" * 19_500
+    tight_text = "测" * 29_500
     snap_compact = mgr.evaluate(
         [ProviderChatMessage(role="user", content=tight_text)],
         context_window_tokens=32_000,

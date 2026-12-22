@@ -872,7 +872,8 @@ class ContextSummary(Base, TimestampMixin, WorkspaceScopedMixin):
     session_id: Mapped[str] = mapped_column(ForeignKey("chat_sessions.id"), index=True)
     version: Mapped[int] = mapped_column(Integer)
     # 'mechanical'      — truncated concatenation written inline by chat compaction
-    # 'model'           — background LLM rolling summary (memory_enhancement)
+    # 'model'           — automatic chat or explicit user-requested summary
+    # 'background'      — memory digest, does not replace the live transcript
     # 'model_composite' — chat compaction that reused a model summary prefix
     kind: Mapped[str] = mapped_column(String(24), default="mechanical", index=True)
     source_message_ids: Mapped[list[str]] = mapped_column(JSON, default=list)

@@ -2615,7 +2615,7 @@ def extract_session_memories(
 
 
 # ---------------------------------------------------------------------------
-# Background rolling session summaries (ContextSummary kind='model')
+# Cache independent background memory summaries without evicting live chat history.
 # ---------------------------------------------------------------------------
 
 _SUMMARY_MIN_HISTORY_TOKENS = 6_000
@@ -2663,12 +2663,7 @@ def summarize_session_context(
     actor_id: str = "system:context-summary",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Roll the session's older turns into an LLM ContextSummary (kind='model').
-
-    Chat compaction then reuses the covered prefix verbatim and only falls
-    back to mechanical truncation for uncovered messages. Runs off the hot
-    path; a session below the size threshold is skipped cheaply.
-    """
+    """Build an optional background memory digest, separate from chat's compaction boundary."""
 
     config = load_enhancement_config(db, workspace.id)
     if not config["summarization"]["enabled"] and not force:
@@ -2720,7 +2715,7 @@ def summarize_session_context(
         .where(
             ContextSummary.workspace_id == workspace.id,
             ContextSummary.session_id == session_id,
-            ContextSummary.kind == "model",
+            ContextSummary.kind.in_(("model", "background")),
         )
         .order_by(ContextSummary.version.desc())
         .limit(1)
@@ -2868,7 +2863,7 @@ def summarize_session_context(
         workspace_id=workspace.id,
         session_id=session_id,
         version=version,
-        kind="model",
+        kind="model" if force else "background",
         source_message_ids=new_covered_ids,
         source_hash=source_hash,
         summary=summary_text,
