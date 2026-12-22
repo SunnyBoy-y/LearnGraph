@@ -106,6 +106,7 @@ function getRecord(scope: string): DraftRecord {
       if (legacy) fields.text = legacy
     }
   } catch { /* Private mode still has the in-memory draft. */ }
+  const synchronousFields = { ...fields }
   const missing: string[] = []
   if (fields.files) fields.files = revive(fields.files, missing)
   if (missing.length) fields.missingAttachments = missing
@@ -122,7 +123,11 @@ function getRecord(scope: string): DraftRecord {
         const missingFiles: string[] = []
         for (const [field, value] of Object.entries(saved.fields)) {
           if (record.changed.has(field)) continue
-          // JSON always has the most recent text; IndexedDB preserves actual File/Blob bytes.
+          // A refresh can interrupt the asynchronous disk write after JSON has
+          // already cleared the submitted draft. Only disk-owned binary fields
+          // may replace a field restored synchronously, including explicit blanks.
+          if (field !== 'files' && field !== 'queue' && Object.hasOwn(synchronousFields, field)) continue
+          if (field === 'files' && Array.isArray(synchronousFields.files) && !synchronousFields.files.length) continue
           record.fields[field] = field === 'files' ? revive(value, missingFiles)
             : field === 'queue' && Array.isArray(value) ? value.filter(isFieldRecord).map(item => ({ ...item, ...(item.saving ? { saving: false } : {}), files: revive(item.files, missingFiles) }))
             : value
@@ -215,9 +220,15 @@ export function promoteComposerScope(from: string, to: string, sessionId: string
   if (from === to) return
   const source = getRecord(from)
   const target = getRecord(to)
-  target.fields = { ...source.fields, ...target.fields,
+  // Hook defaults in the destination are not a competing draft. Move the
+  // visible draft and invalidate outstanding reads on both owners.
+  const movedFields = new Set([...Object.keys(source.fields), ...Object.keys(target.fields)])
+  target.fields = { ...source.fields,
     queue: ((source.fields.queue ?? []) as Array<Record<string, unknown>>).map(item => ({ ...item, sessionId })),
   }
-  target.updatedAt = Date.now(); persist(to, target); emit(to)
-  source.fields = {}; source.updatedAt = Date.now(); persist(from, source); emit(from)
+  for (const field of movedFields) { target.changed.add(field); source.changed.add(field) }
+  target.changed.add('queue'); source.changed.add('queue')
+  target.updatedAt = Math.max(Date.now(), source.updatedAt + 1, target.updatedAt + 1)
+  persist(to, target); emit(to)
+  source.fields = {}; source.updatedAt = target.updatedAt + 1; persist(from, source); emit(from)
 }

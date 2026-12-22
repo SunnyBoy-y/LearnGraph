@@ -1,0 +1,33 @@
+{
+  "scope": "Real chat canvas/storage; synthetic API and model stream; stale IndexedDB injected before real reload",
+  "results": [
+    {
+      "name": "desktop-new",
+      "width": 1440,
+      "draftAfterReload": "",
+      "sends": 1,
+      "errors": []
+    },
+    {
+      "name": "desktop-existing-next-draft",
+      "width": 1440,
+      "draftAfterReload": "下一条尚未发送的问题",
+      "sends": 1,
+      "errors": []
+    },
+    {
+      "name": "mobile-new",
+      "width": 390,
+      "draftAfterReload": "",
+      "sends": 1,
+      "errors": []
+    },
+    {
+      "name": "mobile-existing",
+      "width": 390,
+      "draftAfterReload": "",
+      "sends": 1,
+      "errors": []
+    }
+  ]
+}

@@ -12,6 +12,13 @@ import { deferred } from "@/test/async";
 import { abortSessionStream, getSessionStream } from "@/lib/session-streams";
 import type { Message, Session } from "@/types/sessions";
 import { ChatCanvasPage } from "./chat-pages";
+import { readComposerField } from './composer-session-state';
+
+vi.mock('@/api/acp', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/acp')>(),
+  // The API returns null when an ordinary chat has no ACP binding.
+  getACPSessionBinding: async () => null,
+}));
 
 vi.mock("@/features/auth/auth-context-value", () => ({
   useAuth: () => ({ workspaceId: "test-workspace", username: "tester", workspaceName: "Test workspace", effectivePermissions: [] }),
@@ -254,7 +261,7 @@ describe("first message draft promotion", () => {
     }
   }, 20_000);
 
-  it.each(["suggestion", "composer", "page return", "slow history"])("keeps the first turn and composer mounted when sending via %s", async (entry) => {
+  it.each(["suggestion", "composer", "page return", "slow history", "refresh draft"])("keeps the first turn and composer mounted when sending via %s", async (entry) => {
     const created = deferred<Session>();
     const firstChunk = deferred<void>();
     const secondChunk = deferred<void>();
@@ -390,7 +397,7 @@ describe("first message draft promotion", () => {
     }
     await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/sessions", expect.anything(), expect.anything()));
     expect(screen.queryByRole("heading", { name: "从一个问题开始" })).not.toBeInTheDocument();
-    fireEvent.change(composer!, { target: { value: "下一个问题" } });
+    if (entry !== 'refresh draft') fireEvent.change(composer!, { target: { value: "下一个问题" } });
     commits.length = 0;
     await act(async () => { created.resolve(session); });
     await waitFor(() => expect(apiClient.postSse).toHaveBeenCalled());
@@ -410,7 +417,10 @@ describe("first message draft promotion", () => {
       expect(commits.every((commit) => commit.hasQuestion && commit.userCount === 1)).toBe(true);
       expect(commits.every((commit) => commit.composer === composer)).toBe(true);
       expect(view.container.querySelector("textarea")).toBe(composer);
-      expect(composer).toHaveValue("下一个问题");
+      expect(composer).toHaveValue(entry === 'refresh draft' ? '' : "下一个问题");
+      const expectedDraft = entry === 'refresh draft' ? '' : '下一个问题';
+      expect(JSON.parse(localStorage.getItem('lg:composer-state:v2:test-workspace:first-session')!).fields.text).toBe(expectedDraft);
+      expect(readComposerField('test-workspace:first-session', 'text', '')).toBe(expectedDraft);
       expect(within(view.container.querySelector(".chat-canvas-page") as HTMLElement).getByText(question)).toBeInTheDocument();
       if (entry === "page return") {
         fireEvent.click(screen.getByRole("button", { name: "离开聊天页面" }));
