@@ -18,7 +18,7 @@ dependencies = [
   "py-ip2region>=3.0,<4",
   "firecrawl-py>=4.34,<5",
   # Keyless web search provider (selected per workspace in Provider settings).
-  "webrouter>=0.19,<0.20",
+  "webrouter==0.19.0",
   "cryptography>=43,<47",
   "keyring>=25.6,<26",
   "jsonschema>=4.23,<5",
