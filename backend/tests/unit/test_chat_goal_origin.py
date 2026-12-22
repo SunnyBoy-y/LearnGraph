@@ -16,7 +16,7 @@ def test_text_only_prompt_keeps_runtime_provenance_in_history_and_current_turn()
     from app.services.chat import ChatService
 
     origin = {"kind": "goal_continuation", "goal_id": "goal", "round": 2}
-    previous = SimpleNamespace(id="older", role="user", content="Earlier automatic continuation", parts=[],
+    previous = SimpleNamespace(id="older", role="user", status="completed", content="Earlier automatic continuation", parts=[],
                                provider_trace={"turn_origin": origin})
     service = ChatService.__new__(ChatService)
     service.turn_origin = origin
