@@ -291,7 +291,6 @@ import {
   draftSessionScope,
   fallbackSessionTitle,
   getDraftSessionCreationKey,
-  getDraftSessionId,
   getOrCreateDraftSession,
   isDefaultDraftTitle,
   isQuestionFallbackTitle,
@@ -4669,7 +4668,13 @@ export function ChatCanvasPage() {
             data: { sticker_id: sticker.id, asset_version: sticker.content_hash, alt: sticker.name },
           })),
         ],
-        provider_trace: {},
+        provider_trace: {
+          // Repeated text is a new turn. Never reconcile it with history that
+          // was already present when this send began.
+          optimistic_after_message_id: history.data?.filter(
+            item => item.session_id === sessionId && item.role === "user",
+          ).at(-1)?.id ?? null,
+        },
         created_at: new Date().toISOString(),
       };
       const assistant: Message = {
@@ -4790,12 +4795,7 @@ export function ChatCanvasPage() {
       const activeLearningNode =
         requestedGenerationMode === "text" ? learningNodeRef.current : undefined;
       // First user message graduates the empty draft into a normal sidebar session.
-      if (
-        isDefaultDraftTitle(targetSession?.title) &&
-        getDraftSessionId() === targetSessionId
-      ) {
-        clearDraftSessionId(targetSessionId);
-      }
+      clearDraftSessionId(targetSessionId);
       window.dispatchEvent(
         new CustomEvent("learngraph:session-started", {
           detail: { sessionId: targetSessionId },
@@ -5349,6 +5349,7 @@ export function ChatCanvasPage() {
       requireStreamSvg,
       goalMode,
       hasAuthorizedAgentSearchProvider,
+      history.data,
       history.isSuccess,
       imageProviders,
       imageSize,
@@ -5574,10 +5575,8 @@ export function ChatCanvasPage() {
           const acpTargetSession = sessionsCached?.find((item) => item.id === acpTargetSessionId);
           if (!acpTargetSession || isDefaultDraftTitle(acpTargetSession.title)) {
             applyFallbackSessionTitle(acpTargetSessionId, acpRequest.content);
-            if (getDraftSessionId() === acpTargetSessionId) {
-              clearDraftSessionId(acpTargetSessionId);
-            }
           }
+          clearDraftSessionId(acpTargetSessionId);
           window.dispatchEvent(
             new CustomEvent("learngraph:session-started", {
               detail: { sessionId: acpTargetSessionId },
@@ -5637,6 +5636,7 @@ export function ChatCanvasPage() {
             search_route: resolveNetworkSearchRoute(searchRoute, Boolean(selectedModel.capabilities?.hosted_web_search ??
               activeModelProvider.capabilities.hosted_web_search), hasAuthorizedAgentSearchProvider),
           });
+          clearDraftSessionId(targetId);
           queryClient.setQueryData(chatGoalKey(workspaceId, targetId), result);
           clearSubmittedDraft();
           if (created) {

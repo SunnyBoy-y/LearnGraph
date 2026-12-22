@@ -49,18 +49,31 @@ export function mergeMessageIntoCache(
 
 /**
  * Find the most recent persisted user message that is the durable twin of an
- * optimistic user copy (same session + role + content). Reverse scan prefers
- * the newest match so a repeated question overlays its own counterpart.
+ * optimistic user copy. An accepted id is authoritative; before acceptance,
+ * only turns after the history boundary captured at send time are eligible.
  */
 export function findPersistedUserTwin(
   message: Message,
   persisted: Message[],
 ): Message | undefined {
-  for (let index = persisted.length - 1; index >= 0; index -= 1) {
+  const sameUserScope = (item: Message) =>
+    item.workspace_id === message.workspace_id &&
+    item.session_id === message.session_id && item.role === 'user';
+  const acceptedId = message.provider_trace?.optimistic_persisted_message_id;
+  if (typeof acceptedId === 'string') {
+    return persisted.find(item => sameUserScope(item) && item.id === acceptedId);
+  }
+  const afterId = message.provider_trace?.optimistic_after_message_id;
+  const boundary = typeof afterId === 'string'
+    ? persisted.findIndex(item => sameUserScope(item) && item.id === afterId)
+    : -1;
+  // A missing boundary (for example a paginated-away turn) cannot establish
+  // identity from text alone. Wait for message.accepted instead.
+  if (typeof afterId === 'string' && boundary < 0) return undefined;
+  for (let index = persisted.length - 1; index > boundary; index -= 1) {
     const item = persisted[index];
     if (
-      item.session_id === message.session_id &&
-      item.role === "user" &&
+      sameUserScope(item) &&
       item.content === message.content
     ) {
       return item;
@@ -119,6 +132,7 @@ export function findOptimisticCounterpart(
     if (!parentPersistedId) return undefined;
     return persisted.find(
       (item) =>
+        item.workspace_id === message.workspace_id &&
         item.session_id === message.session_id &&
         item.role === "assistant" &&
         item.parent_message_id === parentPersistedId,
