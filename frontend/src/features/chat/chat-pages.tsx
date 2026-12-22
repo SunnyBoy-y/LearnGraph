@@ -3195,7 +3195,8 @@ export function ChatCanvasPage() {
   const initialScrollRaf2Ref = useRef<number | null>(null);
   useEffect(() => {
     if (sessionId === "new" || !history.isSuccess || messages.length === 0) return;
-    if (new URLSearchParams(location.search).get("message")) return;
+    if (new URLSearchParams(location.search).get("message")
+      || (location.state as { targetMessageId?: string } | null)?.targetMessageId) return;
     if (initialScrolledSessionRef.current === sessionId) return;
     const raf1 = window.requestAnimationFrame(() => {
       returnToLatest();
@@ -3212,7 +3213,7 @@ export function ChatCanvasPage() {
         initialScrollRaf2Ref.current = null;
       }
     };
-  }, [history.isSuccess, location.search, messages.length, returnToLatest, sessionId]);
+  }, [history.isSuccess, location.search, location.state, messages.length, returnToLatest, sessionId]);
 
   useEffect(() => {
     if (!history.data?.length) return;
@@ -6719,6 +6720,8 @@ export function ChatCanvasPage() {
         );
         if (target) {
           scrollMessageIntoView(targetMessageId, "center");
+          // Consuming the route target must not trigger the initial bottom jump.
+          initialScrolledSessionRef.current = sessionId;
           target.classList.add("ring-2", "ring-primary", "ring-offset-2");
           window.setTimeout(() => target.classList.remove("ring-2", "ring-primary", "ring-offset-2"), 1800);
           window.clearInterval(timer);
