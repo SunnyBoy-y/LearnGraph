@@ -42,7 +42,7 @@ const binding: ACPSessionBinding = {
   chat_session_id: 'chat-1',
   acp_agent_id: 'agent-agy',
   external_session_id: 'ext-1',
-  cwd: 'C:\\Users\\Peyton\\gits\\LearnGraph',
+  cwd: 'C:\\Projects\\LearnGraph',
   current_mode: 'default',
   current_model: 'gemini-4-neon',
   modes_json: {
