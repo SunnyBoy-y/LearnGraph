@@ -112,6 +112,12 @@ async function main() {
   const failures = []
   let frontendReady = !options.skipFrontend
   let backendReady = !options.skipBackend
+  let backendTestsReady = false
+  const pythonEnv = {
+    ...process.env,
+    PYTHONDONTWRITEBYTECODE: '1',
+    NLTK_DATA: path.join(repoRoot, 'docker', 'nltk_data'),
+  }
 
   if (!options.skipFrontend) {
     requireFile(path.join(frontendDir, 'package.json'))
@@ -152,6 +158,22 @@ async function main() {
     }
   }
 
+  // Catch stale imports and missing fixtures before the longer frontend run.
+  if (backendReady) {
+    backendTestsReady = await runCommand(
+      'Backend test collection',
+      {
+        command: 'uv',
+        args: ['run', '--locked', '--extra', 'test', '--extra', 'voice',
+          'pytest', 'tests', '--collect-only', '-q', '-m', 'not integration',
+          '--junitxml=test-results/collection.xml'],
+      },
+      backendDir,
+      pythonEnv,
+    )
+    if (!backendTestsReady) failures.push('Backend test collection')
+  }
+
   if (frontendReady) {
     if (
       !(await runCommand('Frontend lint', npmCommand(['run', 'lint']), frontendDir))
@@ -159,27 +181,27 @@ async function main() {
       failures.push('Frontend lint')
     }
     if (
-      !(await runCommand('Frontend behavior tests', npmCommand(['run', 'test', '--', '--maxWorkers=2']), frontendDir))
+      !(await runCommand('Frontend typecheck', npmCommand(['run', 'typecheck']), frontendDir))
+    ) {
+      failures.push('Frontend typecheck')
+    }
+    if (
+      !(await runCommand('Frontend behavior tests', npmCommand(['run', 'test:ci']), frontendDir))
     ) {
       failures.push('Frontend behavior tests')
     }
     if (
       !(await runCommand(
-        'Frontend typecheck + production build',
-        npmCommand(['run', 'build:check']),
+        'Frontend production build',
+        npmCommand(['run', 'build']),
         frontendDir,
       ))
     ) {
-      failures.push('Frontend typecheck + production build')
+      failures.push('Frontend production build')
     }
   }
 
   if (backendReady) {
-    const pythonEnv = {
-      ...process.env,
-      PYTHONDONTWRITEBYTECODE: '1',
-      NLTK_DATA: path.join(repoRoot, 'docker', 'nltk_data'),
-    }
     const syntaxCheck = [
       'from pathlib import Path',
       'files = sorted(Path("app").rglob("*.py"))',
@@ -216,7 +238,7 @@ async function main() {
     }
 
     if (
-      !(await runCommand(
+      backendTestsReady && !(await runCommand(
         'Backend unit, API, security, and offline voice tests',
         {
           command: 'uv',
@@ -232,6 +254,7 @@ async function main() {
             'tests',
             '-m',
             'not integration',
+            '--junitxml=test-results/junit.xml',
           ],
         },
         backendDir,

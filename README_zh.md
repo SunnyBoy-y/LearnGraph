@@ -211,6 +211,8 @@ Web: React + TypeScript              Android: Kotlin + Compose + GeckoView
 
 在仓库根目录运行 `npm run ci:local`，需要 Node.js（CI 使用 22）、uv、Python 3.12 和支持 Linux 容器的 Docker Compose v2。请先停止占用 `node_modules` 的开发进程。只检查更新器时用 `npm run ci:updater`，不会启动部署栈或发布镜像。
 
+移动模块或新增集成时，请同步更新测试和 API 夹具。本地与云端都会先收集全部后端测试，提前发现过期导入。前端统一使用 `npm --prefix frontend run test:ci`，与 Actions 保持相同的并发数和 JUnit 报告；`npm run check:frontend` 则同时执行 lint、类型检查、测试和生产构建。普通聊天测试可导入 `@/test/inactive-acp`，明确使用空代理列表和 null 会话绑定；ACP 专项测试保留自己的 API 夹具。
+
 本地检查使用当前工作区和本机系统。它不替代 Actions 的跨平台原生测试、Android 构建、工作流和密钥扫描、独立记忆检查、完整 Docker 栈验收或发布任务。完整 Docker 验收要求全新的 GitHub 托管环境，不能在已有部署的 Docker 上直接重放。
 
 ## 🤝 参与贡献

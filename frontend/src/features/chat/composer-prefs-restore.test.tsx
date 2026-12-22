@@ -1,3 +1,4 @@
+import '@/test/inactive-acp';
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Route, Routes, useNavigate } from "react-router-dom";

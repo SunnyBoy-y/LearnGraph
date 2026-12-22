@@ -1,3 +1,4 @@
+import '@/test/inactive-acp';
 import { screen } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { expect, it, vi } from "vitest";

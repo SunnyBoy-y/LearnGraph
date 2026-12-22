@@ -13,6 +13,7 @@
     "build:check": "tsc -b && npm run build",
     "lint": "oxlint src scripts e2e vite.config.ts",
     "test": "vitest run",
+    "test:ci": "vitest run --maxWorkers=2 --reporter=default --reporter=junit --outputFile=test-results/junit.xml",
     "test:watch": "vitest",
     "preview": "vite preview"
   },

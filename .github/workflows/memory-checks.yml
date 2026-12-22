@@ -77,4 +77,4 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - name: Memory UI tests
-        run: npm run test -- --maxWorkers=2 src/features/memory
+        run: npm run test:ci -- src/features/memory
