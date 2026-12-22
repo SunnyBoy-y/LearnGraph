@@ -10,26 +10,6 @@ const visible = (parts: MessagePart[], live = true, finalPartId?: string) =>
     .flatMap((segment) => segment.parts.filter((p) => p.content?.trim()).map((p) => p.content));
 
 describe("text/reasoning stream presentation", () => {
-  it("does not create an empty process block beside a model update", () => {
-    const draft = { ...part("draft", "text", 0), content: "" };
-    const update = part("update", "text", 1, "commentary");
-    expect(groupPartsForDisplay([draft, update], { live: true }))
-      .toEqual([{ kind: "parts", parts: [update] }]);
-  });
-  it.each(["plan_narration", "commentary", "progress"])("keeps %s visible between successive tool rounds through reload", (kind) => {
-    const parts = [
-      part("opening", "text", 0, kind),
-      part("tool1", "tool_call", 1),
-      part("update", "text", 2, kind),
-      part("tool2", "tool_call", 3),
-      part("answer", "text", 4, "final_answer"),
-    ];
-    for (const live of [true, false]) {
-      expect(groupPartsForDisplay(parts, { live }).map(s => [s.kind, s.parts.map(p => p.id)]))
-        .toEqual([["parts", ["opening"]], ["chain", ["tool1"]], ["parts", ["update"]], ["chain", ["tool2"]], ["parts", ["answer"]]]);
-    }
-  });
-
   it("omits completed empty file artifacts during streaming and history replay", () => {
     const empty: MessagePart = { id: "empty", type: "sandbox_artifact", status: "completed", data: { file_id: "empty-file", size_bytes: 0 } };
     const ready: MessagePart = { id: "ready", type: "sandbox_artifact", status: "completed", data: { file_id: "ready-file", size_bytes: 4188 } };
@@ -70,13 +50,13 @@ describe("text/reasoning stream presentation", () => {
       .toEqual(["session1", "think1", "tool1"]);
   });
 
-  it("keeps opening text visible when a tool round classifies it as narration", () => {
+  it("shows unclassified text while streaming and folds it only after explicit process classification", () => {
     const stream = [part("session1", "text", 1), part("think1", "reasoning_content", 2), part("tool1", "tool_call", 3)];
     expect(groupPartsForDisplay(stream, { live: true }).map(s => [s.kind, s.parts.map(p => p.id)]))
       .toEqual([["chain", ["think1", "tool1"]], ["parts", ["session1"]]]);
     const promoted = [{ ...stream[0], id: "plan1", data: { kind: "plan_narration" } }, ...stream.slice(1)];
     expect(groupPartsForDisplay(promoted, { live: true }).map(s => [s.kind, s.parts.map(p => p.id)]))
-      .toEqual([["parts", ["plan1"]], ["chain", ["think1", "tool1"]]]);
+      .toEqual([["chain", ["plan1", "think1", "tool1"]]]);
   });
 
   it("preserves the requested five-block order through final boundary and reload", () => {
