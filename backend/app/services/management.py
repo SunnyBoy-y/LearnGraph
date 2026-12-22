@@ -127,6 +127,7 @@ from app.providers.remote.search import (
     SearchProviderResponseError,
     SearchProviderTimeout,
     SearXNGSearchProvider,
+    WebRouterSearchProvider,
 )
 from app.providers.model_options import (
     ModelCapabilityError,
@@ -1572,9 +1573,10 @@ class ProviderService:
             *SEARCH_PROVIDER_TYPES,
             *FETCH_PROVIDER_TYPES,
         }:
-            if not provider.base_url:
+            spec = provider_type_spec(provider.provider_type)
+            if spec.requires_base_url and not provider.base_url:
                 raise AppError(409, "provider_not_configured", "This provider requires a base URL before enabling")
-            if provider.provider_type in SEARCH_PROVIDER_TYPES - {"searxng"}:
+            if provider.provider_type in SEARCH_PROVIDER_TYPES and spec.requires_secret:
                 if self._active_secret_record(provider.id) is None:
                     raise AppError(
                         409,
@@ -3839,10 +3841,12 @@ class ProviderService:
             invalidate_provider_plan_cache(self.workspace_id, provider_id=provider_id)
 
     def _probe_search(self, provider: ProviderConfig) -> dict[str, object]:
-        if not provider.base_url:
-            raise AppError(409, "provider_not_configured", "Provider base URL is missing")
         try:
-            if provider.provider_type == "searxng":
+            if provider.provider_type == "webrouter":
+                adapter = WebRouterSearchProvider(provider_id=provider.id)
+            elif not provider.base_url:
+                raise AppError(409, "provider_not_configured", "Provider base URL is missing")
+            elif provider.provider_type == "searxng":
                 adapter = SearXNGSearchProvider(
                     provider_id=provider.id,
                     base_url=provider.base_url,

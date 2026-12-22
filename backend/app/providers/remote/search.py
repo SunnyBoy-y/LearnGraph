@@ -485,7 +485,13 @@ class WebRouterSearchProvider:
         *,
         allowed_domains: set[str] | None = None,
     ) -> list[SearchResult]:
-        from web_router import DeadlineExceededError, ProviderError, WebRouter, WebRouterError
+        from web_router import (
+            BudgetExceededError,
+            DeadlineExceededError,
+            ProviderError,
+            WebRouter,
+            WebRouterError,
+        )
 
         permitted_domains = {
             domain
@@ -497,10 +503,12 @@ class WebRouterSearchProvider:
                 response = router.search(
                     query,
                     max_results=max_results,
+                    include_domains=sorted(permitted_domains) or None,
                     timeout=self.timeout_seconds,
                     data_apis=False,
                 )
-        except DeadlineExceededError as exc:
+        except (BudgetExceededError, DeadlineExceededError) as exc:
+            # This adapter only sets a time budget, which can expire before dispatch.
             raise SearchProviderTimeout("Search provider timed out") from exc
         except ProviderError as exc:
             if exc.kind == "timeout":

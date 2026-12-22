@@ -1231,6 +1231,12 @@ def search_provider_for_workspace(
                 key=lambda item: int((item.capabilities or {}).get("auto_search_order") or 100),
             )[0]
         else:
+            # Adding the optional keyless provider must preserve an existing
+            # Auto route. Explicit selections above still take precedence.
+            existing = [item for item in providers if item.provider_type != "webrouter"]
+            if existing:
+                providers = existing
+                provider = providers[0]
             boundaries = {
                 "local" if item.provider_type == "searxng" else "cloud"
                 for item in providers
