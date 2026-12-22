@@ -20,10 +20,7 @@ function firstChain(segments: ReturnType<typeof groupPartsForDisplay>) {
 }
 
 function firstAnswer(segments: ReturnType<typeof groupPartsForDisplay>) {
-  const body = segments.filter(segment => segment.kind === 'parts')
-  return body.length
-    ? { kind: 'parts' as const, parts: body.flatMap(segment => segment.parts) }
-    : undefined
+  return segments.find((segment) => segment.kind === 'parts')
 }
 
 describe('groupPartsForDisplay chain/answer split', () => {
@@ -49,7 +46,7 @@ describe('groupPartsForDisplay chain/answer split', () => {
     expect(firstAnswer(segments)?.parts).toEqual([retry])
   })
 
-  it('keeps probe narration visible while failed artifacts stay in the chain', () => {
+  it('keeps failed probe narration and failed graph proposals inside the chain', () => {
     const parts = [
       part({ id: 'probe', type: 'text', content: '先验证发布通路', sequence: 0, data: { kind: 'plan_narration' } }),
       part({ id: 'file', type: 'sandbox_artifact', status: 'failed', sequence: 1 }),
@@ -58,8 +55,8 @@ describe('groupPartsForDisplay chain/answer split', () => {
       part({ id: 'answer', type: 'text', content: '最终结果', sequence: 4, data: { kind: 'final_answer' } }),
     ]
     const segments = groupPartsForDisplay(parts)
-    expect(firstChain(segments)?.parts.map(p => p.id)).toEqual(['file', 'image', 'graph'])
-    expect(firstAnswer(segments)?.parts.map(p => p.id)).toEqual(['probe', 'answer'])
+    expect(firstChain(segments)?.parts.map(p => p.id)).toEqual(['probe', 'file', 'image', 'graph'])
+    expect(firstAnswer(segments)?.parts.map(p => p.id)).toEqual(['answer'])
   })
 
   it('keeps turn-level errors visible in the answer', () => {
@@ -237,15 +234,16 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const chain = firstChain(segments)
     const answer = firstAnswer(segments)
 
-    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['t1'])
+    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['n1', 't1'])
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
-      'n1',
       'img1',
       'a1',
     ])
   })
 
-  it('keeps model-authored progress readable without an artifact', () => {
+  it('keeps pure process narration inside the chain when no artifact follows', () => {
+    // "我先查一下官方文档…" is followed by a search tool with no visible
+    // artifact — forcing it into the body would make the UX worse.
     const parts: MessagePart[] = [
       part({
         id: 'n1',
@@ -268,11 +266,14 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const chain = firstChain(segments)
     const answer = firstAnswer(segments)
 
-    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['t1'])
-    expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual(['n1', 'a1'])
+    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual([
+      'n1',
+      't1',
+    ])
+    expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual(['a1'])
   })
 
-  it('keeps progress visible on both sides of an image', () => {
+  it('keeps progress in the chain on both sides of an image', () => {
     const parts: MessagePart[] = [
       part({
         id: 'n1',
@@ -302,11 +303,9 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const segments = groupPartsForDisplay(parts)
     const answer = firstAnswer(segments)
 
-    expect(firstChain(segments)?.parts.map(p => p.id)).toEqual(['t1'])
+    expect(firstChain(segments)?.parts.map(p => p.id)).toEqual(['n1', 't1', 'n2'])
     expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
-      'n1',
       'img1',
-      'n2',
       'a1',
     ])
   })
@@ -342,10 +341,12 @@ describe('groupPartsForDisplay chain/answer split', () => {
     const chain = firstChain(segments)
     const answer = firstAnswer(segments)
 
-    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual(['t1'])
-    expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
+    expect(chain?.kind === 'chain' ? chain.parts.map((item) => item.id) : []).toEqual([
       'nA',
       'nB',
+      't1',
+    ])
+    expect(answer?.kind === 'parts' ? answer.parts.map((item) => item.id) : []).toEqual([
       'img1',
       'a1',
     ])

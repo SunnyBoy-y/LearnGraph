@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { groupPartsForDisplay, partitionMessageParts } from './chat-message-parts';
 import type { MessagePart } from '@/types/sessions';
 
-it('keeps model updates visible while filtering private reasoning, live and on reload', () => {
+it('keeps process prose out of the answer next to an attachment, live and on reload', () => {
   const parts: MessagePart[] = [
     {id:'p', sequence:1, type:'text', status:'completed', content:'plan', data:{kind:'plan_narration'}},
     {id:'f', sequence:2, type:'sandbox_artifact', status:'completed', data:{file_id:'abc',size_bytes:99}},
@@ -10,8 +10,8 @@ it('keeps model updates visible while filtering private reasoning, live and on r
   ];
   for (const live of [true,false]) {
     const segments = groupPartsForDisplay(parts,{live});
-    expect(segments.find(p => p.kind === 'parts')?.parts.map(p => p.content).join('')).toBe('planok');
+    expect(segments.find(p => p.kind === 'parts')?.parts.map(p => p.content).join('')).toBe('ok');
     expect(JSON.stringify(segments)).not.toContain('hidden');
   }
-  expect(partitionMessageParts(parts).answerParts.map(p=>p.content).join('')).toBe('planok');
+  expect(partitionMessageParts(parts).answerParts.map(p=>p.content).join('')).toBe('ok');
 });

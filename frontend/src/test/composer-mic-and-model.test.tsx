@@ -26,8 +26,15 @@ vi.mock("@/features/settings/im-channels-settings", () => ({
 }));
 
 describe("every composer exposes microphone dictation and model selection", () => {
+  let channelModel: { preferred_provider_id: string | null; preferred_model_id: string | null };
   beforeEach(() => {
     vi.restoreAllMocks();
+    channelModel = { preferred_provider_id: null, preferred_model_id: null };
+    vi.spyOn(apiClient, "patch").mockImplementation(async (_path, body) => {
+      const selection = body as { provider_id: string | null; model_id: string | null };
+      channelModel = { preferred_provider_id: selection.provider_id, preferred_model_id: selection.model_id };
+      return channelModel;
+    });
     Element.prototype.scrollIntoView = vi.fn();
     vi.spyOn(apiClient, "get").mockImplementation(async (path: string) => {
       if (path === "/providers") {
@@ -87,8 +94,7 @@ describe("every composer exposes microphone dictation and model selection", () =
               has_context_token: true,
               last_error: null,
               default_session_id: null,
-              preferred_provider_id: null,
-              preferred_model_id: null,
+              ...channelModel,
               active_reply_in_progress: false,
               last_message_at: null,
               last_message_preview: "",
@@ -213,6 +219,8 @@ describe("every composer exposes microphone dictation and model selection", () =
     await waitFor(() => expect(modelBtn).toBeEnabled());
     await user.click(modelBtn);
     await user.click(await screen.findByRole("menuitemradio", { name: /model-beta/ }));
+    await waitFor(() => expect(modelBtn).toHaveTextContent("model-beta"));
+    await waitFor(() => expect(modelBtn).toBeEnabled());
     const textarea = screen.getByPlaceholderText(/输入任务，让 AI 处理并发送到微信/);
     await user.type(textarea, "帮我整理今天的学习计划");
     await user.click(screen.getByRole("button", { name: "发送" }));

@@ -86,7 +86,6 @@ function RailMessageContent({
     boundary: message.finalAnswerStarted,
     live: message.status === "streaming",
   });
-  const lastProcessSegment = displaySegments.filter(segment => segment.kind === "chain").at(-1);
   const messageSettled =
     message.status !== "streaming" && message.status !== "pending";
   const renderPart = (part: MessagePart) => (
@@ -108,16 +107,14 @@ function RailMessageContent({
   );
   return (
     <div className="right-rail-rich-message__content">
-      <MessageReading>
-        {displaySegments.map((segment, segmentIndex) => segment.kind === "chain" ? (
-          <div className="right-rail-rich-message__chain" key={`chain-${segment.parts[0].id}`}>
+      <MessageReading process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
+          <div className="right-rail-rich-message__chain" key={`chain-${message.id}`}>
             <ThinkingChain
               chainParts={segment.parts}
-              showDuration={segment === lastProcessSegment}
               completedDurationSec={thinkingDurationSeconds(message.provider_trace)}
               defaultOpen={thinkingChainDefaultOpen}
               finalAnswerStarted={Boolean(message.finalAnswerStarted)}
-              messageStatus={segmentIndex < displaySegments.length - 1 ? "completed" : message.status}
+              messageStatus={message.status}
               renderPart={(part) =>
                 isReasoningTextPart(part) ? (
                   <ReasoningSummaryRow
@@ -135,11 +132,12 @@ function RailMessageContent({
                   : message.created_at
               }
               thinkingDurationMs={message.finalAnswerStarted?.thinkingDurationMs}
-              toolCallCount={toolCallCount(segment.parts)}
+              toolCallCount={toolCallCount(parts)}
             />
           </div>
-      ) : (
-          <div className="message-answer-segment answer-flow" key={`answer-${segment.parts[0].id}`}>
+      ))}>
+        {displaySegments.filter(segment => segment.kind === "parts").map(segment => (
+          <div className="message-answer-segment answer-flow" key={`answer-${message.id}`}>
             <AnswerParts parts={segment.parts} interactive={messageSettled && interactive} onAction={onAction} renderPart={renderPart} />
           </div>
         ))}
