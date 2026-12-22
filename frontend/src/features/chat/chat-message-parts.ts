@@ -197,19 +197,6 @@ export function isPlanNarrationPart(part: MessagePart): boolean {
     .includes(String(part.data?.kind));
 }
 
-// A plan introducing an inline UI stays with that UI across tool calls.
-function isProcessNarration(parts: MessagePart[], index: number): boolean {
-  const part = parts[index];
-  if (!isPlanNarrationPart(part)) return false;
-  if (part.data?.kind !== "plan_narration") return true;
-  for (let next = index + 1; next < parts.length; next++) {
-    const candidate = parts[next];
-    if (isInvisiblePart(candidate) || isChainPart(candidate)) continue;
-    return candidate.type !== "ui" || candidate.data?.state === "removed";
-  }
-  return true;
-}
-
 /** Text part explicitly marked by the backend as the final answer start. */
 export function isFinalAnswerPart(part: MessagePart): boolean {
   return part.type === "text" && part.data?.kind === "final_answer";
@@ -300,11 +287,11 @@ export function partitionMessageParts(parts: MessagePart[]): {
   const chainParts: MessagePart[] = [];
   const answerParts: MessagePart[] = [];
   const deferredGraphProposals: MessagePart[] = [];
-  for (const [index, part] of ordered.entries()) {
+  for (const part of ordered) {
     if (isPlaceholderAcknowledgement(part) || isHostAgentBoilerplate(part)) {
       continue;
     }
-    if (isChainPart(part) || isProcessNarration(ordered, index)) {
+    if (isChainPart(part)) {
       chainParts.push(part);
       continue;
     }
@@ -460,11 +447,8 @@ export function isArtifactAnchoringText(
  * Split an assistant message for rendering (unified rule, replaces the old
  * boundary-cut + hoisting logic):
  *
- * - chain (fold): reasoning / tools / agent steps / status rows, PLUS
- *   pre-answer narration that does NOT anchor an artifact (smart filter);
- * - answer body: final-answer text, artifacts, and narration that anchors
- *   artifacts — all in pure ordinal stream order, so images / HTML cards /
- *   charts render exactly where the model's words reference them.
+ * Model-authored updates remain visible between expandable process blocks.
+ * Artifacts retain their position among the surrounding answer paragraphs.
  *
  * Legacy messages (no `kind` marks and no live boundary) keep the old
  * type-based partition so history renders unchanged.
@@ -548,7 +532,7 @@ export function groupPartsForDisplay(
     // Reasoning + tools + agent steps always fold into the thinking chain,
     // no matter where in the stream they were emitted (trailing reasoning
     // summaries included).
-    if (isChainPart(part) || isProcessNarration(ordered, index)) {
+    if (isChainPart(part)) {
       processParts.push(part);
       continue;
     }
@@ -558,6 +542,11 @@ export function groupPartsForDisplay(
       // the chain) until real content arrives.
       if (isContentlessTextPart(part)) {
         processParts.push(part);
+        continue;
+      }
+      // Model-authored updates stay readable as tool rounds start and finish.
+      if (isPlanNarrationPart(part)) {
+        answerParts.push(part);
         continue;
       }
       if (!hasProtocolMarks) {
@@ -599,6 +588,33 @@ export function groupPartsForDisplay(
     ? deferLeadingInteractiveComponents(answerParts)
     : composeAnswerOrdering(answerParts, entriesByPartId);
   composedAnswer.push(...deferredGraphProposals);
+  if (composedAnswer.some(isPlanNarrationPart)) {
+    const positions = new Map(ordered.map((part, index) => [part.id, index]));
+    const visibleProcessParts = processParts.filter(part => !isContentlessTextPart(part));
+    const timeline: MessagePart[] = [];
+    let processIndex = 0;
+    for (const part of composedAnswer) {
+      const position = positions.get(part.id) ?? ordered.length;
+      while (processIndex < visibleProcessParts.length &&
+        (positions.get(visibleProcessParts[processIndex].id) ?? ordered.length) < position) {
+        timeline.push(visibleProcessParts[processIndex]);
+        processIndex += 1;
+      }
+      timeline.push(part);
+    }
+    timeline.push(...visibleProcessParts.slice(processIndex));
+    const processIds = new Set(processParts.map(part => part.id));
+    const segments: DisplaySegment[] = [];
+    for (const part of timeline) {
+      const kind = processIds.has(part.id) ? "chain" : "parts";
+      const previous = segments.at(-1);
+      if (previous?.kind === kind) previous.parts.push(part);
+      else segments.push({ kind, parts: [part] });
+    }
+    return segments.map(segment => segment.kind === "parts"
+      ? { ...segment, parts: recoverLegacySvgDiagrams(segment.parts) }
+      : segment);
+  }
   const segments: DisplaySegment[] = [];
   if (processParts.length) {
     segments.push({ kind: "chain", parts: orderChainParts(processParts) });

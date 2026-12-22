@@ -67,6 +67,24 @@ describe("side conversation picker", () => {
 });
 
 describe("shared rail composer", () => {
+  it("keeps the model opening and updates visible through tool rounds and settlement", () => {
+    const opening = { id: 'opening', type: 'text', sequence: 0, status: 'completed', content: '我先检查会话附件。', data: { kind: 'plan_narration' } };
+    const tool = { id: 'tool', type: 'tool_call', sequence: 1, status: 'completed', content: '', data: { tool_name: 'list_session_files' } };
+    const update = { id: 'update', type: 'text', sequence: 2, status: 'completed', content: '附件目录为空，我接着核对学习目标。', data: { kind: 'commentary' } };
+    const answer = { id: 'answer', type: 'text', sequence: 3, status: 'completed', content: '当前会话没有附件，也没有绑定学习目标。', data: { kind: 'final_answer' } };
+    const message = { id: 'progress-message', workspace_id: 'ws-1', session_id: 'side-1', role: 'assistant', status: 'streaming', parts: [opening, tool], provider_trace: {}, created_at: '2026-12-22T00:00:00Z' } as Message;
+    const view = renderWithProviders(<RailConversationMessage message={message} />);
+    expect(screen.getByText(opening.content).closest('.thinking-chain')).toBeNull();
+    view.rerender(<RailConversationMessage message={{ ...message, parts: [opening, tool, update, answer] } as Message} />);
+    expect(screen.getByText(opening.content)).toBeVisible();
+    expect(screen.getByText(update.content)).toBeVisible();
+    expect(screen.getByText(update.content).closest('.thinking-chain')).toBeNull();
+    view.rerender(<RailConversationMessage message={{ ...message, status: 'completed', parts: [opening, tool, update, answer] } as Message} />);
+    expect(screen.getByText(opening.content)).toBeVisible();
+    expect(screen.getByText(answer.content)).toBeVisible();
+    expect(screen.getByText(opening.content).compareDocumentPosition(screen.getByText(answer.content)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("shows a stopped ACP response as cancelled instead of an unclassified error", () => {
     const message = { id: 'cancelled-acp', workspace_id: 'ws-1', session_id: 'side-1',
       role: 'assistant', content: '已生成的部分回答', status: 'cancelled', parts: [],
