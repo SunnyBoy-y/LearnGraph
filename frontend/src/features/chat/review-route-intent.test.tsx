@@ -1,3 +1,4 @@
+import '@/test/inactive-acp';
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";

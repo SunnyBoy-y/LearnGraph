@@ -534,6 +534,8 @@ class MessageCreateRequest(BaseModel):
 
 
 class MessageRetryRequest(BaseModel):
+    # When present, the target is the original user message to edit in place.
+    edited_content: str | None = Field(default=None, min_length=1, max_length=50_000)
     response_locale: Literal["zh-CN", "en-US"] | None = None
     client_location: LocationRequest | None = Field(default=None, exclude=True)
     require_stream_svg: bool | None = None

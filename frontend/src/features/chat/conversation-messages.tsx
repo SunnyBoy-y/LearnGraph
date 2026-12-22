@@ -752,12 +752,12 @@ function AssistantMessageInner({
         <MessageActions className="opacity-60 transition-opacity focus-within:opacity-100 hover:opacity-100 has-[[data-state=open]]:opacity-100">
           <CopyMessageAction label={translateUi("复制全文", "Copy full text")} text={fullText} scope={shown.id + ':' + shown.version} />
         {retryMenuContent === undefined ? (
-          <MessageAction disabled={retryDisabled} label={translateUi("重试并保留版本", "Retry and keep this version")} onClick={() => onRetry(shown)} tooltip={retryDisabledReason ?? translateUi("重试并保留版本", "Retry and keep this version")}>
+          <MessageAction disabled={retryDisabled} label={translateUi("重新生成", "Regenerate")} onClick={() => onRetry(shown)} tooltip={retryDisabledReason ?? translateUi("重新生成", "Regenerate")}>
             <RefreshCcw className="size-3.5" />
           </MessageAction>
         ) : (
           <RetryAnswerMenu open={retryMenuOpen} onOpenChange={(open) => open ? onRetry(shown) : onRetryClose()} content={retryMenuContent?.(shown)}>
-            <MessageAction disabled={retryDisabled} label={retryPending ? translateUi("正在生成新版本", "Generating a new version") : translateUi("重试并保留版本", "Retry and keep this version")} title={retryDisabledReason ?? translateUi("重新生成", "Regenerate")} className="data-[state=open]:bg-muted data-[state=open]:text-foreground">
+            <MessageAction disabled={retryDisabled} label={retryPending ? translateUi("正在重新生成", "Regenerating") : translateUi("重新生成", "Regenerate")} title={retryDisabledReason ?? translateUi("重新生成", "Regenerate")} className="data-[state=open]:bg-muted data-[state=open]:text-foreground">
               {retryPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <RefreshCcw className="size-3.5" />}
             </MessageAction>
           </RetryAnswerMenu>

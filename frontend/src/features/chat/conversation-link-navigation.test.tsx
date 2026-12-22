@@ -1,3 +1,4 @@
+import '@/test/inactive-acp';
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
@@ -144,6 +145,9 @@ describe("conversation message link navigation", { timeout: 15_000 }, () => {
       olderPage: loadOlder,
     });
     try {
+      // First wait for the initial history window to render; loading older
+      // messages starts only after that query succeeds and its effect runs.
+      await waitFor(() => expect(mountHost(view.container, "latest-user")).toBeInTheDocument(), { timeout: 4000 });
       await waitFor(() => expect(loadOlder).toHaveBeenCalledTimes(1));
       expect(mountHost(view.container, targetId)).toBeNull();
       expect(new URLSearchParams(view.router.state.location.search).get("message")).toBe(targetId);
@@ -155,6 +159,10 @@ describe("conversation message link navigation", { timeout: 15_000 }, () => {
       await expectConsumed(view, { fromSearch: true });
       expect(new URLSearchParams(view.router.state.location.search).getAll("keep")).toEqual(["one", "two"]);
       expect(view.router.state.location.hash).toBe("#answer");
+      // Let any queued initial-scroll frames run after the query is consumed.
+      await act(async () => {
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      });
       expect(rect.mock.contexts.some(element => (element as HTMLElement).dataset.messageMountId === targetId || (element as HTMLElement).id === `conversation-jump-${targetId}`)).toBe(true);
       expect(view.container.querySelector('[data-conversation-scroll="true"]')?.scrollTop).toBeGreaterThan(0);
       expect(screen.getByRole("log")).toHaveAttribute("data-scroll-mode", "MANUAL_READING");

@@ -3195,7 +3195,8 @@ export function ChatCanvasPage() {
   const initialScrollRaf2Ref = useRef<number | null>(null);
   useEffect(() => {
     if (sessionId === "new" || !history.isSuccess || messages.length === 0) return;
-    if (new URLSearchParams(location.search).get("message")) return;
+    if (new URLSearchParams(location.search).get("message")
+      || (location.state as { targetMessageId?: string } | null)?.targetMessageId) return;
     if (initialScrolledSessionRef.current === sessionId) return;
     const raf1 = window.requestAnimationFrame(() => {
       returnToLatest();
@@ -3212,7 +3213,7 @@ export function ChatCanvasPage() {
         initialScrollRaf2Ref.current = null;
       }
     };
-  }, [history.isSuccess, location.search, messages.length, returnToLatest, sessionId]);
+  }, [history.isSuccess, location.search, location.state, messages.length, returnToLatest, sessionId]);
 
   useEffect(() => {
     if (!history.data?.length) return;
@@ -6719,6 +6720,8 @@ export function ChatCanvasPage() {
         );
         if (target) {
           scrollMessageIntoView(targetMessageId, "center");
+          // Consuming the route target must not trigger the initial bottom jump.
+          initialScrolledSessionRef.current = sessionId;
           target.classList.add("ring-2", "ring-primary", "ring-offset-2");
           window.setTimeout(() => target.classList.remove("ring-2", "ring-primary", "ring-offset-2"), 1800);
           window.clearInterval(timer);
@@ -7588,23 +7591,38 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     },
     onError: (error) => toast.error(error),
   });
-  const branchEdit = useMutation<
-    Session,
+  const editMessage = useMutation<
+    boolean,
     Error,
     { content: string; messageId: string; sourceSessionId: string }
   >({
-    mutationFn: ({ messageId, sourceSessionId }) =>
-      branchSession(sourceSessionId, messageId),
-    onSuccess: (session, variables) => {
-      inheritSessionComposerPrefs(variables.sourceSessionId, session.id);
-      rememberCreatedSession(session);
+    mutationFn: async ({ content, messageId, sourceSessionId }) => {
+      if (effectiveAgentMode && !(await ensureAgentSandboxReady())) return false;
+      const answer = messages.find(
+        (message) => message.role === "assistant" && message.parent_message_id === messageId,
+      );
+      await retry.mutateAsync({
+        messageId: answer?.id ?? `edit-answer-${createUuid()}`,
+        requestMessageId: messageId,
+        sourceSessionId,
+        payload: {
+          edited_content: content,
+          provider_id: activeModelProvider?.id,
+          model_id: selectedModelId || undefined,
+          thinking_mode: effectiveThinkingMode,
+          agent_mode: effectiveAgentMode,
+          require_stream_svg: requireStreamSvg,
+          search_route: searchRoute,
+          web_search: searchRoute !== "disabled",
+        },
+      });
+      return true;
+    },
+    onSuccess: (updated) => {
+      if (!updated) return;
       setEditingMessageId(null);
       setEditingMessageContent("");
-      navigate(`/w/${workspaceId}/chat/${session.id}`, {
-        state: { pendingPrompt: variables.content },
-      });
     },
-    onError: (error) => toast.error(error),
   });
   const reconcileRetryHistory = async (
     sourceSessionId: string,
@@ -7630,16 +7648,18 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     return sourceMessage;
   };
   const retry = useMutation<
-    { expectedVersion: number; status: "cancelled" | "completed"; tempId: string },
+    { messageId: string; expectedVersion: number; status: "cancelled" | "completed"; tempId: string },
     Error,
     {
       messageId: string;
+      requestMessageId?: string;
       sourceSessionId: string;
       payload: MessageRetryRequest;
     }
   >({
     mutationFn: async ({
       messageId,
+      requestMessageId,
       sourceSessionId,
       payload,
     }) => {
@@ -7647,23 +7667,25 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       latestOperationId.current += 1;
       const stamp = Date.now();
       const tempId = `temp-retry-${stamp}`;
-      const currentVersion =
+      const sourceMessage =
         queryClient
           .getQueryData<Message[]>(workspaceQueryKey(workspaceId, "messages", sourceSessionId))
-          ?.find((message) => message.id === messageId)?.version ?? 0;
+          ?.find((message) => message.id === messageId) ??
+        messages.find((message) => message.id === messageId);
+      const currentVersion = sourceMessage?.version ?? 0;
       const expectedVersion = currentVersion + 1;
       retryExpectedVersionRef.current = expectedVersion;
       const retryMessage: Message = {
         id: tempId,
         workspace_id: workspaceId,
         session_id: sourceSessionId,
-        parent_message_id: messageId,
+        parent_message_id: requestMessageId ?? messageId,
         role: "assistant",
         version: expectedVersion,
         status: "streaming",
         content: "",
         parts: [],
-        provider_trace: { optimistic_target_message_id: messageId },
+        provider_trace: sourceMessage ? { optimistic_target_message_id: messageId } : {},
         created_at: new Date().toISOString(),
       };
       setLocalMessages((current) => [...current, retryMessage]);
@@ -7680,6 +7702,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       let terminalFailure = "";
       let lastEventId = "";
       let messageVersionId = "";
+      let persistedMessageId = messageId;
       const seenEventIds = new Set<string>();
       let lastEventSeq = 0;
       const frameQueue = createStreamRenderQueue(
@@ -7713,6 +7736,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         )
           messageVersionId = data.message_version_id;
         if (typeof data.message_id === "string") {
+          persistedMessageId = data.message_id;
           if (isViewingRetry()) activeMessageId.current = data.message_id;
           setSessionStreamMessageId(sourceSessionId, data.message_id);
         }
@@ -7726,7 +7750,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           sourceSessionId,
         );
         if (type === "message.failed")
-          terminalFailure = translateUi("重试版本生成失败，失败记录已保留。", "Failed to generate a new version. The failure record was kept.");
+          terminalFailure = translateUi("重新生成失败，可再次重试。", "Regeneration failed. You can retry.");
         if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
         if ((type || isMessagePart(data.part)) && isViewingRetry())
           setStatus("streaming");
@@ -7737,7 +7761,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         try {
           for await (const event of retrySessionMessage(
             sourceSessionId,
-            messageId,
+            requestMessageId ?? messageId,
             payload,
             { signal: controller.signal },
           )) {
@@ -7754,7 +7778,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             try {
               const replay = await listSessionMessageEvents(
                 sourceSessionId,
-                messageId,
+                persistedMessageId,
                 {
                   afterEventId: lastEventId || undefined,
                   messageVersionId,
@@ -7782,7 +7806,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       } catch (error) {
         if (controller.signal.aborted) {
           await frameQueue.drain();
-          const confirmed = await reconcileRetryHistory(sourceSessionId, messageId, expectedVersion, TERMINAL_MESSAGE_STATUSES);
+          const confirmed = await reconcileRetryHistory(sourceSessionId, persistedMessageId, expectedVersion, TERMINAL_MESSAGE_STATUSES);
           completed = confirmed.status === "completed";
           if (!completed && confirmed.status !== "cancelled") throw new Error(translateUi("生成已停止，但服务端记录为失败或中断；阶段输出已保留。", "Generation stopped, but the server recorded a failure or interruption. Partial output was kept."));
         }
@@ -7821,6 +7845,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         }
       }
       return {
+        messageId: persistedMessageId,
         expectedVersion,
         status: completed ? "completed" : "cancelled",
         tempId,
@@ -7833,7 +7858,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       try {
         await reconcileRetryHistory(
           variables.sourceSessionId,
-          variables.messageId,
+          result.messageId,
           result.expectedVersion,
           [result.status],
         );
@@ -7841,7 +7866,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         retryExpectedVersionRef.current = 0;
         if (viewingSessionIdRef.current === variables.sourceSessionId) {
           setStatus("ready");
-          toast.message(translateUi("新版本已生成，消息记录正在后台同步。", "New version generated. Message history is syncing in the background."));
+          toast.message(translateUi("回答已更新，消息记录正在后台同步。", "Answer updated. Message history is syncing in the background."));
         }
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) }),
@@ -7901,6 +7926,13 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       retryExpectedVersionRef.current = 0;
       setStatus("ready");
       toast.error(error);
+    },
+    onSettled: async (_result, _error, variables) => {
+      if (variables.requestMessageId) {
+        await queryClient.invalidateQueries({
+          queryKey: workspaceQueryKey(workspaceId, "messages", variables.sourceSessionId),
+        });
+      }
     },
   });
 
@@ -8906,7 +8938,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       <UserMessage
                         disabled={
                           status !== "ready" ||
-                          branchEdit.isPending ||
+                          editMessage.isPending ||
                           !persisted
                         }
                         editing={editingMessageId === message.id}
@@ -8936,7 +8968,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                         onSaveEdit={() => {
                           const content = editingMessageContent.trim();
                           if (!content) return;
-                          branchEdit.mutate({
+                          editMessage.mutate({
                             content,
                             messageId: message.id,
                             sourceSessionId: message.session_id,

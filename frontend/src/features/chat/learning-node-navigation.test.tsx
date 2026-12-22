@@ -1,4 +1,5 @@
 // Keep the real rail, sidebar navigation, route consumer and streaming path.
+import '@/test/inactive-acp';
 import "@/components/graph/knowledge-graph";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";

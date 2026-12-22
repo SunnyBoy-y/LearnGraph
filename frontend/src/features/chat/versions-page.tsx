@@ -63,7 +63,7 @@ export function VersionsPage() {
   return (
     <PageFrame>
       <PageIntro
-        description={translateUi("重试、换模型和创建分支都产生新版本或新 Session，原回答与 Provider Trace 不会被覆盖。", "Retries, model changes and branches create new versions or conversations. Original responses and provider traces are preserved.")}
+        description={translateUi("查看已有历史版本和手动创建的分支。重新生成会替换当前回答，编辑重发会留在原会话。", "Review saved historical versions and manually created branches. Regeneration replaces the current answer; editing and resending stays in the same conversation.")}
         eyebrow="Session history"
         title={translateUi("会话分支与版本对比", "Branches & version comparison")}
       />

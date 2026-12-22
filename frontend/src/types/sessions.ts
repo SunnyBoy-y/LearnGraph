@@ -264,12 +264,14 @@ export interface MessageCreateRequest {
 }
 
 export interface MessageRetryRequest {
+  /** Edit this user message and replace its answer in the same conversation. */
+  edited_content?: string
   response_locale?: 'zh-CN' | 'en-US'
   require_stream_svg?: boolean
   provider_id?: string
   model_id?: string
   thinking_mode?: MessageCreateRequest['thinking_mode']
-  /** Explicitly selects Agent mode for the new version instead of inheriting it. */
+  /** Explicitly selects Agent mode for the replacement answer. */
   agent_mode?: boolean
   search_route?: MessageCreateRequest['search_route']
   web_search?: boolean

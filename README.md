@@ -201,7 +201,8 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.
 | --- | --- |
 | `npm run dev` | Start frontend and backend dev servers |
 | `npm run dev:install` | Install dependencies and start dev servers |
-| `npm run ci:local` | Run `ci:updater`, reinstall locked dependencies, build offline runtime libraries, then run `check` |
+| `npm run ci:local` | Check Git hygiene, run `ci:updater`, reinstall locked dependencies, build offline runtime libraries, then run `check` |
+| `npm run check:git` | Reject tracked logs, temporary files, and generated output covered by ignore rules |
 | `npm run ci:updater` | Run updater tests in Linux, validate four Compose configurations, and bootstrap a token without networking or a Docker socket |
 | `npm run check` | Run frontend, backend, and `sandboxd` checks |
 | `npm run check:frontend` | Run frontend checks |
@@ -210,6 +211,8 @@ Further reading: [Developer Docs](https://sunnyboy-y.github.io/LearnGraph/guide.
 | `npm run docker:up` | Generate config and start Docker Compose |
 
 Run `npm run ci:local` from the repository root with Node.js (22 in CI), uv, Python 3.12 and Docker Compose v2 with Linux containers. Stop dev processes holding files in `node_modules` first. For an updater-only check, `npm run ci:updater` neither starts the deployment stack nor publishes images.
+
+Keep tests and API fixtures in sync when moving modules or adding integrations. Both local and hosted checks collect all backend tests before running them, so stale imports fail early. Frontend checks use `npm --prefix frontend run test:ci` with the same worker limit and JUnit report as Actions; use `npm run check:frontend` for lint, typecheck, tests, and a production build. Ordinary chat suites can import `@/test/inactive-acp` to model an empty agent list and a null session binding; ACP suites keep their own API fixtures.
 
 Local checks use the working tree and host OS. They do not replace cross-platform native tests, Android builds, workflow lint, secret scanning, standalone memory checks, full Docker smoke tests or release jobs. The full Docker workflow requires a fresh GitHub-hosted runner and must not be replayed on a daemon with existing deployments.
 

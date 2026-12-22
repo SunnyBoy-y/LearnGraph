@@ -262,7 +262,7 @@ export function RetryMenuSettings({
       </div>
 
       <p className="px-2.5 pb-1.5 pt-2 text-[11px] leading-relaxed text-muted-foreground">
-        {translateUi("仅本次生效，保留历史回答。", "Applies to this response only. Previous responses are preserved.")}
+        {translateUi("配置仅本次生效，新回答将替换当前回答。", "These settings apply once. The new answer replaces the current answer.")}
       </p>
     </FloatingMenuContent>
   );
