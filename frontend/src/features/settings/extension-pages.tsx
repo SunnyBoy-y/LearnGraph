@@ -140,6 +140,7 @@ export function ExtensionsPage() {
       />
       <Tabs onValueChange={setTab} value={tab}>
         <TabsList
+          variant="flat"
           aria-label={translateUi("扩展中心分区", "Extension categories")}
           className="h-auto w-full flex-wrap justify-start gap-1"
         >

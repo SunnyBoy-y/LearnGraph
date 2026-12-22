@@ -59,6 +59,8 @@
 .workspace-tabs__close { width: 20px; height: 24px; opacity: 0; transition: opacity var(--motion-fast) var(--ease-standard); }
 .workspace-tabs__item:is(:hover, :focus-within, [data-active='true']) .workspace-tabs__close { opacity: 1; }
 .workspace-tabs__item button:not([role='tab']):hover { background: var(--accent); color: var(--accent-foreground); }
+.workspace-tabs__item button.workspace-tabs__close:hover { background: color-mix(in srgb, var(--foreground) 11%, var(--background)); color: var(--foreground); border-radius: 50%; box-shadow: none; }
+.workspace-tabs__close:hover svg { stroke-width: 2.3; }
 .workspace-tabs__item button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .workspace-tabs__item form, .workspace-tabs__item input { width: 100px; height: 25px; }
 .workspace-tabs__pin { margin: 0 4px; }

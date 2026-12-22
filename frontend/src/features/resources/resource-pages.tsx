@@ -1270,7 +1270,12 @@ function SourcesPageContent() {
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     {fileSorts.map(([value, label]) => (
-                      <DropdownMenuItem key={value} onSelect={() => setFileSort(value)}>
+                      <DropdownMenuItem
+                        key={value}
+                        data-current={fileSort === value ? "true" : undefined}
+                        className="file-library-sort-option"
+                        onSelect={() => setFileSort(value)}
+                      >
                         <span className="flex-1">{label}</span>
                         {fileSort === value ? <span aria-label={translateUi("已选", "Selected ")}>✓</span> : null}
                       </DropdownMenuItem>

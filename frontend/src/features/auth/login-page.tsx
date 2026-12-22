@@ -310,7 +310,7 @@ export function LoginPage() {
                 {error}
               </div>
             )}
-            <Button className="auth-submit" disabled={busy} type="submit">
+            <Button className="auth-submit auth-login-submit" disabled={busy} type="submit">
               {busy ? tx("正在验证…", "Signing in…") : tx("登录", "Sign in")}
               <ArrowRight aria-hidden="true" />
             </Button>

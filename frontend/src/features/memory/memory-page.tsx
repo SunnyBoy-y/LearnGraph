@@ -568,7 +568,7 @@ export function MemoryPage() {
           }}
           value={tab}
         >
-          <TabsList className="h-9 max-w-full justify-start overflow-x-auto">
+          <TabsList variant="flat" className="h-9 max-w-full justify-start overflow-x-auto bg-[color-mix(in_srgb,var(--foreground)_4%,var(--background))] tabular-nums">
             <TabsTrigger className="px-3" value="report">
               记忆摘要
             </TabsTrigger>

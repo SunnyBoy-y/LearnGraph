@@ -98,7 +98,7 @@ export function ModelSelector({
           />
           <Input
             aria-label={searchLabel}
-            className="h-8 rounded-lg bg-background pl-8 text-xs shadow-none"
+            className="model-selector__search h-8 pl-8 text-xs"
             placeholder={searchPlaceholder}
             value={query}
             onChange={(event) => setQuery(event.target.value)}

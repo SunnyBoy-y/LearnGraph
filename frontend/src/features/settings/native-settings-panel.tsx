@@ -67,7 +67,7 @@ export function ColorThemePicker({ label, value, options, customColor, disabled,
       return <label className="appearance-palette" key={optionId} style={{ "--palette-color": swatchColor } as CSSProperties}>
         <input type="radio" name={id} value={optionId} checked={value === option.value} onChange={() => onChange(option.value)} />
         <span className="appearance-palette__body">
-          <span className="appearance-palette__sample" aria-hidden="true"><i /><i /><i /></span>
+          <span className="appearance-palette__sample" aria-hidden="true" />
           <span className="appearance-palette__name">{option.label}{value === option.value && <Check size={14} aria-hidden="true" />}</span>
         </span>
       </label>;

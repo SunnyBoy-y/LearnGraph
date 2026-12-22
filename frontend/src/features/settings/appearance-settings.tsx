@@ -85,13 +85,13 @@ export function AppearanceSettings() {
       <div className="appearance-palettes">
         {COLOR_THEMES.map(item => <label key={item.id} className="appearance-palette" style={{ '--palette-color': item.color } as CSSProperties}>
           <input type="radio" name={`${errorId}-palette`} value={item.id} checked={preferences.colorTheme === item.id} onChange={() => change({ colorTheme: item.id })}/>
-          <span className="appearance-palette__body"><span className="appearance-palette__sample" aria-hidden="true"><i/><i/><i/></span>
+          <span className="appearance-palette__body"><span className="appearance-palette__sample" aria-hidden="true"/>
             <span className="appearance-palette__name">{isEn ? item.labelEn : item.label}{preferences.colorTheme === item.id && <Check size={14} aria-hidden="true"/>}</span>
           </span>
         </label>)}
         <label className="appearance-palette" style={{ '--palette-color': preferences.customColor } as CSSProperties}>
           <input type="radio" name={`${errorId}-palette`} value="custom" checked={preferences.colorTheme === 'custom'} onChange={() => change({ colorTheme: 'custom' })}/>
-          <span className="appearance-palette__body"><span className="appearance-palette__sample" aria-hidden="true"><i/><i/><i/></span><span className="appearance-palette__name">{tx('自定义', 'Custom')}{preferences.colorTheme === 'custom' && <Check size={14} aria-hidden="true"/>}</span></span>
+          <span className="appearance-palette__body"><span className="appearance-palette__sample" aria-hidden="true"/><span className="appearance-palette__name">{tx('自定义', 'Custom')}{preferences.colorTheme === 'custom' && <Check size={14} aria-hidden="true"/>}</span></span>
         </label>
       </div>
       <div className="appearance-custom">

@@ -450,13 +450,16 @@
   position: relative;
 }
 .tb-finish-wrap .tb-finish {
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in srgb, var(--foreground) 33%, transparent);
+  border-radius: 9px;
+  background-image: none;
+  box-shadow: none;
   padding-inline: 12px;
   color: var(--foreground);
 }
+.tb-finish:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .tb-finish.tb-ready {
   border-color: color-mix(in srgb, var(--tb-blue) 55%, transparent);
-  animation: tb-glow 2.1s ease-in-out 3;
 }
 .tb-bubble {
   position: absolute;
@@ -581,11 +584,6 @@
 @keyframes tb-pencil {
   50% {
     transform: translateX(4px) rotate(-15deg);
-  }
-}
-@keyframes tb-glow {
-  50% {
-    box-shadow: 0 0 11px color-mix(in srgb, var(--tb-blue) 30%, transparent);
   }
 }
 @keyframes tb-highlight {

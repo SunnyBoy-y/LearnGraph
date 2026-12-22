@@ -1,4 +1,9 @@
 /* 资料库与统一文件工作台：全高分栏、独立滚动、桌面与移动端共享同一业务状态。 */
+.file-library-sort-option[data-current='true'] {
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  border-radius: 8px !important;
+  font-weight: 600;
+}
 .file-library-page {
   display: flex;
   flex-direction: column;
