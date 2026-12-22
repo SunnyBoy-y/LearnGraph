@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.api.routers.im import (
     ChannelHubSendRequest,
+    ImBindingModelRequest,
+    hub_update_conversation_model,
     hub_conversations,
     hub_delete_conversation,
     hub_messages,
@@ -41,10 +43,10 @@ from app.services.provider_secrets import encrypt_provider_secret
 from app.services.channel_rich_content import SNAPSHOT_PART_TYPE
 
 
-def _make_env(tmp_path: Path):
+def _make_env(tmp_path: Path, *, database_url: str = "sqlite://"):
     from app.domain import im_models, migration_models, models  # noqa: F401
 
-    engine = create_engine("sqlite://")
+    engine = create_engine(database_url)
     Base.metadata.create_all(engine)
     db = Session(engine, expire_on_commit=False)
     settings = Settings(
@@ -809,3 +811,87 @@ def test_svg_classified_as_file_not_raster_image():
     assert infer_im_media_kind("diagram.SVG", "application/octet-stream") == "file"
     assert infer_im_media_kind("photo.jpg", "image/jpeg") == "image"
     assert infer_im_media_kind("chart.png", "image/png") == "image"
+
+
+
+def test_channel_model_preferences_survive_database_reopen_and_drive_agent(tmp_path):
+    database_url = f"sqlite:///{(tmp_path / 'channel-models.db').as_posix()}"
+    db, settings, ctx, wechat = _make_env(tmp_path, database_url=database_url)
+    encrypted = encrypt_provider_secret(settings, im.encode_feishu_secret_payload("feishu-secret"))
+    db.add(IMChannelConfig(
+        provider="feishu", workspace_id="w1", user_id="u1", app_id="feishu-bot",
+        secret_ciphertext=encrypted.ciphertext, secret_algorithm=encrypted.algorithm,
+        secret_key_provider=encrypted.key_provider, secret_key_version=encrypted.key_version,
+        enabled=True,
+    ))
+    feishu = IMBinding(connection="feishu:feishu-bot", sender="ou_alice", workspace_id="w1", user_id="u1")
+    db.add(feishu)
+    db.commit()
+    conversations = {item["platform"]: item for item in hub_conversations(db, ctx, settings)["conversations"]}
+    ids = {platform: item["id"] for platform, item in conversations.items()}
+    expected = {
+        "wechat": {"preferred_provider_id": "provider-wx", "preferred_model_id": "wx-" + "x" * 140},
+        "feishu": {"preferred_provider_id": "provider-fs", "preferred_model_id": "feishu-model"},
+    }
+    for platform, selection in expected.items():
+        request = ImBindingModelRequest(
+            provider_id=" " + selection["preferred_provider_id"] + " ",
+            model_id=" " + selection["preferred_model_id"] + " ",
+        )
+        assert hub_update_conversation_model(ids[platform], request, db, ctx) == selection
+        assert hub_update_conversation_model(ids[platform], request, db, ctx) == selection
+    engine = db.get_bind()
+    db.close()
+    engine.dispose()
+
+    with Session(create_engine(database_url), expire_on_commit=False) as reopened:
+        restored = {item["platform"]: item for item in hub_conversations(reopened, ctx, settings)["conversations"]}
+        for platform, selection in expected.items():
+            assert {key: restored[platform][key] for key in selection} == selection
+            with patch("app.services.chat_service_factory.build_chat_service", side_effect=RuntimeError("model captured")) as factory:
+                with pytest.raises(RuntimeError, match="model captured"):
+                    hub_send(ids[platform], ChannelHubSendRequest(mode="agent", text="hello"), reopened, ctx, settings)
+            assert factory.call_args.kwargs["provider_id"] == selection["preferred_provider_id"]
+            assert factory.call_args.kwargs["model_id"] == selection["preferred_model_id"]
+        assert hub_update_conversation_model(ids["wechat"], ImBindingModelRequest(), reopened, ctx) == {
+            "preferred_provider_id": None, "preferred_model_id": None,
+        }
+
+    with Session(create_engine(database_url)) as reopened:
+        restored = {item["platform"]: item for item in hub_conversations(reopened, ctx, settings)["conversations"]}
+        assert restored["wechat"]["preferred_provider_id"] is None
+        assert restored["wechat"]["preferred_model_id"] is None
+        assert restored["feishu"]["preferred_model_id"] == "feishu-model"
+        with patch("app.services.chat_service_factory.build_chat_service", side_effect=RuntimeError("model captured")) as factory:
+            with pytest.raises(RuntimeError, match="model captured"):
+                hub_send(ids["wechat"], ChannelHubSendRequest(mode="agent", text="hello"), reopened, ctx, settings)
+        assert factory.call_args.kwargs["provider_id"] is None
+        assert factory.call_args.kwargs["model_id"] is None
+
+
+@pytest.mark.parametrize("state", ["missing", "other-user", "other-workspace", "hidden", "unbound", "rebound"])
+def test_channel_model_update_rejects_inaccessible_or_stale_conversations(tmp_path, state):
+    db, settings, ctx, binding = _make_env(tmp_path)
+    conversation_id = hub_conversations(db, ctx, settings)["conversations"][0]["id"]
+    conversation = db.get(ChannelConversation, conversation_id)
+    if state == "missing":
+        conversation_id = "missing-conversation"
+    elif state == "other-user":
+        conversation.user_id = "other-user"
+    elif state == "other-workspace":
+        conversation.workspace_id = "other-workspace"
+    elif state == "hidden":
+        conversation.hidden_from_hub = True
+    elif state == "unbound":
+        db.delete(binding)
+    elif state == "rebound":
+        binding.sender = "new-sender"
+    db.commit()
+    with pytest.raises(AppError) as error:
+        hub_update_conversation_model(conversation_id, ImBindingModelRequest(provider_id="p", model_id="m"), db, ctx)
+    assert error.value.status_code == 404
+    if state != "unbound":
+        db.expire_all()
+        assert db.get(IMBinding, binding.id).preferred_provider_id is None
+        assert db.get(IMBinding, binding.id).preferred_model_id is None
+    db.close()

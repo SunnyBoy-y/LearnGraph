@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { apiClient } from '@/api/client'
+import { toast } from '@/lib/notifications'
 import { ChannelHubPage } from './channel-hub-page'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { LIVING_AGENT_EXPERIMENT_KEY } from '@/lib/workspace-settings'
@@ -35,6 +36,34 @@ function renderHub(initialPath = '/w/ws-1/channels') {
   )
 }
 
+function mockModelPreferences() {
+  const conversations = [
+    { id: 'wx-model', platform: 'wechat', title: '模型测试微信', bound: true, can_send: true, preferred_provider_id: null as string | null, preferred_model_id: null as string | null },
+    { id: 'fs-model', platform: 'feishu', title: '模型测试飞书', bound: true, can_send: true, preferred_provider_id: null as string | null, preferred_model_id: null as string | null },
+  ]
+  vi.spyOn(apiClient, 'get').mockImplementation(async (path: string) => {
+    if (path === '/im/hub/conversations') return { conversations: conversations.map((conversation) => ({ ...conversation })) }
+    if (path.startsWith('/im/hub/conversations/')) return { conversation_id: path.split('/')[4], messages: [] }
+    if (path === '/providers') return [{
+      id: 'model-provider', display_name: 'Test Provider', provider_type: 'openai_compatible_chat',
+      enabled: true, remote_capability: true, capabilities: { discovered_model_ids: ['model-alpha', 'model-beta'] },
+    }]
+    if (path === '/providers/model-provider/models') return {
+      provider_id: 'model-provider', status: 'ok', models: ['model-alpha', 'model-beta'].map((id) => ({ id, enabled: true, roles: ['llm'] })),
+    }
+    return []
+  })
+  const save = async (path: string, body?: unknown) => {
+    const conversation = conversations.find((item) => path === '/im/hub/conversations/' + item.id + '/model')!
+    const selection = body as { provider_id: string | null; model_id: string | null }
+    conversation.preferred_provider_id = selection.provider_id
+    conversation.preferred_model_id = selection.model_id
+    return { preferred_provider_id: selection.provider_id, preferred_model_id: selection.model_id }
+  }
+  const patch = vi.spyOn(apiClient, 'patch').mockImplementation(save)
+  return { conversations, patch, save }
+}
+
 describe('ChannelHubPage', () => {
   it.each(['wechat', 'feishu'])('shows %s direct messages before the request completes and keeps the accepted response visible', async (platform) => {
     const user = userEvent.setup()
@@ -64,6 +93,77 @@ describe('ChannelHubPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('persists model selection immediately and restores each conversation and the default after remount', async () => {
+    const user = userEvent.setup()
+    const { patch } = mockModelPreferences()
+    let hub = renderHub('/w/ws-1/channels/wx-model')
+    const picker = () => screen.getByRole('button', { name: '选择渠道对话模型' })
+    await waitFor(() => expect(picker()).toBeEnabled())
+    await user.click(picker())
+    await user.click(await screen.findByRole('menuitemradio', { name: /model-beta/ }))
+    await waitFor(() => expect(picker()).toHaveTextContent('model-beta'))
+    expect(patch).toHaveBeenLastCalledWith('/im/hub/conversations/wx-model/model', { provider_id: 'model-provider', model_id: 'model-beta' }, undefined)
+    await user.click(screen.getByText('模型测试飞书', { exact: true }))
+    expect(picker()).toHaveTextContent('默认模型')
+    await user.click(picker())
+    await user.click(await screen.findByRole('menuitemradio', { name: /model-alpha/ }))
+    await waitFor(() => expect(picker()).toHaveTextContent('model-alpha'))
+    hub.unmount()
+    hub = renderHub('/w/ws-1/channels/wx-model')
+    await waitFor(() => expect(picker()).toHaveTextContent('model-beta'))
+    await waitFor(() => expect(picker()).toBeEnabled())
+    await user.click(picker())
+    await user.click(await screen.findByRole('menuitem', { name: '默认模型', exact: true }))
+    await waitFor(() => expect(picker()).toHaveTextContent('默认模型'))
+    expect(patch).toHaveBeenLastCalledWith('/im/hub/conversations/wx-model/model', { provider_id: null, model_id: null }, undefined)
+    hub.unmount()
+    renderHub('/w/ws-1/channels/wx-model')
+    await waitFor(() => expect(picker()).toBeEnabled())
+    expect(picker()).toHaveTextContent('默认模型')
+    await user.click(screen.getByText('模型测试飞书', { exact: true }))
+    expect(picker()).toHaveTextContent('model-alpha')
+  })
+
+  it('keeps the saved model on a failed save and allows retry', async () => {
+    const user = userEvent.setup()
+    const { patch, conversations } = mockModelPreferences()
+    conversations[0].preferred_provider_id = 'model-provider'
+    conversations[0].preferred_model_id = 'model-alpha'
+    const error = vi.spyOn(toast, 'error')
+    patch.mockRejectedValueOnce(new Error('database unavailable'))
+    renderHub('/w/ws-1/channels/wx-model')
+    const picker = await screen.findByRole('button', { name: '选择渠道对话模型' })
+    await user.click(picker)
+    await user.click(await screen.findByRole('menuitemradio', { name: /model-beta/ }))
+    await waitFor(() => expect(error).toHaveBeenCalledWith('模型选择保存失败，请重试'))
+    expect(picker).toHaveTextContent('model-alpha')
+    await user.click(picker)
+    await user.click(await screen.findByRole('menuitemradio', { name: /model-beta/ }))
+    await waitFor(() => expect(picker).toHaveTextContent('model-beta'))
+  })
+
+  it('applies a delayed save to its original conversation after switching channels', async () => {
+    const user = userEvent.setup()
+    const { patch, save } = mockModelPreferences()
+    let finish!: () => Promise<void>
+    patch.mockImplementationOnce((path, body) => new Promise((resolve) => {
+      finish = async () => resolve(await save(path, body))
+    }))
+    renderHub('/w/ws-1/channels/wx-model')
+    const picker = () => screen.getByRole('button', { name: '选择渠道对话模型' })
+    await waitFor(() => expect(picker()).toBeEnabled())
+    await user.click(picker())
+    await user.click(await screen.findByRole('menuitemradio', { name: /model-beta/ }))
+    await waitFor(() => expect(picker()).toBeDisabled())
+    expect(screen.getByPlaceholderText(/输入任务，让 AI 处理并发送到微信/)).toBeDisabled()
+    await user.click(screen.getByText('模型测试飞书', { exact: true }))
+    await finish()
+    await waitFor(() => expect(picker()).toBeEnabled())
+    expect(picker()).toHaveTextContent('默认模型')
+    await user.click(screen.getByText('模型测试微信', { exact: true }))
+    expect(picker()).toHaveTextContent('model-beta')
   })
 
   it('confirms deletion, preserves the row on failure, and selects the remaining conversation on success', async () => {

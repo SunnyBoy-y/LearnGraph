@@ -34,6 +34,8 @@ import {
   listChannelHubMessages,
   retryChannelHubMessage,
   sendChannelHubMessage,
+  updateChannelHubConversationModel,
+  type ChannelHubConversationsResponse,
   type ChannelConversationSummary,
   type ChannelMessageItem,
   type ChannelHubMessagesResponse,
@@ -273,10 +275,6 @@ export function ChannelHubPage() {
   const [batchDeleteIds, setBatchDeleteIds] = useState<string[]>([])
   const [conversationToDelete, setConversationToDelete] = useState<ChannelConversationSummary | null>(null)
   const [sendMode, setSendMode] = useState<'agent' | 'direct'>('agent')
-  const [selectedModel, setSelectedModel] = useState<{ providerId: string; modelId: string }>({
-    providerId: '',
-    modelId: '',
-  })
   const [draftText, setDraftText] = useState('')
   const [quotedDraft, setQuotedDraft] = useState<QuotedDraft | null>(null)
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
@@ -361,12 +359,27 @@ export function ChannelHubPage() {
     }
   }, [activeConversation, selectedId])
 
-  useEffect(() => {
-    setSelectedModel({
-      providerId: activeConversation?.preferred_provider_id ?? '',
-      modelId: activeConversation?.preferred_model_id ?? '',
-    })
-  }, [activeConversation?.id, activeConversation?.preferred_provider_id, activeConversation?.preferred_model_id])
+  const selectedModel = {
+    providerId: activeConversation?.preferred_provider_id ?? '',
+    modelId: activeConversation?.preferred_model_id ?? '',
+  }
+  const modelMutation = useMutation({
+    mutationFn: ({ conversationId, providerId, modelId }: { conversationId: string; providerId: string; modelId: string }) =>
+      updateChannelHubConversationModel(conversationId, {
+        provider_id: providerId || null,
+        model_id: modelId || null,
+      }),
+    onSuccess: async (preference, { conversationId }) => {
+      await queryClient.cancelQueries({ queryKey: conversationsKey })
+      queryClient.setQueryData<ChannelHubConversationsResponse>(conversationsKey, (previous) => previous ? {
+        ...previous,
+        conversations: previous.conversations.map((conversation) => conversation.id === conversationId
+          ? { ...conversation, ...preference } : conversation),
+      } : previous)
+      return queryClient.invalidateQueries({ queryKey: conversationsKey })
+    },
+    onError: () => toast.error('模型选择保存失败，请重试'),
+  })
 
   const messagesQuery = useQuery({
     queryKey: workspaceQueryKey(
@@ -667,7 +680,7 @@ export function ChannelHubPage() {
   }
 
   function handleSubmit(textOverride?: string) {
-    if (!activeConversation?.can_send || uploadingFile || sendMutation.isPending) return
+    if (!activeConversation?.can_send || uploadingFile || sendMutation.isPending || modelMutation.isPending) return
     const nextText = textOverride ?? draftText
     if (!nextText.trim() && pendingFiles.length === 0) return
     sendMutation.mutate(textOverride)
@@ -1240,7 +1253,7 @@ export function ChannelHubPage() {
                   key={activeConversation.id}
                   workspaceId={workspaceId}
                   busy={sendMutation.isPending}
-                  disabled={!activeConversation.can_send || sendMutation.isPending}
+                  disabled={!activeConversation.can_send || sendMutation.isPending || modelMutation.isPending}
                   fileCount={pendingFiles.length}
                   uploading={uploadingFile}
                   onFiles={uploadSelectedFiles}
@@ -1291,8 +1304,8 @@ export function ChannelHubPage() {
                       workspaceId={workspaceId}
                       providerId={selectedModel.providerId}
                       modelId={selectedModel.modelId}
-                      onChange={setSelectedModel}
-                      disabled={!activeConversation.can_send || sendMutation.isPending}
+                      onChange={(selection) => modelMutation.mutate({ conversationId: activeConversation.id, ...selection })}
+                      disabled={!activeConversation.can_send || sendMutation.isPending || modelMutation.isPending}
                       ariaLabel="选择渠道对话模型"
                     />
                   ) : null}

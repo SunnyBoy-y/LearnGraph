@@ -139,6 +139,18 @@ export function deleteChannelHubConversation(conversationId: string, options?: A
   )
 }
 
+export function updateChannelHubConversationModel(
+  conversationId: string,
+  selection: { provider_id: string | null; model_id: string | null },
+  options?: ApiRequestOptions,
+) {
+  return apiClient.patch<Pick<ChannelConversationSummary, 'preferred_provider_id' | 'preferred_model_id'>>(
+    '/im/hub/conversations/' + encodeURIComponent(conversationId) + '/model',
+    selection,
+    options,
+  )
+}
+
 export function listChannelHubMessages(
   conversationId: string,
   params?: { q?: string; limit?: number },

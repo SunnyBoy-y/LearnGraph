@@ -12,7 +12,7 @@ from sqlalchemy import delete, select
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
-from app.domain.im_models import IMBinding, IMBindingCode, IMChannelConfig, IMChannelState, IMInbound
+from app.domain.im_models import ChannelConversation, IMBinding, IMBindingCode, IMChannelConfig, IMChannelState, IMInbound
 from app.domain.models import Workspace, utc_now
 from app.services.im_channels import (
     decrypt_feishu_credentials_with_actions,
@@ -671,7 +671,7 @@ def delete_wechat_config(db: DB, context: CurrentWorkspace, settings: AppSetting
 
 class ImBindingModelRequest(BaseModel):
     provider_id: str | None = Field(default=None, max_length=128)
-    model_id: str | None = Field(default=None, max_length=128)
+    model_id: str | None = Field(default=None, max_length=160)
 
 
 class ImProactiveAttachmentRequest(BaseModel):
@@ -694,6 +694,8 @@ def _update_binding_model(
     context: CurrentWorkspace,
     connection: str | None,
     body: ImBindingModelRequest,
+    *,
+    sender: str | None = None,
 ) -> dict:
     if not connection:
         raise AppError(404, "im_channel_not_configured", "IM channel is not configured")
@@ -704,7 +706,7 @@ def _update_binding_model(
             IMBinding.user_id == context.principal.user_id,
         )
     )
-    if binding is None:
+    if binding is None or (sender is not None and binding.sender != sender):
         raise AppError(404, "im_binding_not_found", "IM channel binding not found")
     binding.preferred_provider_id = body.provider_id.strip() if body.provider_id and body.provider_id.strip() else None
     binding.preferred_model_id = body.model_id.strip() if body.model_id and body.model_id.strip() else None
@@ -832,6 +834,30 @@ def hub_delete_conversation(
         conversation_id=conversation_id,
     )
     return {"ok": True}
+
+
+@router.patch("/hub/conversations/{conversation_id}/model")
+def hub_update_conversation_model(
+    conversation_id: str,
+    body: ImBindingModelRequest,
+    db: DB,
+    context: CurrentWorkspace,
+) -> dict:
+    _require_personal_workspace(context)
+    conversation = db.scalar(
+        select(ChannelConversation).where(
+            ChannelConversation.id == conversation_id,
+            ChannelConversation.workspace_id == context.workspace_id,
+            ChannelConversation.user_id == context.principal.user_id,
+            ChannelConversation.hidden_from_hub.is_(False),
+        )
+    )
+    if conversation is None:
+        raise AppError(404, "channel_conversation_not_found", "Channel conversation not found")
+    return _update_binding_model(
+        db, context, conversation.connection, body,
+        sender=conversation.external_conversation_id,
+    )
 
 
 @router.get("/hub/conversations/{conversation_id}/messages")
