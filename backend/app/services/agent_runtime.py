@@ -1721,7 +1721,7 @@ class AgentToolRuntime:
                     sources = normalize_web_evidence(result.get("results", []),
                         provider_id=str(result.get("provider_id") or "sandbox_search"),
                         provider_label=str(result.get("provider_label") or "搜索服务"),
-                        kind="search", allowed_domains=allowed_domains)
+                        kind="search", allowed_domains=allowed_domains, site_field="site")
                     result["results"] = sources
                     meta.update({"provider_id": result.get("provider_id"),
                         "provider_label": result.get("provider_label"), "page_read": False,

@@ -2234,6 +2234,7 @@ export function ChatCanvasPage() {
             "firecrawl_search",
             "ollama_cloud_search",
             "webrouter",
+            "searchapi",
           ].includes(provider.provider_type) ||
           (provider.provider_type === "qwen" &&
             Array.isArray(provider.capabilities.companion_capabilities) &&
