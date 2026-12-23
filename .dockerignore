@@ -40,6 +40,7 @@ scripts/*
 !docker/
 docker/*
 !docker/entrypoint.sh
+!docker/npm-ci.sh
 !docker/nltk_data/
 !docker/nltk_data/**
 !docker/sqlite/

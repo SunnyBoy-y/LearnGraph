@@ -18,9 +18,11 @@ FROM ${NODE_IMAGE} AS frontend
 
 WORKDIR /frontend
 
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY frontend/package.json frontend/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --no-audit --no-fund
+    --mount=type=bind,source=docker/npm-ci.sh,target=/tmp/npm-ci.sh \
+    NPM_CONFIG_REGISTRY="${NPM_REGISTRY}" sh /tmp/npm-ci.sh
 
 # Only the production Vite entry, assets and build scripts affect this stage.
 COPY frontend/index.html frontend/vite.config.ts frontend/tsconfig*.json ./
@@ -37,9 +39,11 @@ RUN npm run build
 FROM ${NODE_IMAGE} AS runtime-libs
 
 WORKDIR /opt/learngraph/runtime-libs-build
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY runtime-libs/package.json runtime-libs/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --no-audit --no-fund
+    --mount=type=bind,source=docker/npm-ci.sh,target=/tmp/npm-ci.sh \
+    NPM_CONFIG_REGISTRY="${NPM_REGISTRY}" sh /tmp/npm-ci.sh
 COPY scripts/sync-runtime-libs.mjs /tmp/sync-runtime-libs.mjs
 RUN LEARNGRAPH_RUNTIME_LIBS_OUT=/opt/learngraph/runtime-libs \
     LEARNGRAPH_RUNTIME_LIBS_NODE_MODULES=/opt/learngraph/runtime-libs-build/node_modules \
