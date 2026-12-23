@@ -89,7 +89,7 @@ def record_thinking_off_observation(
         return False
     _last_verdict[key] = verified
     logger.info(
-        "Thinking-off observation recorded: provider={} model={} verified={} mechanism={}",
+        "Thinking-off observation recorded: provider=%s model=%s verified=%s mechanism=%s",
         provider,
         model,
         verified,
