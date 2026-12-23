@@ -2232,6 +2232,7 @@ export function ChatCanvasPage() {
             "exa",
             "brave_search",
             "firecrawl_search",
+            "tinyfish_search",
             "ollama_cloud_search",
             "webrouter",
           ].includes(provider.provider_type) ||

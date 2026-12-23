@@ -330,7 +330,13 @@ class CloudSearchProvider:
         timeout_seconds: float = 15.0,
         allow_private_bridge_urls: bool = False,
     ) -> None:
-        if provider_type not in {"tavily", "exa", "brave_search", "firecrawl_search"}:
+        if provider_type not in {
+            "tavily",
+            "exa",
+            "brave_search",
+            "firecrawl_search",
+            "tinyfish_search",
+        }:
             raise ValueError("Unsupported cloud search provider type")
         self.provider_id = provider_id
         self.provider_type = provider_type
@@ -359,6 +365,17 @@ class CloudSearchProvider:
             url = f"{self.base_url}/res/v1/web/search"
             headers["X-Subscription-Token"] = self.api_key
             params = {"q": query, "count": max_results}
+            body = None
+        elif self.provider_type == "tinyfish_search":
+            # httpx echoes a malformed header value in its exception text.
+            if not self.api_key.isascii() or not self.api_key.isprintable() or " " in self.api_key:
+                raise SearchProviderError("TinyFish API key contains invalid characters")
+            # No count parameter: the result loop below caps the list.
+            method = "GET"
+            url = f"{self.base_url}/"
+            headers["X-API-Key"] = self.api_key
+            headers["X-TF-Client-Name"] = "learngraph"
+            params = {"query": query}
             body = None
         else:
             # Firecrawl removed /v1/search; v2 returns web results under data.web.
