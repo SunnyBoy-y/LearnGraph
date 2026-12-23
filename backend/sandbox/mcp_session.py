@@ -108,7 +108,7 @@ def execute_session(command, request, *, timeout=60, max_bytes=1048576, credenti
                       META_PREFIX+"clientInfo": {"name":"LearnGraph", "version":"0.1.0"},
                       META_PREFIX+"clientCapabilities": {}}}
         send({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params})
-        call_deadline = min(deadline, time.monotonic()+1.0) if probe else deadline
+        call_deadline = min(deadline, time.monotonic() + min(10.0, max(1.0, float(timeout) * 0.5))) if probe else deadline
         while True:
             if exceeded.is_set():
                 raise ValueError("MCP output exceeded its size limit")

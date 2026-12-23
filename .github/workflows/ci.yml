@@ -337,6 +337,11 @@ jobs:
         run: uv run --locked --extra test --extra voice pytest tests --collect-only -q -m "not integration" --junitxml=test-results/collection.xml
       - name: Unit and API tests
         run: uv run --locked --extra test --extra voice pytest tests -q -m "not integration" --junitxml=test-results/junit.xml
+      - name: Official MCP SDK interop tests
+        env:
+          LEARNGRAPH_TEST_MCP_SDK: "1"
+          PYTHONUTF8: "1"
+        run: uv run --locked --extra test --extra voice pytest tests/api/test_mcp_sdk.py -v --junitxml=test-results/mcp-sdk-interop.xml
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
