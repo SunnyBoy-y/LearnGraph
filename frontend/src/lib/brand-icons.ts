@@ -7,6 +7,7 @@
 // never depends on the network.
 
 import alibabaMark from "@/assets/brands/alibaba.svg";
+import atlascloudMark from "@/assets/brands/atlascloud.svg";
 import anysearchMark from "@/assets/brands/anysearch.ico";
 import crawl4aiMark from "@/assets/brands/crawl4ai.ico";
 import exaMark from "@/assets/brands/exa.ico";
@@ -46,6 +47,7 @@ const BRAND_ICONS: Record<string, string> = {
   alibaba: alibabaMark,
   anthropic: anthropicMark,
   anysearch: anysearchMark,
+  atlascloud: atlascloudMark,
   baidu: baiduMark,
   brave: braveMark,
   bytedance: bytedanceMark,
