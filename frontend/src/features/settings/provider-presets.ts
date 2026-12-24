@@ -1,5 +1,6 @@
 import { tx as translateUi } from '@/lib/i18n';
 import deepseekBrandMark from "@/assets/brands/si-deepseek.svg";
+import atlascloudMark from "@/assets/brands/atlascloud.svg";
 import anthropicMark from "@/assets/brands/si-anthropic.svg";
 import baiduMark from "@/assets/brands/si-baidu.svg";
 import bytedanceMark from "@/assets/brands/si-bytedance.svg";
@@ -106,6 +107,7 @@ const QUICK_PROVIDERS: QuickProvider[] = [
   { id: "kimi", name: "Kimi", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api.moonshot.cn/anthropic", brandId: "kimi", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://platform.kimi.com/console/api-keys", defaultModel: "kimi-k2.7-code", models: { anthropic: "kimi-k2.7-code" } },
   { id: "kimi_coding", name: "Kimi For Coding", get description() { return translateUi("Anthropic 兼容 Coding Plan", "Anthropic-compatible Coding Plan") }, baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" } },
   { id: "modelscope", name: "ModelScope", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api-inference.modelscope.cn", brandId: "modelscope", iconUrl: modelscopeMark, protocol: "anthropic", keyUrl: "https://modelscope.cn/my/myaccesstoken", defaultModel: "ZhipuAI/GLM-5.1", models: { anthropic: "ZhipuAI/GLM-5.1" } },
+  { id: "atlascloud", name: "Atlas Cloud", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.atlascloud.ai/v1", brandId: "atlascloud", iconUrl: atlascloudMark, protocol: "openai", keyUrl: "https://console.atlascloud.ai/api-keys?utm_source=github&utm_medium=link&utm_campaign=LearnGraph", defaultModel: "deepseek-ai/deepseek-v4-flash" },
   { id: "minimax", name: "MiniMax", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.minimaxi.com/v1", brandId: "minimax", iconUrl: minimaxMark, protocol: "openai", keyUrl: "https://platform.minimaxi.com/user-center/basic-information/interface-key" },
   { id: "ollama", name: "Ollama", get description() { return translateUi("本地模型（无需 API Key）", "Local model (no API key)") }, baseUrl: "http://127.0.0.1:11434/v1", brandId: "ollama", iconUrl: ollamaMark, protocol: "openai" },
 ];
