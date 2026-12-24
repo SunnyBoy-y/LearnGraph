@@ -181,25 +181,33 @@ def test_tinyfish_search_errors_never_carry_the_key():
 
 
 def test_tinyfish_search_rejects_a_malformed_key_without_echoing_it():
-    calls: list[httpx.Request] = []
+    for bad in ("sk-tf-secret\r\nX-Evil: 1", "sk-tf-sécret", "sk-tf secret", "   "):
+        try:
+            CloudSearchProvider(
+                provider_id="test-provider",
+                provider_type="tinyfish_search",
+                base_url="https://1.1.1.1",
+                api_key=bad,
+            )
+        except ValueError as exc:
+            assert "secret" not in str(exc) and "sécret" not in str(exc)
+        else:
+            raise AssertionError("expected ValueError")
+
+
+def test_tinyfish_search_strips_surrounding_whitespace_from_the_key():
+    seen: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
-        calls.append(request)
+        seen.append(request)
         return httpx.Response(200, json={"results": []})
 
-    for bad in ("sk-tf-secret\r\nX-Evil: 1", "sk-tf-sécret", "sk-tf secret"):
-        provider = CloudSearchProvider(
-            provider_id="test-provider",
-            provider_type="tinyfish_search",
-            base_url="https://1.1.1.1",
-            api_key=bad,
-            transport=httpx.MockTransport(respond),
-        )
-        try:
-            provider.search("q", 1)
-        except SearchProviderError as exc:
-            assert "secret" not in str(exc) and "sécret" not in str(exc)
-            assert exc.__cause__ is None
-        else:
-            raise AssertionError("expected SearchProviderError")
-    assert calls == []
+    provider = CloudSearchProvider(
+        provider_id="test-provider",
+        provider_type="tinyfish_search",
+        base_url="https://1.1.1.1",
+        api_key="  test-key\n",
+        transport=httpx.MockTransport(respond),
+    )
+    assert provider.search("q", 1) == []
+    assert seen[0].headers["X-API-Key"] == "test-key"

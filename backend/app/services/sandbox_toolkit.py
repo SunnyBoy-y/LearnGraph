@@ -508,7 +508,8 @@ class SandboxToolkitMixin:
             "evidence_kind": "search_snippet", "page_read": False,
             "result_count": len(results),
             "results": [
-                {"title": item.title, "url": item.url, "snippet": item.snippet, "evidence_kind": "search_snippet", "page_read": False}
+                {"title": item.title, "url": item.url, "snippet": item.snippet, "evidence_kind": "search_snippet", "page_read": False,
+                 **({"site": item.site} if item.site else {})}
                 for item in results
             ],
             "summary": {

@@ -31,6 +31,7 @@ import perplexityMark from "@/assets/brands/si-perplexity.svg";
 import pexelsMark from "@/assets/brands/si-pexels.svg";
 import pixabayMark from "@/assets/brands/si-pixabay.svg";
 import qwenMark from "@/assets/brands/si-qwen.svg";
+import searchapiMark from "@/assets/brands/searchapi.svg";
 import searxngMark from "@/assets/brands/si-searxng.svg";
 import tavilyMark from "@/assets/brands/tavily.ico";
 import tinyfishMark from "@/assets/brands/tinyfish.ico";
@@ -72,6 +73,7 @@ const BRAND_ICONS: Record<string, string> = {
   pixabay: pixabayMark,
   qianfan: baiduMark,
   qwen: qwenMark,
+  searchapi: searchapiMark,
   searxng: searxngMark,
   tavily: tavilyMark,
   tinyfish: tinyfishMark,

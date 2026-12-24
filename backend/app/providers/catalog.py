@@ -545,6 +545,21 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         is_free=True,
     ),
     ProviderTypeSpec(
+        provider_type="searchapi",
+        role="search",
+        label="SearchApi",
+        description="Google web search results through the SearchApi endpoint.",
+        requires_base_url=True,
+        requires_secret=True,
+        # The search client appends /api/v1/search; keep the bare API origin here.
+        default_base_url="https://www.searchapi.io",
+        probe_notice="The probe sends one bounded search request.",
+        brand_id="searchapi",
+        brand_icon_url="https://www.searchapi.io/favicon.svg",
+        documentation_url="https://www.searchapi.io/docs/google",
+        key_management_url="https://www.searchapi.io/api_tokens",
+    ),
+    ProviderTypeSpec(
         provider_type="crawl4ai_http",
         role="fetch",
         label="Crawl4AI HTTP",

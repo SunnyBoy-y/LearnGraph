@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlparse, urlunparse
@@ -314,6 +315,83 @@ class SearXNGSearchProvider:
         }
 
 
+_HOSTNAME = re.compile(r"[\w.-]+")
+_SEARCHAPI_NO_RESULTS = "Google didn't return any results."
+# Above this, only the local filter applies: Google ignores the tail of long queries.
+_SEARCHAPI_MAX_SITE_OPERATORS = 20
+
+
+def _searchapi_query(query: str, permitted_domains: set[str]) -> str:
+    """Ask Google for the allowed domains; the local filter stays authoritative."""
+    sites = sorted(domain for domain in permitted_domains if _HOSTNAME.fullmatch(domain))
+    if not sites or len(sites) > _SEARCHAPI_MAX_SITE_OPERATORS:
+        return query
+    return f"{query} ({' OR '.join(f'site:{site}' for site in sites)})"
+
+
+def _searchapi_rows(
+    payload: dict[str, Any], permitted_domains: set[str]
+) -> list[dict[str, Any]]:
+    """Map SearchApi organic results and filter them by publisher site.
+
+    Many links are ``google.com/goto`` redirects that hide the publisher, whose
+    host SearchApi returns in ``domain``. Those rows are filtered by, and
+    titled with, that host.
+    """
+    metadata = payload.get("search_metadata")
+    if isinstance(metadata, dict) and metadata.get("status") not in {None, "Success"}:
+        raise SearchProviderError("Search provider did not complete the search")
+    error = payload.get("error")
+    if error == _SEARCHAPI_NO_RESULTS:
+        return []
+    if error:
+        raise SearchProviderError("Search provider reported an error")
+    raw_results = payload.get("organic_results")
+    if raw_results is None and isinstance(metadata, dict):
+        return []
+    if not isinstance(raw_results, list):
+        raise SearchProviderResponseError("Search provider response has no results array")
+
+    usable = False
+    rows: list[dict[str, Any]] = []
+    for item in raw_results:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("link")
+        title = item.get("title")
+        if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
+            continue
+        try:
+            parsed = urlparse(url)
+            hostname = parsed.hostname
+        except ValueError:
+            continue
+        if parsed.scheme not in {"http", "https"} or not hostname:
+            continue
+        usable = True
+        site: str | None = None
+        if hostname in {"google.com", "www.google.com"} and parsed.path == "/goto":
+            domain = item.get("domain")
+            candidate = normalize_domain(domain) if isinstance(domain, str) else ""
+            site = candidate if _HOSTNAME.fullmatch(candidate) else None
+            if site is None and permitted_domains:
+                continue
+        if not domain_is_allowed(f"https://{site}" if site else url, permitted_domains):
+            continue
+        rows.append(
+            {
+                "url": url,
+                "title": f"{title.strip()} ({site})" if site else title,
+                "snippet": item.get("snippet"),
+                "image_url": item.get("thumbnail"),
+                "site": site,
+            }
+        )
+    if raw_results and not usable:
+        raise SearchProviderResponseError("Search provider response has no usable results")
+    return rows
+
+
 class CloudSearchProvider:
     """Real HTTP adapters for the explicitly selected cloud search boundary."""
 
@@ -335,9 +413,18 @@ class CloudSearchProvider:
             "exa",
             "brave_search",
             "firecrawl_search",
+            "searchapi",
             "tinyfish_search",
         }:
             raise ValueError("Unsupported cloud search provider type")
+        if provider_type == "searchapi":
+            api_key = api_key.strip()
+            if not api_key or any(not "!" <= char <= "~" for char in api_key):
+                raise ValueError("SearchApi API key must be printable ASCII without spaces")
+        if provider_type == "tinyfish_search":
+            api_key = api_key.strip()
+            if not api_key or any(not "!" <= char <= "~" for char in api_key):
+                raise ValueError("TinyFish API key must be printable ASCII without spaces")
         self.provider_id = provider_id
         self.provider_type = provider_type
         # Local import avoids a module cycle; see SearXNGSearchProvider above.
@@ -348,10 +435,10 @@ class CloudSearchProvider:
         self.transport = transport
         self.timeout_seconds = timeout_seconds
 
-    def _request(self, query: str, max_results: int) -> object:
+    def _request(self, query: str, max_results: int, permitted_domains: set[str]) -> object:
         headers = {"Accept": "application/json"}
         method = "POST"
-        url = f"{self.base_url}/search"
+        url: str | httpx.URL = f"{self.base_url}/search"
         params: dict[str, Any] | None = None
         body: dict[str, Any] | None = {"query": query}
         if self.provider_type == "tavily":
@@ -366,10 +453,16 @@ class CloudSearchProvider:
             headers["X-Subscription-Token"] = self.api_key
             params = {"q": query, "count": max_results}
             body = None
+        elif self.provider_type == "searchapi":
+            # One page holds up to 10 results; search() trims to max_results.
+            method = "GET"
+            base = httpx.URL(self.base_url)
+            url = base.copy_with(path=f"{base.path.rstrip('/')}/api/v1/search").copy_merge_params(
+                {"engine": "google", "q": _searchapi_query(query, permitted_domains)}
+            )
+            headers["Authorization"] = f"Bearer {self.api_key}"
+            body = None
         elif self.provider_type == "tinyfish_search":
-            # httpx echoes a malformed header value in its exception text.
-            if not self.api_key.isascii() or not self.api_key.isprintable() or " " in self.api_key:
-                raise SearchProviderError("TinyFish API key contains invalid characters")
             # No count parameter: the result loop below caps the list.
             method = "GET"
             url = f"{self.base_url}/"
@@ -408,7 +501,12 @@ class CloudSearchProvider:
         *,
         allowed_domains: set[str] | None = None,
     ) -> list[SearchResult]:
-        payload = self._request(query, max_results)
+        permitted_domains = {
+            domain
+            for value in (allowed_domains or set())
+            if (domain := normalize_domain(value))
+        }
+        payload = self._request(query, max_results, permitted_domains)
         if not isinstance(payload, dict):
             raise SearchProviderResponseError("Search provider response must be an object")
         if self.provider_type == "brave_search":
@@ -419,15 +517,12 @@ class CloudSearchProvider:
             if isinstance(raw_results, dict):
                 web_results = raw_results.get("web")
                 raw_results = raw_results.get("results") if web_results is None else web_results
+        elif self.provider_type == "searchapi":
+            raw_results = _searchapi_rows(payload, permitted_domains)
         else:
             raw_results = payload.get("results")
         if not isinstance(raw_results, list):
             raise SearchProviderResponseError("Search provider response has no results array")
-        permitted_domains = {
-            domain
-            for value in (allowed_domains or set())
-            if (domain := normalize_domain(value))
-        }
         now = datetime.now(timezone.utc)
         results: list[SearchResult] = []
         for item in raw_results:
@@ -444,7 +539,9 @@ class CloudSearchProvider:
             )
             if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
                 continue
-            if not domain_is_allowed(url, permitted_domains):
+            # SearchApi rows were already filtered by publisher site above.
+            is_searchapi = self.provider_type == "searchapi"
+            if not is_searchapi and not domain_is_allowed(url, permitted_domains):
                 continue
             results.append(
                 SearchResult(
@@ -453,6 +550,7 @@ class CloudSearchProvider:
                     snippet=str(snippet).strip()[:8_000],
                     source_type=f"{self.provider_type}_web_search",
                     fetched_at=now,
+                    site=item.get("site") if is_searchapi else None,
                     image_url=_safe_image_url(
                         item.get("image_url")
                         or (
