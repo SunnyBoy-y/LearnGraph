@@ -23,7 +23,7 @@ const session = (id: string, snapshot: Record<string, unknown>): Session => ({
 const staleSnapshot = { provider_id: "provider-1", model_id: "model-1", thinking_mode: "off", agent_mode: false };
 const sessionsKey = workspaceQueryKey("test-workspace", "sessions");
 
-function setup(records: Session[], delayedSessions?: Promise<Session[]>, initialSessionId = records[0].id) {
+function setup(records: Session[], delayedSessions?: Promise<Session[]>, initialSessionId = records[0].id, searchProviderType = "tavily") {
   vi.spyOn(apiClient, "get").mockImplementation(async (path) => {
     if (path === '/sessions/page') return { items: [], has_more: false, next_cursor: null, has_previous: false, previous_cursor: null };
     if (/^\/sessions\/[^/]+$/.test(path)) return (await (delayedSessions ?? Promise.resolve(records))).find(record => record.id === decodeURIComponent(path.split('/').at(-1)!));
@@ -33,7 +33,7 @@ function setup(records: Session[], delayedSessions?: Promise<Session[]>, initial
       enabled: true, remote_capability: true,
       capabilities: { default_model: "model-1", reasoning_efforts: ["low", "medium", "high", "xhigh"] },
     }, {
-      id: "search-1", provider_type: "tavily", display_name: "搜索",
+      id: "search-1", provider_type: searchProviderType, display_name: "搜索",
       enabled: true, remote_capability: true, capabilities: {},
     }];
     if (path === "/providers/provider-1/models") return {
@@ -127,6 +127,22 @@ describe("composer preference restoration", () => {
     expect(vi.mocked(apiClient.postSse).mock.calls[0][1]).toMatchObject({
       provider_id: "provider-1", search_route: "model_native", web_search: true, agent_mode: agent,
     });
+    await waitFor(() => expect(getSessionStream(id)).toBeUndefined());
+  });
+
+  it.each([
+    { type: "searchapi", search: true }, { type: "unknown_search", search: false },
+  ])("sends web_search=$search when the only search provider is $type", async ({ type, search }) => {
+    const id = `agent-search-${type}`;
+    setSessionComposerPrefs(id, { providerId: "provider-1", modelId: "model-1",
+      responseMode: "agentic", thinkingMode: "medium", searchRoute: "auto" });
+    const view = setup([session(id, staleSnapshot)], undefined, id, type);
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    const input = view.container.querySelector("textarea")!;
+    fireEvent.change(input, { target: { value: "请检索最新消息" } });
+    fireEvent.submit(input.closest("form")!);
+    await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(apiClient.postSse).mock.calls[0][1]).toMatchObject({ agent_mode: true, web_search: search });
     await waitFor(() => expect(getSessionStream(id)).toBeUndefined());
   });
 

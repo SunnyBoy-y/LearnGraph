@@ -22,6 +22,9 @@ class SearchResult(BaseModel):
     # Optional provider-supplied thumbnail. Untrusted display reference only —
     # the backend never proxies/downloads it.
     image_url: str | None = None
+    # Publisher host when ``url`` is a search-engine redirect. Internal only:
+    # later domain checks need it, API responses and stored sources do not.
+    site: str | None = Field(default=None, exclude=True)
 
 
 class SearchResponse(BaseModel):

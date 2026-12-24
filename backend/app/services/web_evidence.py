@@ -22,9 +22,13 @@ def normalize_web_evidence(
     rows: list[Any], *, provider_id: str, provider_label: str,
     kind: str = "search", url_field: str = "url", title_field: str = "title",
     snippet_field: str = "snippet", content_field: str = "content",
-    allowed_domains: list[str] | None = None,
+    allowed_domains: list[str] | None = None, site_field: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Normalize explicit result rows; never infer full-page reads from snippets."""
+    """Normalize explicit result rows; never infer full-page reads from snippets.
+
+    ``site_field`` names the publisher host of a redirect link, which is then
+    checked instead of the link's own host. Pass it only for host-built rows.
+    """
     from app.providers.remote.search import domain_is_allowed
 
     result: list[dict[str, Any]] = []
@@ -33,7 +37,9 @@ def normalize_web_evidence(
         if not isinstance(row, dict):
             continue
         url = public_source_url(row.get(url_field))
-        if not url or url in seen or (allowed_domains and not domain_is_allowed(url, set(allowed_domains))):
+        site = row.get(site_field) if site_field else None
+        checked_url = f"https://{site}" if site else url
+        if not url or url in seen or (allowed_domains and not domain_is_allowed(checked_url, set(allowed_domains))):
             continue
         seen.add(url)
         body = row.get(content_field)
@@ -126,7 +132,8 @@ def provider_label(provider: Any) -> str:
         return "OpenAI" if host == "api.openai.com" else "Responses 服务"
     for token, label in (("anysearch", "AnySearch"), ("tavily", "Tavily"),
                          ("searx", "SearXNG"), ("firecrawl", "Firecrawl"),
-                         ("crawl4ai", "Crawl4AI"), ("ollama", "Ollama")):
+                         ("crawl4ai", "Crawl4AI"), ("ollama", "Ollama"),
+                         ("searchapi", "SearchApi")):
         if token in provider_type.casefold() or token in class_name:
             return label
     return str(getattr(provider, "display_name", "") or provider_type or "网页服务")[:160]
