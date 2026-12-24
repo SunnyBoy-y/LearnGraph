@@ -34,6 +34,7 @@ import qwenMark from "@/assets/brands/si-qwen.svg";
 import searchapiMark from "@/assets/brands/searchapi.svg";
 import searxngMark from "@/assets/brands/si-searxng.svg";
 import tavilyMark from "@/assets/brands/tavily.ico";
+import tinyfishMark from "@/assets/brands/tinyfish.ico";
 import xiaomiMark from "@/assets/brands/si-xiaomi.svg";
 
 /**
@@ -75,6 +76,7 @@ const BRAND_ICONS: Record<string, string> = {
   searchapi: searchapiMark,
   searxng: searxngMark,
   tavily: tavilyMark,
+  tinyfish: tinyfishMark,
   volc_agentplan: bytedanceMark,
   xiaomi: xiaomiMark,
 };

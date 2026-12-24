@@ -408,12 +408,23 @@ class CloudSearchProvider:
         timeout_seconds: float = 15.0,
         allow_private_bridge_urls: bool = False,
     ) -> None:
-        if provider_type not in {"tavily", "exa", "brave_search", "firecrawl_search", "searchapi"}:
+        if provider_type not in {
+            "tavily",
+            "exa",
+            "brave_search",
+            "firecrawl_search",
+            "searchapi",
+            "tinyfish_search",
+        }:
             raise ValueError("Unsupported cloud search provider type")
         if provider_type == "searchapi":
             api_key = api_key.strip()
             if not api_key or any(not "!" <= char <= "~" for char in api_key):
                 raise ValueError("SearchApi API key must be printable ASCII without spaces")
+        if provider_type == "tinyfish_search":
+            api_key = api_key.strip()
+            if not api_key or any(not "!" <= char <= "~" for char in api_key):
+                raise ValueError("TinyFish API key must be printable ASCII without spaces")
         self.provider_id = provider_id
         self.provider_type = provider_type
         # Local import avoids a module cycle; see SearXNGSearchProvider above.
@@ -450,6 +461,14 @@ class CloudSearchProvider:
                 {"engine": "google", "q": _searchapi_query(query, permitted_domains)}
             )
             headers["Authorization"] = f"Bearer {self.api_key}"
+            body = None
+        elif self.provider_type == "tinyfish_search":
+            # No count parameter: the result loop below caps the list.
+            method = "GET"
+            url = f"{self.base_url}/"
+            headers["X-API-Key"] = self.api_key
+            headers["X-TF-Client-Name"] = "learngraph"
+            params = {"query": query}
             body = None
         else:
             # Firecrawl removed /v1/search; v2 returns web results under data.web.
