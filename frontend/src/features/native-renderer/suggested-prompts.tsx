@@ -36,7 +36,7 @@ export function NativeSuggestedPrompts({ workspaceId, sessionId, anchor, native,
   const modelProviders = useMemo(() => (providers.data ?? []).filter(provider => provider.enabled && provider.remote_capability && isModelProvider(provider)), [providers.data])
   const activeModelProvider = modelProviders.find(provider => provider.id === anchor?.providerId) ?? modelProviders[0]
   const discoveredModels = useQuery({ queryKey: workspaceQueryKey(workspaceId, 'provider-models', activeModelProvider?.id ?? null),
-    queryFn: () => discoverProviderModels(activeModelProvider!.id), enabled: canPrepare && !!activeModelProvider, retry: false })
+    queryFn: () => discoverProviderModels(activeModelProvider!.id, { cachedOnly: true }), enabled: canPrepare && !!activeModelProvider, retry: false })
   const modelOptions = useMemo(() => providerModelOptions(activeModelProvider, discoveredModels.data?.models), [activeModelProvider, discoveredModels.data?.models])
   const selectedModel = modelOptions.find(model => model.id === anchor?.modelId)
   const remoteAvailable = !!activeModelProvider?.id && !!selectedModel?.id && selectedModel.remote

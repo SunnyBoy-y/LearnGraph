@@ -344,6 +344,10 @@ class BillingService:
                        allowed_domains: set[str] | None = None,
                        maximum_amount: tuple[str, str] | None = None) -> tuple[list[Any], UsageEvent]:
         """Meter the existing search ports through the same native ledger."""
+        validate = getattr(provider, "validate_search_query", None)
+        if callable(validate):
+            # Invalid local input must not reserve budget or record an attempt.
+            validate(query, allowed_domains=allowed_domains)
         quote = self.preflight_model_call(provider_id=provider.provider_id,
             model_id=getattr(provider, "model_id", "web-search"), feature="web_search",
             estimated_input_tokens=0, estimated_output_tokens=0,

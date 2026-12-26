@@ -44,6 +44,16 @@ def _row(title, link, **extra):
     return {"title": title, "link": link, "snippet": f"about {title}", **extra}
 
 
+def _resolving(rows, destinations):
+    def respond(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"search_metadata": SUCCESS, "organic_results": rows})
+        return httpx.Response(200, json={"results": [
+            {"id": item["id"], "link": destinations[item["link_token"]]}
+            for item in json.loads(request.content)["results"]]})
+    return _provider(respond)
+
+
 def test_request_shape_and_result_mapping():
     requests: list[httpx.Request] = []
 
@@ -95,33 +105,39 @@ def test_base_url_path_and_query_are_kept():
     assert dict(seen[0].params) == {"tenant": "a", "engine": "google", "q": "a&b"}
 
 
-def test_redirect_links_show_the_site_in_the_title_and_stay_unchanged():
-    results = _replying({"search_metadata": SUCCESS, "organic_results": [
-        _row("With site", f"{GOTO}A", domain="docs.python.org"),
-        _row("Without site", f"{GOTO}B"),
+def test_redirect_links_show_the_resolved_site_and_use_the_destination():
+    results = _resolving([
+        _row("With site", f"{GOTO}A", domain="docs.python.org", link_token="token-A"),
+        _row("Without site", f"{GOTO}B", link_token="token-B"),
         _row("Direct", "https://pypi.org/", domain="pypi.org"),
-    ]}).search("python", 5)
+    ], {"token-A": "https://docs.python.org/3/", "token-B": "https://python.org/"}).search("python", 5)
 
     assert [(item.title, item.url, item.site) for item in results] == [
-        ("With site (docs.python.org)", f"{GOTO}A", "docs.python.org"),
-        ("Without site", f"{GOTO}B", None),
+        ("With site (docs.python.org)", "https://docs.python.org/3/", None),
+        ("Without site (python.org)", "https://python.org/", None),
         ("Direct", "https://pypi.org/", None),
     ]
     # 内部字段：不进入 API 响应，也不进入持久化的来源。
     assert "site" not in results[0].model_dump(mode="json")
 
 
-def test_allowed_domains_are_sent_and_checked_against_the_publisher_site():
+def test_allowed_domains_are_sent_and_checked_against_the_resolved_site():
     queries: list[str] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            destinations = {"token-A": "https://example.com/", "token-B": "https://notpython.org/",
+                "token-D": "https://docs.python.org/3/"}
+            return httpx.Response(200, json={"results": [
+                {"id": item["id"], "link": destinations[item["link_token"]]}
+                for item in json.loads(request.content)["results"]]})
         queries.append(request.url.params["q"])
         return httpx.Response(200, json={"search_metadata": SUCCESS, "organic_results": [
-            _row("Off site", f"{GOTO}A", domain="example.com"),
-            _row("Lookalike", f"{GOTO}B", domain="notpython.org"),
+            _row("Off site", f"{GOTO}A", domain="example.com", link_token="token-A"),
+            _row("Lookalike", f"{GOTO}B", domain="notpython.org", link_token="token-B"),
             _row("Unknown", f"{GOTO}C"),
             _row("Direct off site", "https://example.com/", domain="python.org"),
-            _row("Docs", f"{GOTO}D", domain="docs.python.org"),
+            _row("Docs", f"{GOTO}D", domain="docs.python.org", link_token="token-D"),
             _row("Direct", "https://pypi.org/", domain="pypi.org"),
         ]})
 
@@ -131,7 +147,7 @@ def test_allowed_domains_are_sent_and_checked_against_the_publisher_site():
 
     # google.com 在白名单里也不能放行指向其它网站的跳转链接。
     assert queries == ["python (site:google.com OR site:pypi.org OR site:python.org)"]
-    assert [item.url for item in results] == [f"{GOTO}D", "https://pypi.org/"]
+    assert [item.url for item in results] == ["https://docs.python.org/3/", "https://pypi.org/"]
 
 
 def test_long_allow_lists_only_use_the_local_filter():
@@ -230,13 +246,13 @@ def test_pasted_key_is_trimmed():
     assert seen == ["Bearer test-key"]
 
 
-def test_sandbox_search_checks_redirects_by_publisher_site(monkeypatch):
-    """沙箱搜索会对来源再做一次域名校验，跳转链接须按发布网站判断。"""
-    provider = _replying({"search_metadata": SUCCESS, "organic_results": [
-        _row("Docs", f"{GOTO}A", domain="docs.python.org"),
-        _row("PyPI", f"{GOTO}B", domain="pypi.org"),
+def test_sandbox_search_checks_resolved_links_by_destination(monkeypatch):
+    """沙箱搜索再次校验真实发布页地址，不需要信任供应商自报站点。"""
+    provider = _resolving([
+        _row("Docs", f"{GOTO}A", domain="docs.python.org", link_token="token-A"),
+        _row("PyPI", f"{GOTO}B", domain="pypi.org", link_token="token-B"),
         _row("Direct", "https://python.org/", domain="python.org"),
-    ]})
+    ], {"token-A": "https://docs.python.org/3/", "token-B": "https://pypi.org/"})
     monkeypatch.setattr(
         "app.providers.factory.search_provider_for_workspace", lambda *args, **kwargs: provider,
     )
@@ -260,7 +276,7 @@ def test_sandbox_search_checks_redirects_by_publisher_site(monkeypatch):
         disclosed_tool_names={"sandbox_search_web"},
     )
 
-    assert [row["url"] for row in sources] == [f"{GOTO}A", "https://python.org/"]
+    assert [row["url"] for row in sources] == ["https://docs.python.org/3/", "https://python.org/"]
     assert meta["provider_label"] == "SearchApi"
 
 

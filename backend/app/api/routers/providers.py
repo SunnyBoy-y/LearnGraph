@@ -272,8 +272,14 @@ def rotate_provider_secret(
 
 
 @router.get("/{provider_id}/models")
-def discover_models(provider_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
-    return service(db, context, settings).models(provider_id)
+def discover_models(
+    provider_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+    cached_only: bool = False,
+) -> dict:
+    provider_service = service(db, context, settings)
+    if cached_only:
+        return provider_service.cached_models(provider_id)
+    return provider_service.models(provider_id)
 
 
 @router.post("/copilot/device-login", response_model=GitHubCopilotDeviceLoginStartView)

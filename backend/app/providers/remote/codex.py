@@ -52,6 +52,10 @@ class CodexAuthExpired(CodexAuthError):
     """The stored token set is terminally invalid; the user must sign in again."""
 
 
+class CodexDiscoveryTimeout(CodexAuthError):
+    """The model directory was unreachable within the request deadline."""
+
+
 @dataclass(frozen=True, slots=True)
 class CodexCredentials:
     access_token: str
@@ -338,6 +342,8 @@ def discover_codex_models(
             payload = response.json()
         except httpx.HTTPStatusError as exc:
             raise CodexAuthError(f"Codex 模型目录返回 HTTP {exc.response.status_code}") from exc
+        except httpx.TimeoutException as exc:
+            raise CodexDiscoveryTimeout("Codex 模型目录连接超时，请检查服务端网络或代理设置") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise CodexAuthError("无法读取 Codex 模型目录") from exc
     rows = None

@@ -97,9 +97,16 @@ export function importCcSwitchProviders(
 
 export function discoverProviderModels(
   providerId: string,
+  options: { cachedOnly?: boolean } = {},
 ): Promise<ProviderModelsResponse> {
   return apiClient.get<ProviderModelsResponse>(
     `/providers/${encodeURIComponent(providerId)}/models`,
+    {
+      // Live discovery persists a snapshot and may rotate OAuth credentials.
+      // Repeating an upstream failure cannot repair it.
+      noRetry: true,
+      query: options.cachedOnly ? { cached_only: true } : undefined,
+    },
   );
 }
 

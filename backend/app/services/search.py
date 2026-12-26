@@ -6,7 +6,7 @@ from app.core.errors import AppError
 from app.domain.schemas.search import SearchRequest, SearchResponse
 from app.providers.factory import research_policy_domains
 from app.providers.ports.search import SearchProviderPort
-from app.providers.remote.search import SearchProviderError, SearchProviderTimeout
+from app.providers.remote.search import SearchProviderError, SearchProviderQueryError, SearchProviderTimeout
 from app.repositories.audit import AuditRepository
 from app.services.billing import BillingService
 
@@ -64,6 +64,8 @@ class SearchService:
                 payload.max_results,
                 allowed_domains=allowed_domains or None,
             )
+        except SearchProviderQueryError as exc:
+            raise AppError(422, "search_query_too_long", str(exc)) from exc
         except SearchProviderTimeout as exc:
             raise AppError(504, "search_provider_timeout", "Search provider timed out") from exc
         except SearchProviderError as exc:

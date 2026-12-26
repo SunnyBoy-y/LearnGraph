@@ -163,7 +163,7 @@ def test_tinyfish_search_filters_allowed_domains_client_side():
     provider = _provider("tinyfish_search", respond)
     results = provider.search("asyncio", 5, allowed_domains={"https://Python.org", "docs.rs"})
 
-    assert dict(seen[0].url.params) == {"query": "asyncio"}
+    assert dict(seen[0].url.params) == {"query": "asyncio", "include_domains": "docs.rs,python.org"}
     assert [result.url for result in results] == ["https://docs.python.org/3/"]
 
 

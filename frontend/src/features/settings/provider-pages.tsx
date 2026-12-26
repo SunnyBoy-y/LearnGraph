@@ -229,8 +229,11 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
   });
   // Automatic remote balance requests are owned by the durable backend worker.
   const discover = useMutation({
-    mutationFn: discoverProviderModels,
+    mutationFn: (providerId: string) => discoverProviderModels(providerId),
     onSuccess: (result) => {
+      queryClient.setQueryData(
+        workspaceQueryKey(providerWorkspaceId, "provider-models", result.provider_id), result,
+      );
       setModels((current) => ({ ...current, [result.provider_id]: result }));
       if (result.warnings?.length) {
         toast.warning(

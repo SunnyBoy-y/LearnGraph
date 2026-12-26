@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import math
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlparse, urlunparse
@@ -20,6 +22,10 @@ class SearchProviderTimeout(SearchProviderError):
 
 class SearchProviderResponseError(SearchProviderError):
     pass
+
+
+class SearchProviderQueryError(SearchProviderError):
+    """The provider cannot accept this query; changing the input can fix it."""
 
 
 def normalize_domain(value: str) -> str:
@@ -319,6 +325,13 @@ _HOSTNAME = re.compile(r"[\w.-]+")
 _SEARCHAPI_NO_RESULTS = "Google didn't return any results."
 # Above this, only the local filter applies: Google ignores the tail of long queries.
 _SEARCHAPI_MAX_SITE_OPERATORS = 20
+# Leave room below common 8 KiB request-target limits, including proxy paths.
+_SEARCHAPI_MAX_URL_BYTES = 8_000
+_SEARCHAPI_QUERY_TOO_LONG = (
+    "SearchApi query is too long after URL encoding; shorten the query or allowed-domain list"
+)
+_SEARCHAPI_RESOLVE_ATTEMPTS = 3
+_TINYFISH_MAX_DOMAIN_FILTER_CHARS = 1_000
 
 
 def _searchapi_query(query: str, permitted_domains: set[str]) -> str:
@@ -329,17 +342,28 @@ def _searchapi_query(query: str, permitted_domains: set[str]) -> str:
     return f"{query} ({' OR '.join(f'site:{site}' for site in sites)})"
 
 
-def _searchapi_rows(
-    payload: dict[str, Any], permitted_domains: set[str]
-) -> list[dict[str, Any]]:
-    """Map SearchApi organic results and filter them by publisher site.
+def _searchapi_result_url(value: Any) -> str | None:
+    if not isinstance(value, str) or len(value) > 4_000:
+        return None
+    try:
+        parsed = urlparse(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        _ = parsed.port
+    except ValueError:
+        return None
+    return parsed.geturl()
 
-    Many links are ``google.com/goto`` redirects that hide the publisher, whose
-    host SearchApi returns in ``domain``. Those rows are filtered by, and
-    titled with, that host.
-    """
+
+def _searchapi_redirect(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.hostname in {"google.com", "www.google.com"} and parsed.path == "/goto"
+
+
+def _searchapi_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Map organic results; the adapter resolves links before domain filtering."""
     metadata = payload.get("search_metadata")
-    if isinstance(metadata, dict) and metadata.get("status") not in {None, "Success"}:
+    if isinstance(metadata, dict) and metadata.get("status") not in (None, "Success"):
         raise SearchProviderError("Search provider did not complete the search")
     error = payload.get("error")
     if error == _SEARCHAPI_NO_RESULTS:
@@ -354,37 +378,21 @@ def _searchapi_rows(
 
     usable = False
     rows: list[dict[str, Any]] = []
-    for item in raw_results:
+    for item in raw_results[:100]:
         if not isinstance(item, dict):
             continue
-        url = item.get("link")
+        url = _searchapi_result_url(item.get("link"))
         title = item.get("title")
-        if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
-            continue
-        try:
-            parsed = urlparse(url)
-            hostname = parsed.hostname
-        except ValueError:
-            continue
-        if parsed.scheme not in {"http", "https"} or not hostname:
+        if not url or not isinstance(title, str) or not title.strip():
             continue
         usable = True
-        site: str | None = None
-        if hostname in {"google.com", "www.google.com"} and parsed.path == "/goto":
-            domain = item.get("domain")
-            candidate = normalize_domain(domain) if isinstance(domain, str) else ""
-            site = candidate if _HOSTNAME.fullmatch(candidate) else None
-            if site is None and permitted_domains:
-                continue
-        if not domain_is_allowed(f"https://{site}" if site else url, permitted_domains):
-            continue
         rows.append(
             {
                 "url": url,
-                "title": f"{title.strip()} ({site})" if site else title,
+                "title": title.strip(),
                 "snippet": item.get("snippet"),
                 "image_url": item.get("thumbnail"),
-                "site": site,
+                "link_token": item.get("link_token"),
             }
         )
     if raw_results and not usable:
@@ -435,6 +443,23 @@ class CloudSearchProvider:
         self.transport = transport
         self.timeout_seconds = timeout_seconds
 
+    def _searchapi_endpoint(self, engine: str, **params: Any) -> httpx.URL:
+        base = httpx.URL(self.base_url)
+        return base.copy_with(path=f"{base.path.rstrip('/')}/api/v1/search").copy_merge_params(
+            {"engine": engine, **params}
+        )
+
+    def _searchapi_query_url(self, query: str, permitted_domains: set[str]) -> httpx.URL:
+        url = self._searchapi_endpoint("google", q=_searchapi_query(query, permitted_domains))
+        if len(str(url).encode("ascii")) > _SEARCHAPI_MAX_URL_BYTES:
+            raise SearchProviderQueryError(_SEARCHAPI_QUERY_TOO_LONG)
+        return url
+
+    def validate_search_query(self, query: str, *, allowed_domains: set[str] | None = None) -> None:
+        if self.provider_type == "searchapi":
+            domains = {domain for value in (allowed_domains or set()) if (domain := normalize_domain(value))}
+            self._searchapi_query_url(query, domains)
+
     def _request(self, query: str, max_results: int, permitted_domains: set[str]) -> object:
         headers = {"Accept": "application/json"}
         method = "POST"
@@ -456,10 +481,7 @@ class CloudSearchProvider:
         elif self.provider_type == "searchapi":
             # One page holds up to 10 results; search() trims to max_results.
             method = "GET"
-            base = httpx.URL(self.base_url)
-            url = base.copy_with(path=f"{base.path.rstrip('/')}/api/v1/search").copy_merge_params(
-                {"engine": "google", "q": _searchapi_query(query, permitted_domains)}
-            )
+            url = self._searchapi_query_url(query, permitted_domains)
             headers["Authorization"] = f"Bearer {self.api_key}"
             body = None
         elif self.provider_type == "tinyfish_search":
@@ -469,16 +491,27 @@ class CloudSearchProvider:
             headers["X-API-Key"] = self.api_key
             headers["X-TF-Client-Name"] = "learngraph"
             params = {"query": query}
+            domain_filter = ",".join(sorted(permitted_domains))
+            if (domain_filter and len(domain_filter) <= _TINYFISH_MAX_DOMAIN_FILTER_CHARS
+                    and all(_HOSTNAME.fullmatch(domain) for domain in permitted_domains)):
+                params["include_domains"] = domain_filter
             body = None
         else:
             # Firecrawl removed /v1/search; v2 returns web results under data.web.
             url = f"{self.base_url}/v2/search"
             headers["Authorization"] = f"Bearer {self.api_key}"
             body.update({"limit": max_results})
+        return self._send_request(method, url, headers=headers, params=params, body=body)
+
+    def _send_request(
+        self, method: str, url: str | httpx.URL, *, headers: dict[str, str],
+        params: dict[str, Any] | None = None, body: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> object:
         try:
             with httpx.Client(
                 headers=headers,
-                timeout=self.timeout_seconds,
+                timeout=self.timeout_seconds if timeout_seconds is None else timeout_seconds,
                 transport=self.transport,
                 follow_redirects=False,
             ) as client:
@@ -487,12 +520,86 @@ class CloudSearchProvider:
             raise SearchProviderTimeout("Search provider timed out") from exc
         except httpx.HTTPError as exc:
             raise SearchProviderError("Search provider request failed") from exc
+        if self.provider_type == "searchapi" and response.status_code == 414:
+            raise SearchProviderQueryError(_SEARCHAPI_QUERY_TOO_LONG)
         if not response.is_success:
             raise SearchProviderError(f"Search provider returned HTTP {response.status_code}")
         try:
             return response.json()
         except ValueError as exc:
             raise SearchProviderResponseError("Search provider returned non-JSON data") from exc
+
+    def _resolve_searchapi_rows(
+        self, rows: list[dict[str, Any]], deadline: float, *,
+        max_results: int, permitted_domains: set[str],
+    ) -> list[dict[str, Any]]:
+        """Use SearchApi's documented, credit-free resolver under one time budget."""
+        ready = {str(index): row for index, row in enumerate(rows) if not _searchapi_redirect(row["url"])}
+        # A probe whose first hit is already usable must not wait for lower
+        # ranked redirects. Only resolve candidates that can enter the result.
+        cutoff = len(rows)
+        count = 0
+        for index, row in enumerate(rows):
+            if str(index) in ready and domain_is_allowed(row["url"], permitted_domains):
+                count += 1
+                if count >= max_results:
+                    cutoff = index
+                    break
+        pending = {
+            str(index): row for index, row in enumerate(rows)
+            if index < cutoff and _searchapi_redirect(row["url"]) and isinstance(row.get("link_token"), str)
+            and 0 < len(row["link_token"]) <= 16_384
+        }
+        # The documented resolver accepts at most 25 items per batch. A Google
+        # result page normally contains ten; never fan out unbounded requests.
+        pending = dict(list(pending.items())[:25])
+        for attempt in range(_SEARCHAPI_RESOLVE_ATTEMPTS):
+            if not pending or (remaining := deadline - time.monotonic()) <= 0:
+                break
+            payload = self._send_request(
+                "POST", self._searchapi_endpoint("google_resolve"),
+                headers={"Accept": "application/json", "Authorization": f"Bearer {self.api_key}"},
+                body={"engine": "google_resolve", "results": [
+                    {"id": key, "link_token": row["link_token"]} for key, row in pending.items()]},
+                timeout_seconds=remaining,
+            )
+            resolved = payload.get("results") if isinstance(payload, dict) and not payload.get("error") else None
+            if not isinstance(resolved, list):
+                raise SearchProviderResponseError("SearchApi returned an invalid link-resolution response")
+            next_pending: dict[str, dict[str, Any]] = {}
+            seen: set[str] = set()
+            for item in resolved:
+                key = item.get("id") if isinstance(item, dict) else None
+                if not isinstance(key, str) or key not in pending or key in seen:
+                    raise SearchProviderResponseError("SearchApi returned an invalid link-resolution response")
+                seen.add(key)
+                if item.get("error"):
+                    continue
+                if item.get("link_token"):
+                    if item["link_token"] != pending[key]["link_token"]:
+                        raise SearchProviderResponseError("SearchApi returned an invalid link-resolution response")
+                    next_pending[key] = pending[key]
+                    continue
+                destination = _searchapi_result_url(item.get("link"))
+                if destination and not _searchapi_redirect(destination):
+                    ready[key] = {**pending[key], "url": destination,
+                        "title": f"{pending[key]['title']} ({urlparse(destination).hostname})"}
+            if seen != pending.keys():
+                raise SearchProviderResponseError("SearchApi returned an incomplete link-resolution response")
+            pending = next_pending
+            if pending and attempt + 1 < _SEARCHAPI_RESOLVE_ATTEMPTS:
+                delay = payload.get("retry_after", 0)
+                if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not math.isfinite(delay) or delay < 0:
+                    raise SearchProviderResponseError("SearchApi returned an invalid link-resolution delay")
+                if delay >= deadline - time.monotonic():
+                    break
+                if delay:
+                    time.sleep(delay)
+        if rows and not ready:
+            if pending:
+                raise SearchProviderTimeout("SearchApi result links are not ready; retry the search")
+            raise SearchProviderResponseError("SearchApi returned no resolvable result links")
+        return [ready[str(index)] for index in range(len(rows)) if str(index) in ready]
 
     def search(
         self,
@@ -506,6 +613,7 @@ class CloudSearchProvider:
             for value in (allowed_domains or set())
             if (domain := normalize_domain(value))
         }
+        deadline = time.monotonic() + self.timeout_seconds
         payload = self._request(query, max_results, permitted_domains)
         if not isinstance(payload, dict):
             raise SearchProviderResponseError("Search provider response must be an object")
@@ -518,7 +626,8 @@ class CloudSearchProvider:
                 web_results = raw_results.get("web")
                 raw_results = raw_results.get("results") if web_results is None else web_results
         elif self.provider_type == "searchapi":
-            raw_results = _searchapi_rows(payload, permitted_domains)
+            raw_results = self._resolve_searchapi_rows(_searchapi_rows(payload), deadline,
+                max_results=max_results, permitted_domains=permitted_domains)
         else:
             raw_results = payload.get("results")
         if not isinstance(raw_results, list):
@@ -539,9 +648,7 @@ class CloudSearchProvider:
             )
             if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
                 continue
-            # SearchApi rows were already filtered by publisher site above.
-            is_searchapi = self.provider_type == "searchapi"
-            if not is_searchapi and not domain_is_allowed(url, permitted_domains):
+            if not domain_is_allowed(url, permitted_domains):
                 continue
             results.append(
                 SearchResult(
@@ -550,7 +657,6 @@ class CloudSearchProvider:
                     snippet=str(snippet).strip()[:8_000],
                     source_type=f"{self.provider_type}_web_search",
                     fetched_at=now,
-                    site=item.get("site") if is_searchapi else None,
                     image_url=_safe_image_url(
                         item.get("image_url")
                         or (

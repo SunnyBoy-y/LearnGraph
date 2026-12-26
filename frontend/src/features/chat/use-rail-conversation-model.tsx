@@ -75,7 +75,7 @@ export function useRailConversationModel(
   const providerModelQueries = useQueries({
     queries: modelProviders.map((provider) => ({
       queryKey: workspaceQueryKey(workspaceId, "provider-models", provider.id),
-      queryFn: () => discoverProviderModels(provider.id),
+      queryFn: () => discoverProviderModels(provider.id, { cachedOnly: true }),
       retry: false,
     })),
   });

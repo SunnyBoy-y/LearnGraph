@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMemo, useState } from "react";
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { Check, ChevronDown } from "lucide-react";
 import * as providersApi from "@/api/providers";
@@ -25,6 +25,7 @@ function isTextChatModel(
 }
 
 export function useWorkspaceTextModels(workspaceId: string) {
+  const queryClient = useQueryClient();
   const providers = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "providers"),
     queryFn: () =>
@@ -49,7 +50,7 @@ export function useWorkspaceTextModels(workspaceId: string) {
       queryKey: workspaceQueryKey(workspaceId, "provider-models", provider.id),
       queryFn: () =>
         typeof providersApi.discoverProviderModels === "function"
-          ? providersApi.discoverProviderModels(provider.id)
+          ? providersApi.discoverProviderModels(provider.id, { cachedOnly: true })
           : Promise.resolve({ provider_id: provider.id, status: "ok", models: [] }),
       enabled: Boolean(workspaceId),
       retry: false,
@@ -64,8 +65,13 @@ export function useWorkspaceTextModels(workspaceId: string) {
   );
   const hasAnyError = providerModelQueries.some((q) => q.isError);
   const refetchAll = () => {
-    for (const q of providerModelQueries) {
-      void q.refetch();
+    for (const provider of modelProviders) {
+      void queryClient.fetchQuery({
+        queryKey: workspaceQueryKey(workspaceId, "provider-models", provider.id),
+        queryFn: () => providersApi.discoverProviderModels(provider.id),
+        staleTime: 0,
+        retry: false,
+      }).catch(() => { /* The query exposes the refresh error in the picker. */ });
     }
   };
   return {

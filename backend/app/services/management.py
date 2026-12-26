@@ -94,6 +94,7 @@ from app.providers.remote.copilot import (
 from app.providers.remote.codex import (
     discover_codex_models,
     CodexAuthError,
+    CodexDiscoveryTimeout,
     ensure_fresh_codex_credentials,
     fetch_codex_usage,
     parse_codex_credentials,
@@ -3478,6 +3479,32 @@ class ProviderService:
         invalidate_provider_plan_cache(self.workspace_id, provider_id=provider_id)
         return {"status": "deleted", "resource_id": provider_id}
 
+    def cached_models(self, provider_id: str) -> dict:
+        """Read saved model choices without upstream calls or snapshot writes."""
+        provider = self.providers.require(provider_id, "provider")
+        if provider.provider_type == "local_mock":
+            return self.models(provider_id)
+        if provider.provider_type not in _MODEL_MANAGEMENT_PROVIDER_TYPES:
+            raise AppError(
+                409, "provider_has_no_models",
+                "This provider does not expose a model discovery endpoint",
+            )
+        capabilities = dict(provider.capabilities or {})
+        excluded = set(capabilities.get("hidden_model_ids") or []) | set(
+            capabilities.get("retired_model_ids") or []
+        )
+        saved_ids: list[str] = []
+        for field in ("discovered_model_ids", "manual_model_ids"):
+            value = capabilities.get(field)
+            if isinstance(value, list):
+                saved_ids.extend(item.strip() for item in value if isinstance(item, str) and item.strip())
+        default_id = self._read_model_default(capabilities, self._model_default_field(provider))
+        if default_id:
+            saved_ids.append(default_id)
+        model_ids = self._known_model_ids(capabilities, saved_ids)
+        model_ids = [model_id for model_id in model_ids if model_id not in excluded]
+        return self._model_directory_view(provider, model_ids, status="cached")
+
     def models(self, provider_id: str, *, mark_new_models: bool = True) -> dict:
         # The discovery snapshot write (capabilities + catalog defaults +
         # audit) can collide with parallel writers on the single SQLite
@@ -3559,6 +3586,17 @@ class ProviderService:
             provider = self.providers.require(provider.id, "provider")
             self.db.refresh(provider)
             capabilities = dict(provider.capabilities or {})
+        return self._model_directory_view(
+            provider, model_ids,
+            status="discovered_with_warnings" if warnings else "discovered",
+            warnings=warnings,
+        )
+
+    def _model_directory_view(
+        self, provider: ProviderConfig, model_ids: list[str], *,
+        status: str, warnings: list[dict[str, object]] | None = None,
+    ) -> dict:
+        capabilities = dict(provider.capabilities or {})
         persisted_states = dict(capabilities.get("model_states") or {})
         persisted_new = [
             str(item).strip()
@@ -3573,8 +3611,8 @@ class ProviderService:
         ]
         return {
             "provider_id": provider.id,
-            "status": "discovered_with_warnings" if warnings else "discovered",
-            "warnings": warnings,
+            "status": status,
+            "warnings": warnings or [],
             "models": [
                 {
                     "id": model_id,
@@ -3597,7 +3635,7 @@ class ProviderService:
                         else True
                     ),
                     "remote": True,
-                    "enabled": persisted_states.get(model_id, False) is True,
+                    "enabled": persisted_states.get(model_id, status == "cached") is True,
                     "is_new": model_id in new_model_set,
                     "capabilities": model_capabilities_for_model(
                         {
@@ -3917,6 +3955,8 @@ class ProviderService:
                     self.db.commit()
                     invalidate_provider_plan_cache(self.workspace_id, provider_id=provider.id)
                 return discover_codex_models(credentials)
+            except CodexDiscoveryTimeout as exc:
+                raise AppError(504, "provider_timeout", str(exc)) from exc
             except CodexAuthError as exc:
                 raise AppError(502, "provider_discovery_failed", str(exc)) from exc
         if not provider.base_url:
