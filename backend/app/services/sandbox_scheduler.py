@@ -188,6 +188,8 @@ def append_agent_event(db: Session, task: SandboxAgentTask, event_type: str, pay
         .returning(SandboxAgentTask.event_seq)
         .execution_options(synchronize_session=False)).scalar_one()
     set_committed_value(task, "event_seq", seq)
+    from app.services.task_part_projection import project_task_terminal
+    project_task_terminal(db, task)
     db.add(
         SandboxAgentEvent(
             workspace_id=task.workspace_id,
@@ -1387,6 +1389,8 @@ class SandboxSchedulerService:
             append_agent_event(self.db, task, status.lower(), {
                 "error_class": outcome.error_class, "reason": "model_retry_exhausted" if status == "FAILED" else "cancelled_by_user",
             })
+        from app.services.task_part_projection import project_task_terminal
+        project_task_terminal(self.db, task)
         self.db.commit()
         try:
             from app.voice.coordinator import capture_voice_task_outcome

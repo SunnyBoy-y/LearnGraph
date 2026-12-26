@@ -46,6 +46,12 @@ class ProviderTimeoutError(ProviderHTTPError):
     pass
 
 
+class ProviderPayloadTooLargeError(ProviderHTTPError):
+    def __init__(self, size_bytes, limit_bytes):
+        super().__init__(f"Request requires {size_bytes} bytes; this provider allows {limit_bytes}. Prepare media or compact history before retrying.", status_code=413)
+        self.size_bytes, self.limit_bytes = size_bytes, limit_bytes
+
+
 class ProviderTransportError(ProviderHTTPError):
     """Connection failure or an incomplete stream, rather than a rejected request."""
 
@@ -401,7 +407,16 @@ class _StreamingHTTPProvider:
         self._prompt_cache_diagnostic_scope = fingerprint([workspace_id, actor_id, session_id])
 
     def _stream_request(self, client, url, payload):
+        self._check_request_bytes(payload)
         return client.stream("POST", url, json=payload)
+
+    def _check_request_bytes(self, payload):
+        from app.providers.request_budget import json_request_size, request_byte_limit
+        limit = request_byte_limit(getattr(self, "capabilities", {}))
+        if limit:
+            size = json_request_size(payload)
+            if size > limit:
+                raise ProviderPayloadTooLargeError(size, limit)
 
     @contextmanager
     def _agent_stream(self, client: httpx.Client, protocol: str, payload: dict[str, Any]):
@@ -558,6 +573,7 @@ class _StreamingHTTPProvider:
         # accidentally reuse metadata from a previous successful call.
         self.last_usage = {}
         self.last_request_id = None
+        self._check_request_bytes(payload)
         try:
             with self._client() as client:
                 response = client.post(f"{self.base_url}/{path.lstrip('/')}", json=payload)
@@ -2405,6 +2421,7 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
         if native_base is None:
             raise ProviderHTTPError("DashScope native base URL is unavailable")
         body = self._native_dashscope_body(messages)
+        self._check_request_bytes(body)
         completed = False
         finish_reason: str | None = None
         with self._client() as client:

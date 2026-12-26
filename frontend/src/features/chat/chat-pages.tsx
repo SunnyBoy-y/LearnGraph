@@ -30,6 +30,7 @@ import { useNativeComposerContract } from "@/lib/native-composer-contract";
 import { useLatestCallback } from "@/hooks/use-latest-callback";
 import { controlChatGoal, startChatGoal } from "@/api/chat-goals";
 import { apiClient } from "@/api/client";
+import { storedAttachmentId } from "@/lib/stored-attachment";
 import { translateSelectionText } from "@/api/sessions";
 import { parseGoalCommand } from "./chat-goal-command";
 import { ChatGoalPanel, chatGoalIsActive, chatGoalKey, useChatGoal } from "./chat-goal-panel";
@@ -138,6 +139,7 @@ import {
   listSessionMessagesPage,
   listSettings,
   listFiles,
+  getFile,
   lookupFile,
   parseFile,
   pollParseJob,
@@ -2087,7 +2089,7 @@ export function ChatCanvasPage() {
   const imageProviderModelQueries = useQueries({
     queries: imageProviders.map((provider) => ({
       queryKey: workspaceQueryKey(workspaceId, "provider-models", provider.id),
-      queryFn: () => discoverProviderModels(provider.id),
+      queryFn: () => discoverProviderModels(provider.id, { cachedOnly: true }),
       retry: false,
     })),
   });
@@ -2164,7 +2166,7 @@ export function ChatCanvasPage() {
   const providerModelQueries = useQueries({
     queries: modelProviders.map((provider) => ({
       queryKey: workspaceQueryKey(workspaceId, "provider-models", provider.id),
-      queryFn: () => discoverProviderModels(provider.id),
+      queryFn: () => discoverProviderModels(provider.id, { cachedOnly: true }),
       retry: false,
     })),
   });
@@ -2203,7 +2205,7 @@ export function ChatCanvasPage() {
   );
   const retryDiscoveredModels = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "provider-models", retryProviderId),
-    queryFn: () => discoverProviderModels(retryProviderId),
+    queryFn: () => discoverProviderModels(retryProviderId, { cachedOnly: true }),
     enabled: Boolean(retryTarget && retryProviderId),
     retry: false,
   });
@@ -5922,6 +5924,12 @@ export function ChatCanvasPage() {
               throw new Error(
                 translateUi("附件 {v0} 缺少可读取内容", "Attachment {v0} has no readable content", { v0: String(part.filename ?? index + 1) }),
               );
+            const referenceId = !part.localFile && part.url
+              ? storedAttachmentId(part.url, apiClient.baseUrl)
+              : null;
+            if (referenceId) {
+              return prepareStoredFile(await getFile(referenceId), effectiveAgentMode);
+            }
             const blob = part.localFile
               ? part.localFile
               : await attachmentUrlToBlob(part.url!).catch((error) => {
@@ -8997,6 +9005,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   >
                     <AssistantMessage
                       thinkingChainDefaultOpen={thinkingChainDefaultOpen}
+                      processContent={renderRoundTasks(row.tasks)}
                       branchDisabled={
                         !persisted ||
                         message.session_id !== sessionId ||
@@ -9155,7 +9164,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       sessionId={message.session_id}
                       workspaceId={workspaceId}
                     />
-                    {renderRoundTasks(row.tasks)}
                   </LazyMessageMount>
                 );
                   })}

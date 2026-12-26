@@ -3,12 +3,13 @@ from __future__ import annotations
 import io
 import importlib.util
 import re
-import shutil
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
+
+from app.services.document_visual import VisualReader, VisionReadCancelled, VisionReadError, VisionUnavailable
 
 
 class DocumentParseError(RuntimeError):
@@ -107,19 +108,13 @@ def parser_capabilities(
     *,
     legacy_doc_available: bool = False,
     legacy_doc_reason: str | None = None,
+    vision_available: bool = False,
+    vision_reason: str | None = None,
 ) -> list[ParserCapability]:
     pdf_available = importlib.util.find_spec("pypdf") is not None
     pillow_available = importlib.util.find_spec("PIL") is not None
-    pytesseract_available = importlib.util.find_spec("pytesseract") is not None
-    tesseract_executable = shutil.which("tesseract")
-    ocr_available = bool(pillow_available and pytesseract_available and tesseract_executable)
-    missing_ocr: list[str] = []
-    if not pillow_available:
-        missing_ocr.append("Pillow")
-    if not pytesseract_available:
-        missing_ocr.append("pytesseract")
-    if not tesseract_executable:
-        missing_ocr.append("Tesseract executable")
+    renderer_available = importlib.util.find_spec("pymupdf") is not None
+    visual_reason = vision_reason or "Configure an image-capable multimodal model to read rendered pages and images."
     return [
         ParserCapability(
             capability_id="plain_text",
@@ -150,24 +145,28 @@ def parser_capabilities(
             ),
         ),
         ParserCapability(
+            capability_id="pdf_vision",
+            mode="optional",
+            extensions=[".pdf"],
+            available=pdf_available and renderer_available and vision_available,
+            parser_name="pypdf+vision" if pdf_available and renderer_available and vision_available else None,
+            reason=visual_reason if renderer_available else "PDF visual reading requires PyMuPDF.",
+        ),
+        ParserCapability(
             capability_id="image_ocr",
             mode="optional",
             extensions=list(IMAGE_EXTENSIONS),
-            available=ocr_available,
-            parser_name="pytesseract" if ocr_available else None,
-            reason=(
-                "Local Pillow and Tesseract OCR processors are available."
-                if ocr_available
-                else "Image OCR is unavailable; missing: " + ", ".join(missing_ocr) + "."
-            ),
+            available=vision_available and pillow_available,
+            parser_name="multimodal_vision" if vision_available and pillow_available else None,
+            reason=visual_reason if pillow_available else "Image visual reading also requires Pillow.",
         ),
         ParserCapability(
             capability_id="image_vision",
             mode="optional",
             extensions=list(IMAGE_EXTENSIONS),
-            available=False,
-            parser_name=None,
-            reason="No image-vision Provider port is configured; OCR availability does not imply visual understanding.",
+            available=vision_available and pillow_available,
+            parser_name="multimodal_vision" if vision_available and pillow_available else None,
+            reason=visual_reason if pillow_available else "Image visual reading also requires Pillow.",
         ),
         ParserCapability(
             capability_id="legacy_xls",
@@ -205,7 +204,7 @@ def parser_capabilities(
     ]
 
 
-def parse_document(original_name: str, payload: bytes) -> ParsedDocument:
+def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualReader | None = None) -> ParsedDocument:
     extension = Path(original_name).suffix.casefold()
     if extension in LOCAL_TEXT_EXTENSIONS:
         return _parse_text(payload)
@@ -218,9 +217,9 @@ def parse_document(original_name: str, payload: bytes) -> ParsedDocument:
     if extension == ".xls":
         return _parse_xls(payload)
     if extension == ".pdf":
-        return _parse_pdf(payload)
+        return _parse_pdf(payload, visual_reader=visual_reader)
     if extension in IMAGE_EXTENSIONS:
-        return _parse_image_ocr(payload)
+        return _parse_image_vision(payload, visual_reader=visual_reader)
     if extension == ".doc":
         raise ProcessorUnavailable(
             "Legacy Word parsing must run through the isolated antiword sandbox"
@@ -487,7 +486,7 @@ def isolated_text_document(
     )
 
 
-def _parse_pdf(payload: bytes, *, max_pages: int | None = None) -> ParsedDocument:
+def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: VisualReader | None = None) -> ParsedDocument:
     try:
         import pypdf
         from pypdf import PdfReader
@@ -495,6 +494,8 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None) -> ParsedDocumen
         raise ProcessorUnavailable("PDF parsing requires the optional pypdf processor") from exc
     try:
         reader = PdfReader(io.BytesIO(payload), strict=False)
+        if reader.is_encrypted:
+            raise DocumentParseError("PDF is encrypted; provide an unlocked copy before parsing")
         page_count = len(reader.pages)
         if max_pages is not None and page_count > max_pages:
             raise DocumentParseError("PDF exceeds this reader's page limit")
@@ -530,38 +531,99 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None) -> ParsedDocumen
             _walk_outline(raw_outline)
         except Exception:
             pdf_outline = []
-        chunks = [
-            ParsedChunk(f"page:{index}", text)
-            for index, page in enumerate(reader.pages, start=1)
-            if (text := (page.extract_text() or "").strip())
-        ]
+        chunks, visual_metadata = _pdf_chunks(reader, payload, visual_reader)
+    except (DocumentParseError, VisionReadCancelled):
+        raise
     except Exception as exc:
         raise DocumentParseError("PDF parser could not extract text") from exc
     return _document(
-        "pypdf",
+        "pypdf+vision" if visual_metadata["vision_pages"] else "pypdf",
         chunks,
         parser_version=str(pypdf.__version__),
-        metadata={"page_count": page_count, "pdf_outline": pdf_outline},
+        metadata={"page_count": page_count, "pdf_outline": pdf_outline, **visual_metadata},
     )
 
 
-def _parse_image_ocr(payload: bytes) -> ParsedDocument:
-    capability = next(
-        item for item in parser_capabilities() if item.capability_id == "image_ocr"
-    )
-    if not capability.available:
-        raise ProcessorUnavailable(capability.reason)
+def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None) -> tuple[list[ParsedChunk], dict[str, Any]]:
+    import pymupdf
+    from app.services.document_visual import additional_visual_text, page_needs_vision, render_pdf_page
+
+    chunks: list[ParsedChunk] = []
+    vision_pages: list[int] = []
+    warnings: list[str] = []
+    with pymupdf.open(stream=payload, filetype="pdf") as document:
+        for number, source_page in enumerate(reader.pages, start=1):
+            try:
+                native_text = (source_page.extract_text() or "").strip()
+            except Exception:
+                # Broken font encodings can make extraction fail on a page
+                # whose rendered appearance is still perfectly readable.
+                native_text = ""
+            page = document[number - 1]
+            text = native_text
+            if page_needs_vision(page, native_text):
+                try:
+                    if visual_reader is None:
+                        raise VisionUnavailable("请配置支持图片输入的多模态模型后重新解析。")
+                    recognized = visual_reader(render_pdf_page(page), f"page:{number}", native_text)
+                    extra = additional_visual_text(native_text, recognized)
+                    text = "\n".join(part for part in (native_text, extra) if part)
+                    vision_pages.append(number)
+                except VisionReadCancelled:
+                    raise
+                except VisionUnavailable as exc:
+                    if not native_text:
+                        raise ProcessorUnavailable(f"PDF page {number}: {exc}") from exc
+                    warnings.append(f"PDF page {number}: multimodal visual reading unavailable. {exc}")
+                except VisionReadError as exc:
+                    raise DocumentParseError(f"PDF page {number}: {exc}") from exc
+                except Exception as exc:
+                    raise DocumentParseError(f"PDF visual reading failed on page {number}") from exc
+            if text:
+                chunks.append(ParsedChunk(f"page:{number}", text))
+    return chunks, {
+        "vision_pages": vision_pages,
+        "warnings": warnings,
+        "text_complete": not warnings,
+    }
+
+
+def _parse_image_vision(payload: bytes, *, visual_reader: VisualReader | None) -> ParsedDocument:
+    if visual_reader is None:
+        raise ProcessorUnavailable("请配置支持图片输入的多模态模型后重新解析。")
     try:
-        from PIL import Image
-        import pytesseract
+        from PIL import Image, ImageOps, ImageSequence
+        from app.services.document_visual import MAX_VISUAL_PIXELS
     except ImportError as exc:
-        raise ProcessorUnavailable("Image OCR requires optional Pillow and Tesseract processors") from exc
+        raise ProcessorUnavailable("Image visual reading requires Pillow") from exc
+    chunks: list[ParsedChunk] = []
     try:
-        image = Image.open(io.BytesIO(payload))
-        text = pytesseract.image_to_string(image).strip()
+        with Image.open(io.BytesIO(payload)) as image:
+            for number, frame in enumerate(ImageSequence.Iterator(image), start=1):
+                with ImageOps.exif_transpose(frame).convert("RGBA") as rgba:
+                    if rgba.width * rgba.height > MAX_VISUAL_PIXELS:
+                        scale = (MAX_VISUAL_PIXELS / (rgba.width * rgba.height)) ** 0.5
+                        rgba.thumbnail((max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))))
+                    # Composite transparency onto white rather than turning
+                    # transparent backgrounds black when converting to RGB.
+                    with Image.new("RGB", rgba.size, "white") as rgb:
+                        rgb.paste(rgba, mask=rgba.getchannel("A"))
+                        buffer = io.BytesIO()
+                        rgb.save(buffer, format="PNG")
+                text = visual_reader(buffer.getvalue(), f"image:{number}", "")
+                chunks.append(ParsedChunk(f"image:{number}", text))
+    except (DocumentParseError, VisionReadCancelled):
+        raise
+    except VisionUnavailable as exc:
+        raise ProcessorUnavailable(str(exc)) from exc
+    except VisionReadError as exc:
+        raise DocumentParseError(str(exc)) from exc
     except Exception as exc:
-        raise DocumentParseError("Image OCR failed") from exc
-    return _document("pytesseract", [ParsedChunk("image:1", text)])
+        raise DocumentParseError("Image multimodal visual reading failed") from exc
+    return _document(
+        "multimodal_vision", chunks, parser_version="1",
+        metadata={"image_count": len(chunks)},
+    )
 
 
 def _open_office_archive(payload: bytes) -> zipfile.ZipFile:

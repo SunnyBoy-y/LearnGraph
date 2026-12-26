@@ -212,6 +212,47 @@ class DocumentHarnessService:
             .order_by(DocumentJob.created_at.desc())
         )
 
+    def _prepare_read(self, record: FileRecord) -> dict[str, Any] | None:
+        """Request durable indexing once and expose a recoverable pending state."""
+        if record.parse_status == "indexed":
+            return None
+        job = self._latest_job(record.id)
+        if job is not None and job.status in {"failed", "cancelled", "canceled"}:
+            return {"file_id": record.id, "filename": record.original_name, "status": "unavailable",
+                    "parse_status": record.parse_status, "coverage": "none", "job_id": job.id,
+                    "error": job.error_message, "error_code": job.error_code,
+                    "next_tool": "read_session_file",
+                    "next_arguments": {"file_id": record.id, "target": "workspace"}}
+        if job is None or job.status not in {"queued", "running", "processing"}:
+            if record.parse_status == "failed":
+                return {"file_id": record.id, "filename": record.original_name,
+                        "status": "unavailable", "parse_status": record.parse_status,
+                        "error": record.error_message, "coverage": "none",
+                        "next_tool": "read_session_file",
+                        "next_arguments": {"file_id": record.id, "target": "workspace"}}
+            from app.domain.schemas.files import DocumentJobCreate
+            from app.services.document_parsers import parser_capabilities
+            extension = Path(record.original_name).suffix.casefold()
+            capability = next((c for c in parser_capabilities()
+                               if c.available and extension in c.extensions), None)
+            if record.parse_capability == "attachment_only" and capability is not None:
+                record.parse_capability = ("local_text" if capability.capability_id == "plain_text"
+                                           else "built_in_document" if capability.mode == "built_in"
+                                           else "isolated_converter_required")
+            if record.parse_capability == "attachment_only":
+                return {"file_id": record.id, "filename": record.original_name,
+                        "status": "unavailable", "coverage": "none", "parse_status": record.parse_status,
+                        "next_tool": "read_session_file",
+                        "next_arguments": {"file_id": record.id, "target": "workspace"}}
+            service = DocumentLearningService(self.db, self.workspace_id, self.actor_id, self.settings)
+            job, _ = service.create_job(record.id, DocumentJobCreate(),
+                                        f"harness-index:{record.id}:{record.sha256}", dispatch=True)
+        return {"file_id": record.id, "filename": record.original_name,
+                "status": "processing", "coverage": "none", "parse_status": record.parse_status,
+                "job_id": job.id, "progress": job.progress, "has_more": False,
+                "next_tool": "file_inspect", "next_arguments": {"file_id": record.id},
+                "guidance": "Indexing is queued or running. Continue other useful work; inspect readiness before retrying this read. No document text has been read yet."}
+
     def _active_chunks(self, record: FileRecord) -> list[FileTextChunk]:
         stmt = select(FileTextChunk).where(
             FileTextChunk.workspace_id == self.workspace_id,
@@ -413,6 +454,9 @@ class DocumentHarnessService:
             max_tokens, default_cap=DEFAULT_OUTLINE_TOKENS, snapshot=self.budget_snapshot
         )
         record = self._require_file(file_id)
+        pending = self._prepare_read(record)
+        if pending is not None:
+            return pending
         rev = self._active_revision(record)
         chunks = self._active_chunks(record)
         outline = self._build_outline(record, chunks, rev)
@@ -485,8 +529,21 @@ class DocumentHarnessService:
         target_ids = list(dict.fromkeys([*(file_ids or []), *([file_id] if file_id else [])]))
         if not target_ids:
             raise AppError(422, "invalid_tool_arguments", "file_id or file_ids is required")
+        requested_ids = list(target_ids)
+        unavailable = []
+        ready_ids = []
         for fid in target_ids:
-            self._require_file(fid)
+            record = self._require_file(fid)
+            pending = self._prepare_read(record)
+            if pending is None:
+                ready_ids.append(fid)
+            else:
+                unavailable.append(pending)
+        if not ready_ids:
+            return {"query": query, "file_ids": requested_ids, "hits": [], "coverage": "none",
+                    "status": "processing" if any(p["status"] == "processing" for p in unavailable) else "unavailable",
+                    "unavailable_files": unavailable, "has_more": False}
+        target_ids = ready_ids
 
         offset = int(_decode_cursor(cursor).get("offset", 0))
         doc_service = DocumentLearningService(
@@ -545,6 +602,9 @@ class DocumentHarnessService:
             "file_ids": target_ids,
             "section_filter": section,
             "retrieval_mode": "hybrid_fts5",
+            "coverage": "partial" if unavailable else "complete",
+            "requested_file_ids": requested_ids,
+            "unavailable_files": unavailable,
             "total_hits": len(hits),
             "hits": selected,
             "tokens_used": used_tokens,
@@ -576,13 +636,9 @@ class DocumentHarnessService:
             max_tokens, default_cap=DEFAULT_READ_TOKENS, snapshot=self.budget_snapshot
         )
         record = self._require_file(file_id)
-        if record.parse_status != "indexed":
-            raise AppError(
-                409,
-                "document_not_indexed",
-                f"File {record.original_name} is not indexed yet (status={record.parse_status}).",
-                {"file_id": record.id, "parse_status": record.parse_status},
-            )
+        pending = self._prepare_read(record)
+        if pending is not None:
+            return pending
         all_chunks = self._active_chunks(record)
         if not all_chunks:
             raise AppError(404, "document_chunks_empty", "No indexed chunks were found for this file")
@@ -733,6 +789,9 @@ class DocumentHarnessService:
             max_tokens, default_cap=DEFAULT_TABLE_TOKENS, snapshot=self.budget_snapshot
         )
         record = self._require_file(file_id)
+        pending = self._prepare_read(record)
+        if pending is not None:
+            return pending
         chunks = self._active_chunks(record)
         table_chunks: list[FileTextChunk] = []
         for c in chunks:
@@ -964,12 +1023,9 @@ class DocumentHarnessService:
             if not file_id:
                 raise AppError(422, "invalid_tool_arguments", "file_id is required to start file_scan")
             record = self._require_file(file_id)
-            if record.parse_status != "indexed":
-                raise AppError(
-                    409,
-                    "document_not_indexed",
-                    f"File {record.original_name} must be indexed before scanning (status={record.parse_status}).",
-                )
+            pending = self._prepare_read(record)
+            if pending is not None:
+                return pending
             chunks = self._active_chunks(record)
             if not chunks:
                 raise AppError(404, "document_chunks_empty", "File has no indexed chunks to scan")
@@ -1198,6 +1254,9 @@ class DocumentHarnessService:
             max_tokens, default_cap=DEFAULT_SUMMARY_TOKENS, snapshot=self.budget_snapshot
         )
         record = self._require_file(file_id)
+        pending = self._prepare_read(record)
+        if pending is not None:
+            return pending
         offset = int(_decode_cursor(cursor).get("offset", 0))
 
         scan_state: dict[str, Any] | None = None

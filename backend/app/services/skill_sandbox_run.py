@@ -259,6 +259,12 @@ class SkillSandboxRunService:
         if not skill.has_scripts:
             raise AppError(400, "skill_no_scripts", "This skill package has no scripts/")
 
+        contract_path, contract_record = self._script_record(skill, payload.script_path)
+        if not self.native_runtime and PurePosixPath(contract_path).suffix.casefold() == ".py":
+            from app.services.skill_script_contracts import validate_script_argv
+            source = self.blobs.read_bytes(contract_record.blob_sha256, limit_bytes=MAX_SKILL_FILE_BYTES)
+            validate_script_argv(source, list(payload.argv_extra or []))
+
         if self.native_runtime:
             script_path,_=self._script_record(skill,payload.script_path)
             from app.services.desktop_skill_runs import run

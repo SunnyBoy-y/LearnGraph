@@ -659,6 +659,8 @@ def tool_definitions() -> list[dict]:
     node_properties.pop("resource_state", None)
     node_properties.pop("resource_reason", None)
     node_properties.pop("revision", None)
+    node_properties["aspect_ratio"]["description"] = "Only for image, image_group, gallery, image_block or figure nodes. For svg nodes encode the ratio in the SVG viewBox or place the SVG in a figure; omit this field."
+    node_properties["fit"]["description"] = "cover is only valid for image/figure nodes. For svg and other document nodes omit fit (default contain)."
     if "ImageBlockItem" in schema["$defs"]:
         item_properties = schema["$defs"]["ImageBlockItem"]["properties"]
         item_properties.pop("media", None)

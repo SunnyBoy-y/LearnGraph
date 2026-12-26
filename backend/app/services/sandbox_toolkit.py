@@ -60,7 +60,7 @@ from app.providers.remote.sandbox import (
     SandboxCapabilityMismatch,
     validate_agent_workspace_path,
 )
-from app.providers.remote.search import SearchProviderError, SearchProviderTimeout
+from app.providers.remote.search import SearchProviderError, SearchProviderQueryError, SearchProviderTimeout
 from app.services.sandbox_diff import DiffApplyError, DiffParseError, apply_hunks, parse_unified_diff
 from app.services.agent_execution_profiles import (
     AgentProfileError,
@@ -496,6 +496,8 @@ class SandboxToolkitMixin:
         domains = {item.strip().casefold() for item in policy["allowed_domains"] if item.strip()}
         try:
             results = provider.search(payload.query.strip(), payload.max_results, allowed_domains=domains or None)
+        except SearchProviderQueryError as exc:
+            raise AppError(422, "search_query_too_long", str(exc)) from exc
         except SearchProviderTimeout as exc:
             raise AppError(504, "search_provider_timeout", "SearchProvider timed out") from exc
         except SearchProviderError as exc:

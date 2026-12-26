@@ -1148,7 +1148,7 @@ class FileTextChunk(Base, TimestampMixin, WorkspaceScopedMixin):
 
     __tablename__ = "file_text_chunks"
     __table_args__ = (
-        UniqueConstraint("workspace_id", "file_id", "ordinal", name="uq_file_text_chunk_ordinal"),
+        UniqueConstraint("workspace_id", "file_id", "document_revision_id", "ordinal", name="uq_file_text_chunk_ordinal"),
         Index("ix_file_text_chunks_workspace_status_file", "workspace_id", "lifecycle_status", "file_id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

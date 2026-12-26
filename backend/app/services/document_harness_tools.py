@@ -76,7 +76,8 @@ def document_harness_tool_definitions() -> list[dict[str, Any]]:
                     "properties": {
                         "query": {"type": "string", "minLength": 1},
                         "file_id": {"type": "string"},
-                        "file_ids": {"type": "array", "items": {"type": "string"}},
+                        "file_ids": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                                     "description": "Explicit document IDs from list_session_files. Supply file_ids or file_id; scope is never guessed."},
                         "section": {"type": "string"},
                         "cursor": {"type": "string"},
                         "max_tokens": {"type": "integer", "minimum": 200, "maximum": 8000},

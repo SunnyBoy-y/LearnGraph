@@ -147,7 +147,7 @@ class FileService:
         original_name: str,
         sha256: str,
     ) -> FileRecord | None:
-        """Exact name + content hash match for upload reuse without re-store."""
+        """Reuse active workspace content; names are presentation, not identity."""
 
         name = Path(original_name or "").name[:255]
         digest = (sha256 or "").strip().casefold()
@@ -160,8 +160,8 @@ class FileService:
         return self.db.scalar(
             select(FileRecord).where(
                 FileRecord.workspace_id == self.workspace_id,
-                FileRecord.original_name == name,
                 FileRecord.sha256 == digest,
+                FileRecord.lifecycle_status == "active",
             )
         )
 
@@ -254,14 +254,19 @@ class FileService:
 
     def capabilities(self):
         from app.providers.sandbox_registry import get_sandbox_backend_registry
+        from app.services.document_vision import MISSING_MODEL, multimodal_provider_for_workspace, supports_visual_reading
 
         sandbox = get_sandbox_backend_registry().default(self.settings).probe()
         legacy_doc_available = (
             sandbox.available and "legacy_doc_extract" in sandbox.capabilities
         )
+        vision = multimodal_provider_for_workspace(self.db, self.workspace_id, self.settings)
+        vision_available = supports_visual_reading(vision)
         return parser_capabilities(
             legacy_doc_available=legacy_doc_available,
             legacy_doc_reason=sandbox.reason,
+            vision_available=vision_available,
+            vision_reason=(f"Rendered pages are read by multimodal model {vision.model_id}." if vision_available else MISSING_MODEL),
         )
 
     def list_references(self, file_id: str) -> list[FileReference]:
@@ -355,7 +360,8 @@ class FileService:
         if existing is not None:
             if existing.request_hash != request_hash:
                 raise AppError(409, "idempotency_key_reused", "Idempotency-Key was reused for a different transcription")
-            return existing
+            if existing.status not in {"failed", "cancelled"}:
+                return existing
         provider = transcription_provider_for_workspace(
             self.db,
             self.workspace_id,
@@ -387,7 +393,7 @@ class FileService:
             estimated_output_tokens=0,
             remote_capability=True,
         )
-        transcription = AudioTranscription(
+        transcription = existing or AudioTranscription(
             workspace_id=self.workspace_id,
             file_id=file_id,
             provider_id=provider.provider_id,
@@ -398,6 +404,11 @@ class FileService:
             request_hash=request_hash,
             created_by=self.actor_id,
         )
+        if existing is not None:
+            transcription.status = "running"
+            transcription.provider_id, transcription.model_id = provider.provider_id, provider.model_id
+            transcription.error_code = transcription.error_message = None
+            transcription.completed_at = None
         try:
             self.db.add(transcription)
             self.db.flush()
@@ -431,6 +442,7 @@ class FileService:
                 content=audio,
                 language=payload.language,
             )
+            from app.providers.ports.transcription import transcription_billable_units
             transcription.status = "completed"
             transcription.transcript = result.text
             transcription.language = result.language or payload.language
@@ -452,7 +464,7 @@ class FileService:
                 output_tokens=int(result.usage.get("output_tokens") or 0),
                 attempt=1,
                 latency_ms=latency_ms,
-                usage_reported=bool(result.usage), usage_units=result.usage,
+                usage_reported=bool(result.usage), usage_units=transcription_billable_units(result),
             )
             self.db.flush()
             transcription.provider_trace = {
@@ -471,6 +483,13 @@ class FileService:
             self.db.refresh(transcription)
             return transcription
         except TranscriptionProviderError as exc:
+            partial = getattr(exc, "partial_result", None)
+            if partial is not None:
+                from app.providers.ports.transcription import transcription_billable_units
+                billing.record_usage(quote, input_tokens=int(partial.usage.get("input_tokens") or 0),
+                    output_tokens=int(partial.usage.get("output_tokens") or 0), attempt=1,
+                    usage_reported=bool(partial.usage), usage_units=transcription_billable_units(partial))
+                self.db.commit()
             self._persist_transcription_failure(
                 transcription_id=transcription_id,
                 file_id=file_id,
@@ -482,7 +501,9 @@ class FileService:
                 502,
                 "transcription_provider_failed",
                 str(exc),
-                {"transcription_id": transcription_id},
+                {"transcription_id": transcription_id, "provider_id": provider.provider_id,
+                 "model_id": provider.model_id, "status_code": exc.status_code,
+                 "request_id": exc.request_id, "provider_error_code": exc.error_code},
             ) from exc
         except AppError as exc:
             self._persist_transcription_failure(
@@ -847,12 +868,12 @@ class FileService:
         source: str = "upload",
         commit: bool = True,
     ) -> FileRecord:
-        # Dedup: identical name + hash → return the first copy only.
+        # Published artifacts and renamed uploads share content identity.
         existing_same = self.db.scalar(
             select(FileRecord).where(
                 FileRecord.workspace_id == self.workspace_id,
                 FileRecord.sha256 == stored.sha256,
-                FileRecord.original_name == Path(original_name).name[:255],
+                FileRecord.lifecycle_status == "active",
             )
         )
         if existing_same is not None:
@@ -866,7 +887,7 @@ class FileService:
                 details={
                     "size_bytes": existing_same.size_bytes,
                     "sha256": existing_same.sha256,
-                    "reason": "same_name_and_hash",
+                    "reason": "same_workspace_content",
                 },
             )
             if commit:
@@ -1024,6 +1045,15 @@ class FileService:
                 "file_too_large",
                 f"File exceeds maximum upload size of {self.settings.max_upload_bytes} bytes",
             )
+        # Reusing existing content consumes no additional storage, even when
+        # the workspace's upload quota is already full.
+        if sha256:
+            existing = self.lookup_by_name_and_hash(original_name=uploaded_name, sha256=sha256)
+            if existing is not None:
+                return {"upload_id": "", "filename": existing.original_name,
+                        "total_size": existing.size_bytes, "chunk_size": chunk_size,
+                        "total_chunks": max(1, math.ceil(existing.size_bytes / chunk_size)),
+                        "uploaded_chunks": [], "already_exists": True, "existing_file": existing}
         quota_bytes = self.settings.workspace_storage_quota_bytes
         if quota_bytes and quota_bytes > 0:
             used = self.db.scalar(

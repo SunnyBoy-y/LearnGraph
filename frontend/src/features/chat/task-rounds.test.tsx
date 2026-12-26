@@ -1,5 +1,5 @@
 import '@/test/inactive-acp';
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { expect, it, vi } from "vitest";
 import { apiClient } from "@/api/client";
@@ -12,7 +12,7 @@ vi.mock("@/features/auth/auth-context-value", () => ({
   useAuth: () => ({ workspaceId: "test-workspace", username: "tester", workspaceName: "Test workspace", effectivePermissions: [] }),
 }));
 
-it("renders a durable voice artifact inside its answer before the next question", async () => {
+it("folds durable round tasks before their answer and before the next question", async () => {
   const session = { id: "parent", workspace_id: "test-workspace", title: "轮次归属", status: "active", model_snapshot: {}, context_capsule: {} } as Session;
   const messages = ([
     ["u1", "user", "第一轮提问", "turn-1"], ["a1", "assistant", "第一轮回答", "turn-1"],
@@ -37,13 +37,22 @@ it("renders a durable voice artifact inside its answer before the next question"
   const view = renderWithProviders(<TooltipProvider><Routes>
     <Route path="/w/:workspaceId/chat/:sessionId" element={<ChatCanvasPage />} />
   </Routes></TooltipProvider>, { initialEntries: ["/w/test-workspace/chat/parent"] });
-  const artifact = await screen.findByRole("heading", { name: "第一轮产物" });
+  const fold = await screen.findByRole("button", { name: "展开思维链条" });
+  expect(fold).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("heading", { name: "第一轮产物" })).not.toBeInTheDocument();
   const firstAnswer = await screen.findByText("第一轮回答");
   const nextQuestion = view.container.querySelector('[data-message-id="u2"]')!;
   expect(nextQuestion).toHaveTextContent("第二轮提问");
-  expect(firstAnswer.compareDocumentPosition(artifact) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(fold.compareDocumentPosition(firstAnswer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(fold);
+  const artifact = await screen.findByRole("heading", { name: "第一轮产物" });
+  expect(artifact.closest(".thinking-chain__content")).not.toBeNull();
+  expect(artifact.compareDocumentPosition(firstAnswer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(artifact.compareDocumentPosition(nextQuestion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(artifact.closest('[aria-label="本轮产物"]')).toHaveAttribute("data-task-round", "turn-1");
   expect(view.container.querySelectorAll('[aria-label="本轮产物"]')).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "收起思维链条" }));
+  expect(screen.queryByRole("heading", { name: "第一轮产物" })).not.toBeInTheDocument();
+  expect(firstAnswer).toBeVisible();
   view.unmount();
 });

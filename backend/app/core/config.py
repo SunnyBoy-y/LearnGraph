@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from enum import Enum
 from functools import lru_cache
@@ -12,6 +13,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from app.core.version import application_version
 
 DEPLOYMENT_PROFILES = frozenset({"personal_desktop", "self_hosted_team", "cloud_saas"})
+logger = logging.getLogger(__name__)
 
 
 class HostAccessMode(str, Enum):
@@ -110,12 +112,19 @@ class Settings(BaseSettings):
     update_agent_url: str | None = None
     update_agent_token_file: Path | None = None
 
-    @field_validator("app_version")
+    @field_validator("app_version", mode="before")
     @classmethod
-    def version_matches_release(cls, value: str) -> str:
+    def version_from_package(cls, value: Any) -> Any:
         packaged = application_version()
         if packaged != "dev" and value != packaged:
-            raise ValueError("LEARNGRAPH_APP_VERSION must match the packaged VERSION release tag")
+            # Docker managers and restored .env files can carry the previous
+            # image's ENV across upgrades and rollbacks. Release identity is
+            # package metadata, not an operator setting; never brick startup.
+            logger.warning(
+                "Ignoring stale LEARNGRAPH_APP_VERSION=%r; using packaged VERSION %s",
+                value, packaged,
+            )
+            return packaged
         return value
 
     # Host-service access strategy for whole-app Docker (see HostAccessMode).
@@ -513,7 +522,9 @@ class Settings(BaseSettings):
     sandbox_output_bytes: int = 20 * 1024 * 1024
     sandbox_active_per_user: int = 2
     sandbox_queued_tasks_per_user: int = 5
-    sandbox_retained_workspaces_per_user: int = 10
+    # Durable file retention is governed by TTL and disk quotas, not an
+    # arbitrary count of conversations/child tasks. Positive values opt in.
+    sandbox_retained_workspaces_per_user: int = 0
     sandbox_host_max_active: int = 20
     sandbox_host_max_allocated_memory_ratio: float = 0.70
     sandbox_host_max_allocated_cpu_ratio: float = 0.80

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from app.providers.request_budget import request_byte_limit
 
 from app.core.config import Settings
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
@@ -673,6 +675,7 @@ def model_provider_for_workspace(
             # Chat sizes its output after assembling each prompt. Keep the
             # conservative static cap for independent structured generators.
             "chat_max_output_tokens": int(effective_model_capabilities.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS),
+            "max_request_bytes": request_byte_limit(effective_model_capabilities),
             "max_output_tokens": common["max_output_tokens"],
         }
         try:
@@ -1464,6 +1467,9 @@ def transcription_provider_for_workspace(
             base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
             api_key=api_key,
             timeout_seconds=float(capabilities.get("transcription_timeout_seconds") or 180),
+            media_cache_root=Path(settings.storage_root) / ".prepared-media" / str(workspace_id),
+            max_audio_bytes=capabilities.get("max_audio_bytes"),
+            max_audio_seconds=capabilities.get("max_audio_seconds"),
         )
     return None
 

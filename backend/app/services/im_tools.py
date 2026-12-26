@@ -19,18 +19,24 @@ STATUS_TOOL_NAME = "im_channel_status"
 SEND_TOOL_NAME = "send_im_message"
 TOOL_NAMES = frozenset({STATUS_TOOL_NAME, SEND_TOOL_NAME})
 
-_SEND = re.compile(r"(?:^|[。！\n])\s*(?:请\s*|麻烦\s*)?(?:帮我\s*)?(?:把[^。！？\n]{1,100}?)?(?:发送|发到|发给|转发|推送|通知|将.{1,100}?发)|^\s*(?:please\s+)?(?:send|forward|post)\b", re.I)
+_SEND = re.compile(r"(?:^|[。！\n])\s*(?:请\s*|麻烦\s*)?(?:帮我\s*)?(?:(?:确认|确定|同意)\s*)?(?:把[^。！？\n]{1,100}?)?(?:发送|发到|发给|发(?=微信|飞书)|转发|推送|通知|将.{1,100}?发)|^\s*(?:please\s+)?(?:send|forward|post)\b", re.I)
 
 
 def authorize_send(text: str, channel: str, *, origin: str | None = None) -> bool:
     """Use the current persisted user request, never evidence or model arguments, as consent."""
+    # Pasted material after the request is not another authorization source.
+    # Restrict interpretation to the active request paragraph.
+    full_text = text or ""
+    text = full_text.strip().split("\n\n", 1)[0]
     implicit_send = re.search(r"^[^。！？\n：:“”\"「」]{0,100}?(?:发我|发给我|发过来|给我发|\bsend\b.{0,80}\bto me\b)", text or "", re.I)
     if implicit_send and re.search(r"草稿|写一句|改写|翻译|引用|\b(?:draft|translate|quote)\b", implicit_send.group(), re.I):
         implicit_send = None
     send_match = _SEND.search(text or "") or implicit_send
     if not text or not send_match:
         return False
-    if re.search(r"(?:不要|别|不必|暂不|先别|先不要)\s*(?:发送|发|转发|推送)|\b(?:do not|don't|without)\s+(?:send|forward|post)", text, re.I):
+    if re.search(r"草稿|写一句|改写|翻译|引用|[“\"「>\x60]|\b(?:draft|translate|quote)\b", text[:send_match.start()], re.I):
+        return False
+    if re.search(r"(?:不要|别|不必|暂不|先别|先不要)\s*(?:发送|发|转发|推送)|\b(?:do not|don't|without)\s+(?:send|forward|post)", full_text, re.I):
         return False
     action = re.split(r"[。！!？?\n]|[：:]", text[send_match.start():], maxsplit=1)[0]
     has_wechat = bool(re.search(r"微信|wechat", action, re.I))

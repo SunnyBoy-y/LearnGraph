@@ -19,6 +19,11 @@ SPECIALIST_DEFERRED_NAMES = frozenset({
     "voice_practice_create",
     "transcribe_audio",
     "download_github_source",
+    "artifact_publish_card",
+    "file_read_table", "file_scan", "file_summary",
+    "query_memory_timeline", "get_memory_evidence", "list_study_notes",
+    "lg_graph_cover_update", "lg_graph_cover_read", "lg_review_list_due", "lg_roadmap_read",
+    "lg_learning_mastery_read", "lg_schedule_list",
 })
 
 

@@ -62,6 +62,7 @@ export function ThinkingChain({
   toolCallCount: toolCalls = 0,
   defaultOpen = false,
   renderPart,
+  additionalContent,
   children,
   className,
 }: {
@@ -79,6 +80,8 @@ export function ThinkingChain({
   defaultOpen?: boolean;
   /** Lazy per-part renderer used when a stage expands at Level-2. */
   renderPart?: (part: MessagePart) => ReactNode;
+  /** Background task cards share this fold with the message's process parts. */
+  additionalContent?: ReactNode;
   children?: ReactNode;
   className?: string;
 }) {
@@ -225,7 +228,7 @@ export function ThinkingChain({
     }
   }, [isStreaming, isFailureStatus, open]);
 
-  if (!chainParts.length) return null;
+  if (!chainParts.length && !additionalContent) return null;
 
   const seconds = phase === "thinking" ? durationSec : frozenSeconds ?? (isTerminal ? completedDurationSec : undefined) ?? durationSec;
   const duration = seconds === undefined ? undefined : formatThinkingDuration(seconds);
@@ -360,6 +363,7 @@ export function ThinkingChain({
             })}
           </div>
         ) : null}
+        {additionalContent}
       </CollapsibleContent>
     </Collapsible>
   );

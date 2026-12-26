@@ -265,6 +265,9 @@ def _enforce_sandbox_capacity(
 def _enforce_retained_workspace_capacity(
     db: Session, settings: Settings, actor_id: str
 ) -> None:
+    limit = settings.sandbox_retained_workspaces_per_user
+    if limit <= 0:
+        return
     retained = db.scalar(
         select(func.count(SandboxSession.id)).where(
             SandboxSession.owner_user_id == actor_id,
@@ -272,11 +275,13 @@ def _enforce_retained_workspace_capacity(
             SandboxSession.lifecycle_state != "EXPIRED",
         )
     ) or 0
-    if retained >= settings.sandbox_retained_workspaces_per_user:
+    if retained >= limit:
         raise AppError(
             429,
             "sandbox_workspace_quota_exceeded",
             "Retained sandbox workspace quota exceeded; clean an older session first",
+            {"quota_kind": "retained_workspace_count", "used": retained, "limit": limit,
+             "resource": "sandbox_sessions", "retryable_after": "workspace_cleanup_or_configuration_change"},
         )
 
 
@@ -1979,7 +1984,12 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 data = self.workspace_files.materialize_bytes(
                     chat_session_id, entry.path
                 )
-                backend.write(handle, container_path, data)
+                if entry.role == "input":
+                    backend.write(handle, container_path, data)
+                else:
+                    # Immutable input permissions must not leak into restored
+                    # work/output files owned by the execution user.
+                    backend.write_agent_file(handle, container_path, data)
             except (SandboxBackendUnavailable, SandboxBackendError, AppError):
                 logger.warning(
                     "Failed to restore sandbox input path %s for chat session %s",
@@ -3792,6 +3802,12 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 language=payload.language,
             )
         except TranscriptionProviderError as exc:
+            partial = getattr(exc, "partial_result", None)
+            if partial is not None:
+                from app.providers.ports.transcription import transcription_billable_units
+                billing.record_usage(quote, input_tokens=int(partial.usage.get("input_tokens") or 0),
+                    output_tokens=int(partial.usage.get("output_tokens") or 0), attempt=1,
+                    usage_reported=bool(partial.usage), usage_units=transcription_billable_units(partial))
             self.audit.record(
                 actor_id=self.actor_id,
                 action="sandbox.agent.transcription.failed",
@@ -3801,15 +3817,19 @@ class SandboxAgentWorkspaceService(SandboxToolkitMixin):
                 details={"path": path, "provider_id": provider.provider_id},
             )
             self.db.commit()
-            raise AppError(502, "transcription_provider_failed", str(exc)) from exc
+            raise AppError(502, "transcription_provider_failed", str(exc),
+                           {"provider_id": provider.provider_id, "model_id": provider.model_id,
+                            "status_code": exc.status_code, "request_id": exc.request_id,
+                            "provider_error_code": exc.error_code}) from exc
         latency_ms = int((time.monotonic() - started) * 1000)
+        from app.providers.ports.transcription import transcription_billable_units
         billing.record_usage(
             quote,
             input_tokens=int(result.usage.get("input_tokens") or 0),
             output_tokens=int(result.usage.get("output_tokens") or 0),
             attempt=1,
             latency_ms=latency_ms,
-            usage_reported=bool(result.usage), usage_units=result.usage,
+            usage_reported=bool(result.usage), usage_units=transcription_billable_units(result),
         )
         self.db.commit()
         transcript = result.text or ""

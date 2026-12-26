@@ -394,6 +394,7 @@ function AssistantMessageInner({
   branchDisabledReason,
   componentsInteractive = true,
   thinkingChainDefaultOpen = false,
+  processContent,
 }: {
   message: Message;
   sessionId: string;
@@ -422,6 +423,8 @@ function AssistantMessageInner({
   componentsInteractive?: boolean;
   /** Processing-phase default open state of the thinking chain (user setting). */
   thinkingChainDefaultOpen?: boolean;
+  /** Round-owned background tasks, shown inside the fold before the answer. */
+  processContent?: ReactNode;
 }) {
   useUiLocale();
   const messageContentRef = useRef<HTMLDivElement | null>(null);
@@ -481,6 +484,7 @@ function AssistantMessageInner({
     boundary: finalAnswerStarted,
     live: shown.status === "streaming",
   });
+  const chainParts = displaySegments.find(segment => segment.kind === "chain")?.parts ?? [];
   // Budget approval needs a clickable card outside the collapsed thinking fold.
   const fullText = messageCopyText(shown.parts, shown.content);
     const renderPart = (part: MessagePart) => {
@@ -666,10 +670,11 @@ function AssistantMessageInner({
           answerRef={messageContentRef}
           managedOutline
           key={shown.version}
-          process={displaySegments.filter(segment => segment.kind === "chain").map(segment => (
+          process={chainParts.length || processContent ? (
             <div key={`chain-wrap-${message.id}`}>
               <ThinkingChain
-                chainParts={segment.parts}
+                additionalContent={processContent}
+                chainParts={chainParts}
                 completedDurationSec={thinkingDurationSeconds(
                   shown.provider_trace,
                 )}
@@ -696,7 +701,7 @@ function AssistantMessageInner({
                 toolCallCount={toolCallCount(orderedParts)}
               />
             </div>
-          ))}
+          ) : null}
         >
           {displaySegments.filter(segment => segment.kind !== "chain").map(segment => (
             <div className="message-answer-segment answer-flow" key={`parts-${message.id}`}>
@@ -876,6 +881,7 @@ const areEqualAssistantMessage = (
   prev.onOpenSelectionExplanation === next.onOpenSelectionExplanation &&
   prev.onOpenSelectionTranslation === next.onOpenSelectionTranslation &&
   prev.thinkingChainDefaultOpen === next.thinkingChainDefaultOpen &&
+  prev.processContent === next.processContent &&
   prev.checkpointFileCount === next.checkpointFileCount &&
   Boolean(prev.onRewindCheckpoint) === Boolean(next.onRewindCheckpoint) &&
   prev.compactPending === next.compactPending;

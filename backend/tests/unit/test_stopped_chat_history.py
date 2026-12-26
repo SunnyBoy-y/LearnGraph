@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.providers.remote.openai import OpenAIResponsesProvider
+from app.services.chat import ChatService
+from app.services.context_compaction import message_execution_digest
+from app.services.model_history import model_identity, stopped_tool_exchange
+
+
+def call(cid="read-1", name="sandbox_exec"):
+    return {"id": cid, "type": "function",
+            "function": {"name": name, "arguments": '{"command":"read existing work/report.json"}'},
+            "thought_signature": "PRIVATE SIGNATURE"}
+
+
+def part(kind, data=None, content="", status="completed", pid="step"):
+    return NS(id=pid, message_version_id="version", part_type=kind, status=status,
+              content=content, data=data or {})
+
+
+def history_service(status="cancelled", *, parts=None, version_status=None):
+    service = object.__new__(ChatService)
+    service.model_provider = NS(provider_id="provider", provider_type="openai_responses", model_id="model")
+    message = NS(id="answer", status=status, role="assistant", content="", parts=[])
+    service._session_timeline = lambda _: [message]
+    version = NS(id="version", message_id=message.id, status=version_status or status,
+                 provider_trace=model_identity(service.model_provider))
+    if parts is None:
+        parts = [part("agent_step", {"provider_assistant": {"content": "",
+            "tool_calls": [call()], "reasoning_part_id": "reason"},
+            "tool_results": [{"tool_call_id": "read-1", "content": 'saved work/report.json; 9 PPTs read'}]}),
+            part("reasoning_content", content="PRIVATE REASONING", pid="reason")]
+    state = NS(message_version_id=version.id, provider_id="provider", provider_type="openai_responses",
+               response_items=[{"type": "reasoning", "encrypted_content": "PRIVATE STATE"}],
+               agent_response_items={"step": [{"type": "reasoning", "encrypted_content": "PRIVATE STEP STATE"}]})
+    service.db = MagicMock()
+    service.db.scalars.side_effect = [NS(all=lambda rows=rows: rows) for rows in ([version], parts, [state])]
+    return service
+
+
+@pytest.mark.parametrize("status", ["cancelled", "interrupted", "failed"])
+def test_stopped_turn_replays_confirmed_work_in_both_provider_wire_formats(status):
+    history = history_service(status)._structured_history_messages("session")
+    assert [m.role for m in history] == ["assistant", "tool", "user"]
+    assert history[0].tool_calls[0]["id"] == history[1].tool_call_id == "read-1"
+    assert "work/report.json" in history[1].content
+    assert history[-1].context_kind == "interrupted_turn"
+    assert status in history[-1].content and "不要从头重复执行" in history[-1].content
+    assert all(not m.reasoning_content and not m.response_items for m in history)
+    chat_payload = json.dumps([m.as_payload() for m in history], ensure_ascii=False)
+    responses_payload = OpenAIResponsesProvider._response_input_from_messages(history)
+    assert [x["type"] for x in responses_payload].count("function_call") == 1
+    assert [x["type"] for x in responses_payload].count("function_call_output") == 1
+    assert "PRIVATE" not in chat_payload + json.dumps(responses_payload)
+
+
+@pytest.mark.parametrize("status", ["streaming", "pending", "replaced"])
+def test_running_and_replaced_turns_are_not_replayed(status):
+    assert history_service(status)._structured_history_messages("session") == []
+
+
+def test_a_new_running_version_does_not_fall_back_to_an_old_stopped_version():
+    assert history_service(version_status="streaming")._structured_history_messages("session") == []
+
+
+def test_partial_tool_batch_replays_only_confirmed_prefix_and_marks_unknown_work():
+    data = {"provider_assistant": {"tool_calls": [call(), call("write-2", "publish_file")]},
+            "tool_results": [{"tool_call_id": "orphan", "content": "ORPHAN RESULT"},
+                             {"tool_call_id": "read-1", "content": "READ COMPLETE"}]}
+    history = history_service(parts=[part("agent_step", data, status="failed")])._structured_history_messages("s")
+    assert [c["id"] for c in history[0].tool_calls] == ["read-1"]
+    assert [m.tool_call_id for m in history if m.role == "tool"] == ["read-1"]
+    assert "publish_file" in history[-1].content and "状态未知" in history[-1].content
+    assert "ORPHAN RESULT" not in json.dumps([m.as_payload() for m in history])
+
+
+@pytest.mark.parametrize("duplicate", ["calls", "results"])
+def test_ambiguous_tool_ids_are_not_replayed(duplicate):
+    data = {"provider_assistant": {"tool_calls": [call()]},
+            "tool_results": [{"tool_call_id": "read-1", "content": "one"}]}
+    if duplicate == "calls":
+        data["provider_assistant"]["tool_calls"].append(call())
+    else:
+        data["tool_results"].append({"tool_call_id": "read-1", "content": "two"})
+    _, calls, results, unresolved = stopped_tool_exchange(data)
+    assert not calls and not results and unresolved
+
+
+def test_public_progress_and_partial_answer_survive_without_revealing_execution_in_plain_mode():
+    parts = [part("text", content="An unfinished answer", status="failed", pid="text"),
+             part("text", {"kind": "commentary"}, "Read all 9 PPTs; next build the document.", pid="progress"),
+             part("reasoning_content", content="PRIVATE REASONING", pid="reason"),
+             part("agent_step", {"provider_assistant": {"tool_calls": [call()]},
+                  "tool_results": [{"tool_call_id": "read-1", "content": "PRIVATE TOOL RESULT"}]})]
+    history = history_service(parts=parts)._structured_history_messages("s", include_execution_state=False)
+    assert history[0].role == "assistant" and history[0].content == "An unfinished answer"
+    assert "Read all 9 PPTs" in history[-1].content
+    assert not any(m.tool_calls or m.role == "tool" for m in history)
+    assert "PRIVATE" not in json.dumps([m.as_payload() for m in history])
+
+
+def test_stopped_progress_respects_retry_cutoff_and_compacted_message_ids():
+    service = history_service()
+    stopped = service._session_timeline("s")[0]
+    user = NS(id="next-user", status="completed", role="user", content="Steer", parts=[], provider_trace={})
+    service._session_timeline = lambda _: [stopped, user]
+    history = service._structured_history_messages("s", before_message_id=user.id)
+    assert any(m.role == "tool" for m in history)
+    service = history_service()
+    assert service._structured_history_messages("s", skip_message_ids={"answer"}) == []
+
+
+def test_compaction_digest_retains_stopped_status_and_unknown_tool_result():
+    message = NS(id="answer", role="assistant", status="cancelled", content="", provider_trace={},
+        parts=[{"type": "agent_step", "status": "failed", "data": {
+            "provider_assistant": {"tool_calls": [call("unconfirmed", "publish_file")]}, "tool_results": []}}])
+    digest = message_execution_digest(message)
+    assert "cancelled" in digest and "未确认" in digest and "publish_file" in digest

@@ -1875,6 +1875,8 @@ class MCPAndSkillService:
 
         try:
             max_chars = arguments.get("max_chars", SKILL_READ_MAX_CONTENT_CHARS)
+            if type(max_chars) is float and max_chars.is_integer():
+                max_chars = int(max_chars)
             cursor = arguments.get("cursor")
             file_offset = input_json['file_offset']
             if type(file_offset) is not int or file_offset < 0:

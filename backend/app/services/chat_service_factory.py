@@ -447,8 +447,8 @@ def build_chat_service(
         tool_worker_factory=(
             None
             if not agent_mode
-            else lambda worker_db: build_agent_tool_worker_runtime(
-                worker_db,
+            else partial(
+                build_agent_tool_worker_runtime,
                 workspace_id=context.workspace_id,
                 actor_id=context.principal.user_id,
                 tenant_id=context.principal.tenant_id,

@@ -141,7 +141,10 @@ from app.repositories.domain import (
 from app.services.mastery import MasteryService
 from app.services.graph_changes import GraphChangeSetService
 from app.services.billing import BillingQuote, BillingService
-from app.services.model_history import matching_identity, model_identity, portable_tool_calls
+from app.services.model_history import (
+    STOPPED_HISTORY_STATUSES, is_replayable_history_message, matching_identity,
+    model_identity, portable_tool_calls, stopped_history_messages,
+)
 from app.services.model_attempt import model_attempt
 from app.services.web_tool_policy import hosted_search_only
 from app.services.chat_goal_origin import (
@@ -753,7 +756,7 @@ class ChatService:
         asr_available = self._asr_available()
         audio_transcripts: list[tuple[FileRecord, AudioTranscription]] = []
         for file in attached_files:
-            if self._native_audio_format(file):
+            if self._native_audio_format(file) and file.size_bytes <= MULTIMODAL_AUDIO_MAX_BYTES:
                 continue
             classification = classify_non_agent_attachment(
                 file,
@@ -1236,7 +1239,9 @@ class ChatService:
             if file.storage_status != "stored":
                 raise AppError(409, "audio_attachment_unavailable", "音频文件尚未完成存储")
             if file.size_bytes > max_bytes:
-                raise AppError(413, "audio_attachment_too_large", "直接音频输入超过 25 MiB，请分段或使用转写")
+                # Non-agent turns already have a durable ASR transcript; agent
+                # turns can use the same automatic, lossless ASR bridge.
+                continue
             if storage is None:
                 storage = object_storage_provider(self.db, self.workspace_id, get_settings())
             content = storage.read_bytes(file.object_key, limit_bytes=max_bytes)
@@ -1247,12 +1252,17 @@ class ChatService:
             }})
         return parts
 
-    def _video_input_parts(self, files: list[FileRecord]) -> list[dict]:
+    def _video_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int | None = None) -> list[dict]:
         video_files = [file for file in files if self._is_video_attachment(file)]
         if not video_files:
             return []
         storage = object_storage_provider(self.db, self.workspace_id, get_settings())
         parts: list[dict] = []
+        transfer_limit = min(MULTIMODAL_VIDEO_MAX_BYTES,
+                             (max_encoded_bytes * 3 // 4 - 1024) // max(1, len(video_files))
+                             if max_encoded_bytes is not None else MULTIMODAL_VIDEO_MAX_BYTES)
+        if transfer_limit <= 0:
+            raise AppError(413, "multimodal_payload_too_large", "The media request has no remaining transfer capacity")
         for file in video_files:
             mime_type = (file.mime_type or "").casefold().split(";", 1)[0].strip()
             if mime_type not in MULTIMODAL_VIDEO_MIME_TYPES:
@@ -1269,18 +1279,10 @@ class ChatService:
                     "The video attachment is not available in object storage",
                     {"file_id": file.id},
                 )
-            if file.size_bytes > MULTIMODAL_VIDEO_MAX_BYTES:
-                raise AppError(
-                    413,
-                    "video_attachment_too_large",
-                    "Video attachments must be 100 MiB or smaller for direct model "
-                    "input; switch to Agent mode for larger videos",
-                    {"file_id": file.id, "max_bytes": MULTIMODAL_VIDEO_MAX_BYTES},
-                )
             try:
                 content = storage.read_bytes(
                     file.object_key,
-                    limit_bytes=MULTIMODAL_VIDEO_MAX_BYTES,
+                    limit_bytes=get_settings().max_upload_bytes,
                 )
             except AppError as exc:
                 raise AppError(
@@ -1289,13 +1291,15 @@ class ChatService:
                     "The video attachment could not be read from object storage",
                     {"file_id": file.id},
                 ) from exc
-            if len(content) > MULTIMODAL_VIDEO_MAX_BYTES:
-                raise AppError(
-                    413,
-                    "video_attachment_too_large",
-                    "Video attachments must be 100 MiB or smaller for direct model input",
-                    {"file_id": file.id, "max_bytes": MULTIMODAL_VIDEO_MAX_BYTES},
-                )
+            if len(content) > transfer_limit:
+                from app.providers.media_preparation import prepare_video, MediaPreparationError
+                try:
+                    with prepare_video(content, file.original_name, mime_type, transfer_limit,
+                                       cache_root=Path(get_settings().storage_root) / ".prepared-media" / self.workspace_id) as prepared:
+                        content, mime_type = prepared
+                except MediaPreparationError as exc:
+                    raise AppError(422, "media_preparation_failed", "The video could not be prepared for this model",
+                                   {"file_id": file.id, "reason": str(exc)}) from exc
             encoded = base64.b64encode(content).decode("ascii")
             parts.append(
                 {
@@ -1725,31 +1729,9 @@ class ChatService:
                 ))
                 for part in transport_parts
             )
-            estimated_video_encoded = sum(file.size_bytes for file in video_files) * 4 // 3
-            if current_encoded + estimated_video_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
-                if current_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
-                    raise AppError(
-                        413,
-                        "multimodal_payload_too_large",
-                        "图片与音频附件总大小超过单次直传上限。请减少附件数量，或切换到智能体模式分步处理。",
-                        {
-                            "max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES,
-                            "suggested_response_mode": "agentic",
-                        },
-                    )
-                if agent_mode and video_files:
-                    trace["video_input_mode"] = "workspace_deferred"
-                    video_files = []
-                else:
-                    raise AppError(
-                        413,
-                        "multimodal_payload_too_large",
-                        "附件总大小超过单次直传上限。请减少附件数量，或切换到智能体模式由沙箱分步处理。",
-                        {
-                            "max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES,
-                            "suggested_response_mode": "agentic",
-                        },
-                    )
+            if current_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
+                raise AppError(413, "multimodal_payload_too_large", "The combined media exceeds this model's request capacity",
+                               {"max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES})
         if video_files:
             if self._require_video_input_path(video_files) == "native":
                 if not getattr(
@@ -1761,13 +1743,17 @@ class ChatService:
                         "The selected model does not expose a structured multimodal chat transport",
                         {"provider_id": self.model_provider.provider_id},
                     )
+                remaining = MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES - current_encoded
+                video_parts = (self._video_input_parts(video_files, max_encoded_bytes=remaining)
+                               if sum(f.size_bytes for f in video_files) * 4 // 3 > remaining
+                               else self._video_input_parts(video_files))
                 transport_parts.extend(
                     {
                         "type": "input_video",
                         "video_url": part["video_url"],
                         "fps": part.get("fps") or 2,
                     }
-                    for part in self._video_input_parts(video_files)
+                    for part in video_parts
                 )
                 trace["video_input_mode"] = "video_read" if video_transport(self.model_provider) == "hosted" else "native"
             else:
@@ -2675,7 +2661,7 @@ class ChatService:
                     "The original user message is unavailable in this session timeline",
                 )
             history = history[:cutoff]
-        history = [item for item in history if item.status == "completed"]
+        history = [item for item in history if is_replayable_history_message(item)]
         session = self.sessions.require(session_id, "session")
         if prepared_context is None:
             context_sections = [
@@ -2759,7 +2745,12 @@ class ChatService:
             rehydration_note = self._rehydration_note_for_session(session_id)
             rehydration_block = f"\n\n{rehydration_note}" if rehydration_note else ""
             summary_prefix_block = f"较早会话结构摘要：\n{existing_summary.summary}{rehydration_block}{summary_output_context(history, covered_ids)}"
-        lines = [f"[{message_role_label(item)} message_id={item.id}]\n{strip_leaked_visible_output_context(item.content) if item.role == 'assistant' else item.content}{self._sticker_history_stub(item.parts)}{visible_output_context(item.parts)}" for item in effective_history]
+        lines = [
+            message_execution_digest(item, full_text=True)
+            if item.status in STOPPED_HISTORY_STATUSES
+            else f"[{message_role_label(item)} message_id={item.id}]\n{strip_leaked_visible_output_context(item.content) if item.role == 'assistant' else item.content}{self._sticker_history_stub(item.parts)}{visible_output_context(item.parts)}"
+            for item in effective_history
+        ]
         full = "\n\n".join(part for part in (summary_prefix_block, "\n\n".join(lines)) if part)
         full_with_context = "\n\n".join(part for part in (full, dynamic_turn_notes, authorized_context) if part)
         input_budget = self._input_token_budget()
@@ -2888,7 +2879,7 @@ class ChatService:
         assistant_ids = [
             message.id
             for message in timeline
-            if message.role == "assistant" and message.status == "completed"
+            if message.role == "assistant" and is_replayable_history_message(message)
         ]
         latest_versions: dict[str, MessageVersion] = {}
         if assistant_ids:
@@ -2918,11 +2909,20 @@ class ChatService:
                 states_by_version[state.message_version_id] = state
 
         for message in timeline:
-            # A cancelled or failed generation cannot be safely replayed into a
-            # stateless structured-provider transcript. In particular, an
-            # incomplete assistant/tool sequence would violate a later tool
-            # continuation contract.
+            # Preserve confirmed progress from stopped turns, without replaying
+            # unfinished provider state or leaving unpaired tool calls.
             if message.status != "completed":
+                version = latest_versions.get(message.id)
+                if (message.role == "assistant" and message.status in STOPPED_HISTORY_STATUSES
+                        and version is not None and version.status in STOPPED_HISTORY_STATUSES):
+                    messages.extend(stopped_history_messages(
+                        message, parts_by_version.get(version.id, []),
+                        include_execution_state=include_execution_state,
+                        file_stub=self._history_session_file_stub(
+                            message, include_tool_guidance=include_execution_state,
+                        ) + self._sticker_history_stub(message.parts),
+                        include_visible=not native_quote,
+                    ))
                 continue
             if message.role == "user":
                 if turn_starts is not None:
@@ -3290,7 +3290,7 @@ class ChatService:
                 )
                 if cutoff is not None:
                     timeline_for_summary = timeline_for_summary[:cutoff]
-            timeline_for_summary = [item for item in timeline_for_summary if item.status == "completed"]
+            timeline_for_summary = [item for item in timeline_for_summary if is_replayable_history_message(item)]
             summary_match = self._latest_prefix_summary(session_id, timeline_for_summary)
             skip_ids = summary_match[1] if summary_match is not None else None
             history = self._structured_history_messages(
@@ -4848,7 +4848,7 @@ class ChatService:
             )
             .order_by(MessagePartRecord.ordinal)
         ).all()
-        return [
+        snapshots = [
             self._part_snapshot(
                 record.id,
                 record.part_type,
@@ -4860,6 +4860,8 @@ class ChatService:
             for record in part_records
             if not self._is_suppressed_part(record)
         ]
+        from app.services.task_part_projection import hydrate_task_parts
+        return hydrate_task_parts(self.db, self.workspace_id, snapshots)
 
     def _splice_answer_parts(
         self,
@@ -6082,6 +6084,8 @@ class ChatService:
             if local_read and isinstance(worker_db, Session):
                 worker_db.info["local_read_worker"] = True
             runtime = self.tool_worker_factory(worker_db)
+            from app.services.tool_run_state import share_file_observations
+            share_file_observations(self, runtime)
             execution_context = getattr(self, "_execution_context", None)
             if execution_context is not None:
                 runtime._execution_context = execution_context
@@ -6444,6 +6448,24 @@ class ChatService:
             tracker.pop(key, None)
         elif meta.get("status") == "failed":
             tracker[key] = tracker.get(key, 0) + 1
+            reason = meta.get("error_code") or meta.get("reason")
+            details = meta.get("details") or {}
+            provider_code = str(details.get("provider_error_code") or "").casefold()
+            error_message = str(meta.get("error_message") or "").casefold()
+            configuration_error = (provider_code in {"model_not_found", "invalid_model", "unsupported_model",
+                "model_not_supported", "invalid_api_key", "unsupported_endpoint", "endpoint_not_found"}
+                or "invalid model" in error_message
+                or "model" in error_message and any(word in error_message for word in ("not found", "does not exist", "unsupported")))
+            deterministic = (reason in {"transcription_provider_unavailable", "sandbox_workspace_quota_exceeded"}
+                or reason == "transcription_provider_failed" and (
+                    details.get("status_code") in {401, 403, 404, 405}
+                    or details.get("status_code") in {400, 422} and configuration_error))
+            if deterministic:
+                barriers = getattr(self, "_tool_dependency_failures", None)
+                if barriers is None:
+                    barriers = self._tool_dependency_failures = {}
+                barriers[(key[0], "asr" if str(reason).startswith("transcription_") else "sandbox_capacity")] = {
+                    "reason": reason, "details": details, "message": meta.get("error_message") or str(reason)}
 
     def _guard_tool_call(self, tool_call, assistant_message_id, source_message_id):
         self._check_execution_guard()
@@ -6459,6 +6481,20 @@ class ChatService:
                 return self._tool_guard_failure(code, reason)
         if not hasattr(self, "_tool_failure_tracker"):
             self._tool_failure_tracker: dict[tuple[str, str, str], int] = {}
+        barriers = getattr(self, "_tool_dependency_failures", {})
+        family = ("asr" if name in {"transcribe_audio", "sandbox_transcribe_audio"} else
+                  "sandbox_capacity" if name in {"sandbox_exec", "sandbox_bash", "sandbox_write_file", "lg_skill_run_script"} else None)
+        barrier = barriers.get((str(assistant_message_id or source_message_id or "turn"), family)) if family else None
+        if barrier:
+            from app.services.execution_control import arguments as parse_tool_arguments
+            requested = parse_tool_arguments(function)
+            previous = barrier["details"]
+            changed = any(requested.get(field) and requested[field] != previous.get(field)
+                          for field in ("provider_id", "model_id"))
+            if not changed:
+                return self._tool_guard_failure("tool_dependency_unavailable",
+                    "This dependency already returned a deterministic failure in this turn. "
+                    "Changing the file or chunk will not resolve it; inspect configuration or choose another authorized provider/model. " + barrier["message"])
         failure_key = self._tool_failure_key(
             name,
             function.get("arguments"),
@@ -9834,7 +9870,7 @@ class ChatService:
         reflected immediately in the UI ring.
         """
 
-        history = [m for m in self._session_timeline(session_id) if m.status == "completed"]
+        history = [m for m in self._session_timeline(session_id) if is_replayable_history_message(m)]
         estimated, compacted_count = self._effective_context_estimate(
             session_id, history
         )
@@ -9883,7 +9919,7 @@ class ChatService:
         otherwise structured mechanical digestion). Supports optional ``focus``
         instructions (``/compact <focus>``) and ``force`` flag.
         """
-        history = [m for m in self._session_timeline(session_id) if m.status == "completed"]
+        history = [m for m in self._session_timeline(session_id) if is_replayable_history_message(m)]
         estimated, compacted_count = self._effective_context_estimate(
             session_id, history
         )
@@ -11153,6 +11189,11 @@ class ChatService:
             version_content = answer_projection(part_records, message.content)
         else:
             version_content = ''.join(part.content for part in text_parts) if text_parts else message.content
+        from app.services.task_part_projection import hydrate_task_parts
+        reconciled = hydrate_task_parts(self.db, self.workspace_id, [
+            {"id": p.id, "type": p.part_type, "status": p.status, "content": p.content,
+             "sequence": p.ordinal, "data": p.data or {}}
+            for p in part_records if not self._is_suppressed_part(p)])
         return MessageSnapshotView(
             id=message.id,
             workspace_id=message.workspace_id,
@@ -11163,18 +11204,7 @@ class ChatService:
             version=version.version,
             status=version.status,
             content=version_content,
-            parts=[
-                MessagePart(
-                    id=part.id,
-                    type=part.part_type,
-                    status=part.status,
-                    content=part.content,
-                    sequence=part.ordinal,
-                    data=part.data or {},
-                )
-                for part in part_records
-                if not self._is_suppressed_part(part)
-            ],
+            parts=[MessagePart.model_validate(part) for part in reconciled],
             provider_trace=version.provider_trace or message.provider_trace or {},
             last_event_id=last_event.id if last_event else None,
             last_sequence=last_event.sequence if last_event else 0,
@@ -12651,6 +12681,10 @@ class ChatService:
                                             },
                                         )
                                     )
+                                if cancellation_requested():
+                                    for future in parallel_futures.values():
+                                        future.cancel()
+                                    raise _GenerationCancellationRequested()
                                 if result_sources:
                                     from app.services.web_evidence import align_tool_sources
                                     result_content, result_sources = align_tool_sources(
@@ -12676,17 +12710,23 @@ class ChatService:
                                         **tool_record.data,
                                         "output": result_meta,
                                     }
+                                    # A stop between tools must retain every
+                                    # result already returned by this batch.
+                                    step_record.data = {
+                                        **step_record.data,
+                                        "tool_results": list(tool_results),
+                                    }
 
-                                _apply_tool_completion_fields()
                                 tool_results.append(
                                     {
                                         "tool_call_id": str(tool_call.get("id") or ""),
                                         "content": (
                                             result_content + source_reference_hint(tool_record.id, result_meta)
-                                            if tool_record.status == "completed" else result_content
+                                            if result_meta.get("status") == "completed" else result_content
                                         ),
                                     }
                                 )
+                                _apply_tool_completion_fields()
                                 if isinstance(result_meta, dict):
                                     if result_meta.get('skill_registry_changed'):
                                         self.invalidate_tool_definitions_cache()
@@ -16559,17 +16599,23 @@ class ChatService:
                                         **tool_record.data,
                                         "output": result_meta,
                                     }
+                                    # Persist the completed prefix even when
+                                    # cancellation interrupts the next tool.
+                                    step_record.data = {
+                                        **step_record.data,
+                                        "tool_results": list(tool_results),
+                                    }
 
-                                _apply_tool_completion_fields()
                                 tool_results.append(
                                     {
                                         "tool_call_id": tool_id,
                                         "content": (
                                             result_content + source_reference_hint(tool_record.id, result_meta)
-                                            if tool_record.status == "completed" else result_content
+                                            if result_meta.get("status") == "completed" else result_content
                                         ),
                                     }
                                 )
+                                _apply_tool_completion_fields()
                                 if isinstance(result_meta, dict):
                                     if result_meta.get('skill_registry_changed'):
                                         self.invalidate_tool_definitions_cache()

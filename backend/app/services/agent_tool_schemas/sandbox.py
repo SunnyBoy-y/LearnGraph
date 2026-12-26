@@ -22,7 +22,7 @@ def agent_tool_definitions() -> list[dict[str, Any]]:
         {
             "type": "function", "function": {
                 "name": "sandbox_read_result",
-                "description": "Read or search the complete result of an earlier tool call in this chat. Use result_ref from a truncated result; select stdout/stderr with field and continue using next_cursor.",
+                "description": "Read or search an earlier tool result in this chat. Reuse its result_ref. Omit field to inspect the whole result, choose one of its available_fields, or use a JSON Pointer such as /tasks/0/result. stdout/stderr exist only on command results. Reuse next_cursor exactly; never invent a numeric offset.",
                 "parameters": {"type": "object", "properties": {
                     "result_ref": {"type": "string"}, "field": {"type": "string"},
                     "cursor": {"type": "string"}, "pattern": {"type": "string", "description": "Optional literal text to find."},

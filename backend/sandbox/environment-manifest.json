@@ -11,7 +11,8 @@
     "launch_helper": "/opt/learngraph/browser-launch.js",
     "playwright_package": "playwright-core"
   },
-  "binaries": ["python", "node", "npm", "chromium", "rg", "ffmpeg", "ffprobe", "antiword", "catppt", "7z", "git", "jq", "zip", "unzip"],
+  "binaries": ["python", "node", "npm", "chromium", "rg", "ffmpeg", "ffprobe", "pdftoppm", "pdfinfo", "wmf2svg", "wmf2gd", "antiword", "catppt", "7z", "git", "jq", "zip", "unzip"],
+  "image_processing": {"pillow_vector_limitations": ["WMF", "EMF"], "guidance": "Render the original Office slide/PDF to PNG before Pillow inspection; use wmf2svg/wmf2gd for standalone WMF."},
   "python_packages": ["Pillow", "pypdf", "openpyxl", "pandas", "mammoth", "playwright", "learngraph_tasks"],
   "node_packages": ["playwright-core", "vite", "react", "react-dom", "vue", "three", "echarts", "d3", "matter-js", "p5", "lucide-react", "typescript", "tsx", "pptxgenjs", "@vitejs/plugin-react", "@vitejs/plugin-vue", "vite-plugin-singlefile"]
 }

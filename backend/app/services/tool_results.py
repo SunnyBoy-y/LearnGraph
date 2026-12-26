@@ -36,11 +36,30 @@ class ToolResultStore:
             raise AppError(404, "tool_result_not_found", "Result was not found in this session") from exc
         if field:
             value = json.loads(text)
-            if field not in value and isinstance(value.get("details"), dict):
-                value = value["details"]
-            if field not in value:
-                raise AppError(422, "tool_result_field_not_found", "Requested result field does not exist")
-            text = value[field] if isinstance(value[field], str) else canonical_json(value[field])
+            root = value
+            if isinstance(value, dict) and field in value:
+                value = value[field]
+            elif isinstance(value, dict) and isinstance(value.get("details"), dict) and field in value["details"]:
+                value = value["details"][field]
+            else:
+                tokens = field[1:].split("/") if field.startswith("/") else field.split(".")
+                try:
+                    for token in tokens:
+                        if field.startswith("/"):
+                            if re.search(r"~(?![01])", token):
+                                raise KeyError(token)
+                            token = token.replace("~1", "/").replace("~0", "~")
+                        if isinstance(value, list):
+                            if not re.fullmatch(r"0|[1-9][0-9]*", token):
+                                raise KeyError(token)
+                            value = value[int(token)]
+                        else:
+                            value = value[token]
+                except (KeyError, IndexError, TypeError, ValueError, OverflowError) as exc:
+                    raise AppError(422, "tool_result_field_not_found", "Requested result field does not exist",
+                                   {"available_fields": list(root)[:32] if isinstance(root, dict) else [],
+                                    "hint": "Omit field to inspect the result, or use a JSON Pointer such as /tasks/0/result."}) from exc
+            text = value if isinstance(value, str) else canonical_json(value)
         if pattern:
             # Literal search avoids executing untrusted regexes over large outputs.
             text = "\n".join(f"{i}: {line}" for i, line in enumerate(text.splitlines(), 1) if pattern in line)
@@ -52,7 +71,8 @@ def result_preview(value: dict[str, Any], ref: str, max_bytes: int) -> str:
     """Keep control fields and stderr independently of potentially huge stdout."""
     control = {k: value[k] for k in ("status", "exit_code", "error", "error_class", "timed_out", "job_id", "next_output_cursor") if k in value}
     control.update(result_ref=ref, truncated=True,
-                   recovery="Use sandbox_read_result with result_ref; field='stdout' or 'stderr' selects a stream")
+                   available_fields=[str(key) for key in list(value)[:12] if len(str(key)) <= 128],
+                   recovery="Read this result_ref with sandbox_read_result or read_tool_result. Omit field for the whole result; choose an available_fields key or JSON Pointer for a nested value. Reuse next_cursor exactly.")
     # Leave enough room for JSON escaping and control fields even at 4 KiB.
     stream_budget = max(128, (max_bytes - 1500) // 4)
     for key in ("message", "stderr", "stdout"):

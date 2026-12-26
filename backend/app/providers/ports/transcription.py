@@ -53,6 +53,17 @@ class TranscriptionResult:
     request_id: str | None = None
     usage: dict[str, int] = field(default_factory=dict)
     segments: tuple[TranscriptionSegment, ...] = ()
+    billable_duration_seconds: float | None = None
+    billable_requests: int | None = None
+
+
+def transcription_billable_units(result: TranscriptionResult) -> dict:
+    units = dict(result.usage or {})
+    units["requests"] = result.billable_requests if result.billable_requests is not None else units.get("requests", 1)
+    duration = result.billable_duration_seconds if result.billable_duration_seconds is not None else result.duration_seconds
+    if duration is not None:
+        units["seconds"] = str(duration)
+    return units
 
 
 def transcription_timeline_trace(result: TranscriptionResult) -> dict:

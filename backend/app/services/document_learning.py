@@ -45,12 +45,14 @@ from app.providers.storage_factory import object_storage_provider
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import FileRepository, FileTextChunkRepository
 from app.services.document_parsers import (
+    IMAGE_EXTENSIONS,
     DocumentParseError,
     ProcessorUnavailable,
     isolated_text_document,
     parse_document,
 )
 from app.services.token_estimate import estimate_tokens
+from app.services.document_visual import VisionReadCancelled
 
 
 class _DocumentJobExecutionStopped(Exception):
@@ -58,11 +60,18 @@ class _DocumentJobExecutionStopped(Exception):
 
 
 CHUNKER_VERSION = "structure-char-v1"
+VISUAL_PARSER_VERSION = "multimodal-pdf-v2"
 CHUNK_TARGET_CHARS = 2_800
 
 
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _parser_config_hash(original_name: str, vision_identity: str = "unavailable") -> str:
+    if Path(original_name).suffix.casefold() in {".pdf", *IMAGE_EXTENSIONS}:
+        return _hash(f"{CHUNKER_VERSION}:{VISUAL_PARSER_VERSION}:{vision_identity}")
+    return _hash(CHUNKER_VERSION)
 
 
 def _normalize_selection_text(value: str) -> str:
@@ -569,18 +578,26 @@ class DocumentLearningService:
         try:
             self._set_stage(job, "validate", 5, execution_token)
             record = self.files.require(job.file_id, "file")
+            vision_reader = None
+            if Path(record.original_name).suffix.casefold() in {".pdf", *IMAGE_EXTENSIONS}:
+                from app.services.document_vision import DocumentVisionReader
+                vision_reader = DocumentVisionReader(
+                    self.db, self.workspace_id, self.actor_id, self.settings,
+                    is_current=lambda: self._visual_execution_is_current(job_id, execution_token),
+                )
+            config_hash = _parser_config_hash(record.original_name, vision_reader.identity if vision_reader else "unavailable")
             reusable = self.db.scalar(
                 select(DocumentRevision)
                 .where(
                     DocumentRevision.workspace_id == self.workspace_id,
                     DocumentRevision.file_id == record.id,
                     DocumentRevision.source_sha256 == record.sha256,
-                    DocumentRevision.config_hash == _hash(CHUNKER_VERSION),
+                    DocumentRevision.config_hash == config_hash,
                     DocumentRevision.status == "succeeded",
                 )
                 .order_by(DocumentRevision.revision_no.desc())
             )
-            if reusable is not None:
+            if reusable is not None and (reusable.quality_report or {}).get("text_complete") is not False:
                 job.document_revision_id = reusable.id
                 self._sync_fts(record.id)
                 self._complete(job, reusable, reused=True, execution_token=execution_token)
@@ -594,13 +611,13 @@ class DocumentLearningService:
                     DocumentRevision.workspace_id == self.workspace_id,
                     DocumentRevision.file_id != record.id,
                     DocumentRevision.source_sha256 == record.sha256,
-                    DocumentRevision.config_hash == _hash(CHUNKER_VERSION),
+                    DocumentRevision.config_hash == config_hash,
                     DocumentRevision.status == "succeeded",
                     DocumentRevision.lifecycle_status == "active",
                 )
                 .order_by(DocumentRevision.created_at.desc())
             )
-            if workspace_reusable is not None:
+            if workspace_reusable is not None and (workspace_reusable.quality_report or {}).get("text_complete") is not False:
                 source_chunks = list(
                     self.db.scalars(
                         select(FileTextChunk)
@@ -714,7 +731,7 @@ class DocumentLearningService:
                 source_sha256=record.sha256,
                 size_bytes=record.size_bytes,
                 mime_detected=record.mime_type,
-                config_hash=_hash(CHUNKER_VERSION),
+                config_hash=config_hash,
                 status="running",
                 created_by=self.actor_id,
             )
@@ -750,7 +767,10 @@ class DocumentLearningService:
                     record.object_key,
                     limit_bytes=self.settings.max_document_parse_bytes,
                 )
-                parsed = parse_document(record.original_name, payload)
+                if vision_reader is not None:
+                    parsed = parse_document(record.original_name, payload, visual_reader=vision_reader.read)
+                else:
+                    parsed = parse_document(record.original_name, payload)
             revision.processor_id = parsed.parser_name
             revision.processor_version = parsed.parser_version
 
@@ -846,14 +866,14 @@ class DocumentLearningService:
             self._set_stage(job, "sparse_index", 85, execution_token)
             revision.status = "succeeded"
             revision.completed_at = utc_now()
+            parsed_meta = dict(getattr(parsed, "metadata", None) or {})
             revision.quality_report = {
-                "text_complete": True,
+                "text_complete": parsed_meta.get("text_complete", True),
                 "layout": "basic_locator_only",
                 "chunk_count": ordinal,
                 "estimated_tokens": total_estimated_tokens,
-                "warnings": [],
+                "warnings": parsed_meta.get("warnings", []),
             }
-            parsed_meta = dict(getattr(parsed, "metadata", None) or {})
             revision.artifact_manifest = {
                 "chunker": CHUNKER_VERSION,
                 "chunk_count": ordinal,
@@ -863,6 +883,8 @@ class DocumentLearningService:
                 "image_count": parsed_meta.get("image_count", 0),
                 "outline": outline_entries[:500],
                 "pdf_outline": parsed_meta.get("pdf_outline", [])[:500],
+                "vision_pages": parsed_meta.get("vision_pages", []),
+                "visual_reader": vision_reader.provenance if vision_reader else {},
                 "sparse_index": "fts5",
             }
             record.parse_status = "indexed"
@@ -889,7 +911,7 @@ class DocumentLearningService:
             )
             self._complete(job, revision, reused=False, execution_token=execution_token)
             return job
-        except _DocumentJobExecutionStopped:
+        except (_DocumentJobExecutionStopped, VisionReadCancelled):
             self.db.rollback()
             return self.get_job(job_id)
         except ProcessorUnavailable as exc:
@@ -1486,6 +1508,24 @@ class DocumentLearningService:
                 payload=payload,
             )
         )
+
+    def _visual_execution_is_current(self, job_id: str, execution_token: str) -> bool:
+        # Model streaming must not use _execution_is_current: that helper
+        # fences writes and would retain the SQLite writer during network I/O.
+        with Session(bind=self.db.get_bind()) as reader:
+            job = reader.execute(select(DocumentJob.status, DocumentJob.execution_token).where(
+                DocumentJob.id == job_id, DocumentJob.workspace_id == self.workspace_id,
+            )).one_or_none()
+            if job is None or job.status not in {"queued", "running"} or (execution_token and job.execution_token != execution_token):
+                return False
+            if self._execution_lease is None:
+                return True
+            queue_id, token = self._execution_lease
+            return reader.scalar(select(DurableJob.id).where(
+                DurableJob.id == queue_id, DurableJob.workspace_id == self.workspace_id,
+                DurableJob.status == "leased", DurableJob.lease_token == token,
+                DurableJob.lease_expires_at > utc_now(),
+            )) is not None
 
     def _lock_execution_lease(self) -> bool:
         if self._execution_lease is None:

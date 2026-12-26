@@ -344,6 +344,8 @@ def message_execution_digest(message: Any, *, full_text: bool = False) -> str:
                     rc = res_by_id.get(cid, "")
                     ref, status = _extract_tool_metadata(rc)
                     meta_bits = []
+                    if cid not in res_by_id:
+                        meta_bits.append("结果未确认")
                     if status:
                         meta_bits.append(status)
                     if ref:
@@ -374,6 +376,12 @@ def message_execution_digest(message: Any, *, full_text: bool = False) -> str:
         content = truncate_without_splitting_urls(content, 800) + "…"
     header = f"[{message_role_label(message)} message_id={getattr(message, 'id', '')}]"
     lines = [header]
+    from app.services.model_history import STOPPED_HISTORY_STATUSES
+    if getattr(message, "status", None) in STOPPED_HISTORY_STATUSES:
+        lines.append(
+            f"Generation status={message.status}; 已完成进度保留。后续补充应接续原任务，"
+            "除非用户要求重做；未确认结果的工具先核查状态，避免重复执行。"
+        )
     if content:
         lines.append(content)
     if visual_context := visible_output_context(parts_list, limit=1200):

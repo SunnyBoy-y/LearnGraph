@@ -82,6 +82,9 @@ RUN set -eu; \
         chromium-sandbox \
         curl \
         ffmpeg \
+        poppler-utils \
+        libwmf-bin \
+        libatomic1 \
         file \
         fontconfig \
         fonts-dejavu-core \
@@ -192,6 +195,9 @@ RUN chmod 0555 /opt/learngraph/runner.py /opt/learngraph/browser-launch.js /opt/
     && npm --version \
     && chromium --version \
     && ffmpeg -version \
+    && pdftoppm -v \
+    && command -v wmf2svg >/dev/null \
+    && command -v wmf2gd >/dev/null \
     && command -v antiword >/dev/null \
     && command -v libreoffice >/dev/null \
     && command -v catppt >/dev/null \

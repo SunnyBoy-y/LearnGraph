@@ -88,6 +88,7 @@ _QUERY_TIME_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Relative ranges: 最近N天 / 过去一周 / 最近一个月 / 这几天 / 最近几天
     re.compile(r"(?:最近|近|过去|前)\s*(?:[0-9一二两三四五六七八九十]+|几)\s*(?:天|日|周|星期|个月|月|年)"),
     re.compile(r"这几天|最近几天|近期"),
+    re.compile(r"\b(?:last|past|previous)\s+\d+\s+(?:days?|weeks?|months?|years?)\b", re.I),
     # N天前 / N周前 / N个月前 / N年前
     re.compile(r"[0-9一二两三四五六七八九十]+\s*(?:天|日|周|星期|个月|月|年)\s*[前后]"),
     re.compile(r"\b\d+\s+(?:days?|weeks?|months?|years?)\s+ago\b", re.I),
@@ -708,6 +709,11 @@ class TemporalNormalizer:
     def _try_recent_range(
         self, text: str, local_date: date, tz: ZoneInfo
     ) -> tuple[datetime, datetime, str, str] | None:
+        english = re.fullmatch(r"(?:last|past|previous)\s+(\d+)\s+(days?|weeks?|months?|years?)", text, re.I)
+        if english:
+            count, unit = english.groups()
+            units = {"day": "天", "week": "周", "month": "月", "year": "年"}
+            text = "最近" + count + units[unit.lower().rstrip("s")]
         if text in {"这几天", "最近几天", "近期"}:
             start_date = local_date - timedelta(days=6)
             end_date = local_date + timedelta(days=1)

@@ -1,8 +1,9 @@
 from typing import Any
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import AppError
 from app.providers.error_policy import classify_provider_error
-from app.providers.remote.openai import ProviderHTTPError, ProviderResponseError, ProviderTimeoutError
+from app.providers.remote.openai import ProviderHTTPError, ProviderResponseError, ProviderTimeoutError, ProviderPayloadTooLargeError
 
 
 def _safe_provider_error_message(exc: BaseException, *, limit: int = 280) -> str:
@@ -27,6 +28,15 @@ def _provider_stream_error_payload(exc: BaseException) -> dict[str, object]:
     """
 
     classification = classify_provider_error(exc)
+    if isinstance(exc, ProviderPayloadTooLargeError):
+        return {"code": "request_payload_too_large", "kind": "context_limit", "retryable": False,
+                "message": str(exc), "status_code": 413,
+                "details": {"size_bytes": exc.size_bytes, "max_bytes": exc.limit_bytes,
+                            "failure_origin": "request_preflight"}}
+    if isinstance(exc, SQLAlchemyError):
+        return {"code": "database_operation_failed", "kind": "server", "retryable": False,
+                "message": "The local data operation failed; completed tool work has been retained.",
+                "details": {"error_type": type(exc).__name__, "failure_origin": "database"}}
     if isinstance(exc, AppError):
         error: dict[str, object] = {
             "code": exc.code,

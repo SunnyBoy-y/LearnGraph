@@ -16,6 +16,7 @@ from app.core.migrations.scheduled_automation import apply_scheduled_automation
 from app.core.migrations.session_browser import apply_session_browser
 from app.core.migrations.file_library import apply_file_library
 from app.core.migrations.chat_goal_checkpoint import apply_chat_goal_checkpoint
+from app.core.migrations.document_chunk_revisions import apply_document_chunk_revisions
 
 
 @dataclass(frozen=True, slots=True)
@@ -811,6 +812,7 @@ MIGRATIONS = (
     ),
     SchemaMigration("v1.32.0", "Queued chat request fingerprints and dispatch leases", _queued_turn_leases),
     SchemaMigration("v1.33.0", "ACP agent configurations and session bindings", _acp_tables),
+    SchemaMigration("v1.34.0", "Scope immutable document chunk ordinals to each revision", apply_document_chunk_revisions),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.

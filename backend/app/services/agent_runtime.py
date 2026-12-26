@@ -41,7 +41,7 @@ from app.providers.ports.image_generation import (
     ImageSourceInput,
 )
 from app.providers.ports.search import SearchProviderPort
-from app.providers.remote.search import SearchProviderError, SearchProviderTimeout
+from app.providers.remote.search import SearchProviderError, SearchProviderQueryError, SearchProviderTimeout
 from app.providers.remote.fetch import (
     FetchProviderError,
     FetchRuntimeUnavailable,
@@ -139,6 +139,7 @@ def _classify_tool_failure(
         "invalid_tool_arguments",
         "invalid_tool_call",
         "invalid_request",
+        "search_query_too_long",
         "validation_error",
         "missing_required_field",
         "invalid_ui_command",
@@ -2309,7 +2310,7 @@ class AgentToolRuntime:
                 )
             content = self._read_stored_file_bytes(
                 file,
-                limit_bytes=50 * 1024 * 1024,
+                limit_bytes=self.settings.max_upload_bytes,
             )
             from app.services.im_media import _is_silk_bytes, decode_silk_to_wav, guess_mime_type
 
@@ -2321,22 +2322,26 @@ class AgentToolRuntime:
                 decoded = decode_silk_to_wav(content, sample_rate=24_000)
                 if not decoded:
                     raise AppError(422, "audio_decode_failed", "SILK decoding failed; convert the original audio to WAV with the media tools before retrying ASR")
-                if len(decoded) > 50 * 1024 * 1024:
-                    raise AppError(413, "audio_too_large", "Decoded audio exceeds 50 MiB; split it with the media tools before retrying ASR")
                 content, filename, mime_type = decoded, f"{Path(filename).stem}.wav", "audio/wav"
             billing = BillingService(db, self.workspace_id, self.actor_id)
             quote = billing.preflight_model_call(provider_id=provider.provider_id, model_id=provider.model_id,
                 feature="audio_transcription", estimated_input_tokens=0, estimated_output_tokens=0,
                 remote_capability=provider.remote_capability)
             result = None
+            from app.providers.remote.transcription import TranscriptionProviderError
             try:
                 result = provider.transcribe(filename=filename, mime_type=mime_type, content=content,
                     language=str(arguments["language"]).strip() if arguments.get("language") else None)
+            except TranscriptionProviderError as exc:
+                result = getattr(exc, "partial_result", None)
+                raise AppError(502, "transcription_provider_failed", str(exc),
+                               {"provider_id": provider.provider_id, "model_id": provider.model_id,
+                                "status_code": exc.status_code, "request_id": exc.request_id,
+                                "provider_error_code": exc.error_code}) from exc
             finally:
                 usage = dict(result.usage or {}) if result else {}
-                units = {**usage, "requests": 1} if result else {}
-                if result and result.duration_seconds is not None:
-                    units["seconds"] = str(result.duration_seconds)
+                from app.providers.ports.transcription import transcription_billable_units
+                units = transcription_billable_units(result) if result else {}
                 billing.record_usage(quote, input_tokens=int(usage.get("input_tokens") or 0),
                     output_tokens=int(usage.get("output_tokens") or 0), attempt=1, usage_reported=bool(usage), usage_units=units)
             payload = {
@@ -2718,6 +2723,8 @@ class AgentToolRuntime:
             db = self.extensions.db if billing_db is None else billing_db
             results, _ = BillingService(db, self.workspace_id, self.actor_id).execute_search(
                 provider, query.strip(), 5, allowed_domains=domains or None)
+        except SearchProviderQueryError as exc:
+            raise AppError(422, "search_query_too_long", str(exc)) from exc
         except SearchProviderTimeout as exc:
             raise AppError(504, "search_provider_timeout", "SearchProvider timed out") from exc
         except SearchProviderError as exc:
@@ -4202,7 +4209,18 @@ class AgentToolRuntime:
         *,
         data: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
-        details = data or {}
+        details = dict(data or {})
+        if code in {"file_not_found", "document_not_indexed"}:
+            reference = str(details.get("file_id") or "")
+            if "/" in reference or "\\" in reference:
+                image = Path(reference).suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+                relative = not reference.startswith(("/", "\\")) and ":" not in reference
+                details.update(source_kind="sandbox_path" if relative else "unresolved_reference",
+                               next_tool=("sandbox_read_image" if image else "sandbox_read_file") if relative else "list_session_files",
+                               next_arguments={"path": reference.replace("\\", "/")} if relative else {},
+                               hint="file_id is a stored file identifier. Use a relative workspace path with the path-based tool, or resolve the file ID/path from the indicated listing; do not pass an absolute path or URL as file_id.")
+        if code == "sandbox_command_failed" and "WMF" in message:
+            details["hint"] = "Pillow cannot rasterize this vector on Linux. Use the original slide/PDF rendering path, or convert WMF/EMF with the installed office/vector tools before loading PNG."
         classification = _classify_tool_failure(code, message, details)
         payload: dict[str, Any] = {
             "ok": False,

@@ -10,6 +10,7 @@ from app.providers.remote.codex import (
     CODEX_CLIENT_VERSION,
     CodexAuthExpired,
     CodexCredentials,
+    CodexDiscoveryTimeout,
     discover_codex_models,
 )
 from app.providers.remote.media_input import video_transport, video_turn
@@ -59,6 +60,17 @@ def test_codex_models_discovery_raises_expired_on_401():
         discover_codex_models(
             credentials,
             transport=httpx.MockTransport(lambda _req: httpx.Response(401, json={"error": "unauthorized"})),
+        )
+
+
+@pytest.mark.parametrize("timeout_type", [httpx.ConnectTimeout, httpx.ReadTimeout])
+def test_codex_directory_preserves_timeout_classification(timeout_type):
+    def send(request):
+        raise timeout_type("timed out", request=request)
+    with pytest.raises(CodexDiscoveryTimeout, match="超时"):
+        discover_codex_models(
+            CodexCredentials("test", "test", account_id="fixture"),
+            transport=httpx.MockTransport(send),
         )
 
 

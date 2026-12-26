@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import asdict
+import hashlib
 import json
+from pathlib import Path
+import re
 import time
+import uuid
 from urllib.parse import urlsplit
 
 import httpx
 
-from app.providers.ports.transcription import TranscriptionResult, normalize_transcription_segments
+from app.providers.ports.transcription import TranscriptionResult, TranscriptionSegment, normalize_transcription_segments
 
 # DashScope 录音文件识别（异步提交 + 轮询）只对这批模型开放。qwen3-asr-flash
 # 系列是同步通道（compatible-mode input_audio），不进异步任务。
@@ -21,7 +26,28 @@ def is_async_transcription_model(model_id: str | None) -> bool:
 
 
 class TranscriptionProviderError(RuntimeError):
-    pass
+    def __init__(self, message, *, status_code=None, request_id=None, error_code=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.request_id = request_id
+        self.error_code = error_code
+
+
+def _response_error(response):
+    code = None
+    detail = ""
+    try:
+        body = response.json()
+        error = body.get("error", body) if isinstance(body, dict) else {}
+        if isinstance(error, dict):
+            code = error.get("code") or error.get("type")
+            detail = str(error.get("message") or "")[:500]
+    except ValueError:
+        pass
+    detail = re.sub(r"(?i)bearer\s+\S+|sk-[A-Za-z0-9_-]+", "[redacted]", detail)
+    return TranscriptionProviderError(
+        f"The transcription provider returned HTTP {response.status_code}" + (": " + detail if detail else ""),
+        status_code=response.status_code, request_id=response.headers.get("x-request-id"), error_code=code)
 
 
 def is_dashscope_origin(base_url: str | None) -> bool:
@@ -65,6 +91,9 @@ class OpenAICompatibleTranscriptionProvider:
         api_key: str,
         timeout_seconds: float = 180.0,
         transport: httpx.BaseTransport | None = None,
+        media_cache_root=None,
+        max_audio_bytes: int | None = None,
+        max_audio_seconds: float | None = None,
     ) -> None:
         self.provider_id = provider_id
         self.model_id = model_id
@@ -72,8 +101,106 @@ class OpenAICompatibleTranscriptionProvider:
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
         self.transport = transport
+        self.media_cache_root = media_cache_root
+        self.max_audio_bytes = int(max_audio_bytes) if max_audio_bytes else None
+        self.max_audio_seconds = float(max_audio_seconds) if max_audio_seconds else None
 
-    def transcribe(
+    def transcribe(self, *, filename: str, mime_type: str, content: bytes,
+                   language: str | None = None, allow_empty: bool = False) -> TranscriptionResult:
+        from app.providers.media_preparation import MediaLimits, MediaPreparationError, prepare_audio
+        qwen_asr = self.model_id.casefold().startswith("qwen3-asr-flash")
+        # Qwen's 10 MB limit applies AFTER Base64 encoding, not to the file.
+        qwen_raw_limit = (10_000_000 - 4096) * 3 // 4
+        limits = MediaLimits(self.max_audio_bytes or (qwen_raw_limit if qwen_asr else 25_000_000),
+                             self.max_audio_seconds or (300 if qwen_asr else None))
+        results = []
+        fresh = []
+        cache_files = []
+        cache = None
+        if self.media_cache_root:
+            scope = hashlib.sha256(json.dumps([self.provider_id, self.model_id, self.base_url, language,
+                hashlib.sha256(content).hexdigest(), limits.max_bytes, limits.max_seconds], sort_keys=True).encode()).hexdigest()
+            cache = Path(self.media_cache_root) / ("asr-" + scope)
+            try:
+                cache.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                cache = None
+        try:
+            with prepare_audio(content, filename, mime_type, limits, cache_root=self.media_cache_root) as parts:
+                for index, part in enumerate(parts):
+                    part_content = part.read()
+                    part_digest = hashlib.sha256(part_content).hexdigest()[:16]
+                    checkpoint = cache / (str(index) + "-" + part_digest + ".json") if cache else None
+                    result = None
+                    if checkpoint:
+                        try:
+                            if time.time() - checkpoint.stat().st_mtime >= 86400:
+                                raise ValueError("Expired transcript checkpoint")
+                            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+                            if not isinstance(saved.get("text"), str):
+                                raise ValueError("Invalid transcript checkpoint")
+                            result = TranscriptionResult(text=saved["text"], language=saved.get("language"),
+                                duration_seconds=saved.get("duration_seconds"), request_id=saved.get("request_id"),
+                                segments=normalize_transcription_segments(saved.get("segments"), saved.get("duration_seconds")))
+                        except (OSError, ValueError, KeyError, TypeError):
+                            result = None
+                    if result is None:
+                        result = self._transcribe_one(filename=part.filename, mime_type=part.mime_type,
+                                                      content=part_content, language=language, allow_empty=allow_empty)
+                        fresh.append((part, result))
+                        if checkpoint:
+                            try:
+                                temporary = checkpoint.with_suffix("." + uuid.uuid4().hex + ".tmp")
+                                temporary.write_text(json.dumps(asdict(result), ensure_ascii=False), encoding="utf-8")
+                                temporary.replace(checkpoint)
+                            except OSError:
+                                pass  # A cache must not discard a completed ASR request.
+                    if checkpoint:
+                        cache_files.append(checkpoint)
+                    results.append((part, result))
+        except MediaPreparationError as exc:
+            raise TranscriptionProviderError(str(exc)) from exc
+        except TranscriptionProviderError as exc:
+            partial_usage = {}
+            for _, result in fresh:
+                for key, value in result.usage.items():
+                    if isinstance(value, int):
+                        partial_usage[key] = partial_usage.get(key, 0) + value
+            seconds = sum(result.duration_seconds or part.duration or 0 for part, result in fresh)
+            exc.partial_result = TranscriptionResult(text="", usage=partial_usage,
+                billable_duration_seconds=seconds, billable_requests=len(fresh))
+            raise
+        for checkpoint in cache_files:
+            try:
+                checkpoint.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if cache:
+            try:
+                cache.rmdir()
+            except OSError:
+                pass
+        if len(results) == 1 and len(fresh) == 1:
+            return results[0][1]
+        usage = {}
+        segments = []
+        for part, result in results:
+            for key, value in result.usage.items():
+                if isinstance(value, int):
+                    usage[key] = usage.get(key, 0) + value
+            if result.segments:
+                segments.extend(TranscriptionSegment(s.start + part.start, s.end + part.start, s.text)
+                                for s in result.segments)
+            elif result.text and part.duration:
+                segments.append(TranscriptionSegment(part.start, part.start + part.duration, result.text))
+        last_part, last_result = results[-1]
+        return TranscriptionResult(text="\n".join(result.text for _, result in results), language=language or results[0][1].language,
+                                   duration_seconds=last_part.start + (last_part.duration or last_result.duration_seconds or 0),
+                                   request_id=last_result.request_id, usage=usage, segments=tuple(segments),
+                                   billable_duration_seconds=sum(r.duration_seconds or p.duration or 0 for p, r in fresh),
+                                   billable_requests=len(fresh))
+
+    def _transcribe_one(
         self,
         *,
         filename: str,
@@ -85,7 +212,7 @@ class OpenAICompatibleTranscriptionProvider:
         # DashScope 网关不暴露 OpenAI 兼容的 /audio/transcriptions（实测 404），
         # ASR 模型走 /chat/completions 的 input_audio 形状。直接走该通道，
         # 避免每次转写都空打一次注定失败的多部分上传请求。
-        if is_dashscope_origin(self.base_url):
+        if is_dashscope_origin(self.base_url) or self.model_id.casefold().startswith("qwen3-asr-flash"):
             return self._transcribe_via_chat_completions(
                 mime_type=mime_type,
                 content=content,
@@ -134,9 +261,7 @@ class OpenAICompatibleTranscriptionProvider:
                 allow_empty=allow_empty,
             )
         if not response.is_success:
-            raise TranscriptionProviderError(
-                f"The transcription provider returned HTTP {response.status_code}"
-            )
+            raise _response_error(response)
         try:
             payload = response.json()
         except json.JSONDecodeError as exc:
@@ -184,7 +309,6 @@ class OpenAICompatibleTranscriptionProvider:
         payload = {
             "model": self.model_id,
             "messages": [
-                {"role": "system", "content": [{"type": "text", "text": ""}]},
                 {
                     "role": "user",
                     "content": [
@@ -214,9 +338,7 @@ class OpenAICompatibleTranscriptionProvider:
                 "The transcription service could not be reached"
             ) from exc
         if not response.is_success:
-            raise TranscriptionProviderError(
-                f"The transcription provider returned HTTP {response.status_code}"
-            )
+            raise _response_error(response)
         try:
             body = response.json()
         except json.JSONDecodeError as exc:
