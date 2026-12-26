@@ -16,6 +16,7 @@ import re
 import secrets
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -30,6 +31,13 @@ TOPOLOGY_LABEL = "io.learngraph.app-topology"
 COMBINED_TOPOLOGY = "combined-preview-v1"
 OFFICIAL_REPOSITORY = "SunnyBoy-y/LearnGraph"
 OFFICIAL_IMAGE = "ghcr.io/sunnyboy-y/learngraph"
+IMAGE_PREFLIGHT = '''import sys
+from app.core.version import application_version
+from app.core.config import Settings
+expected = sys.argv[1]
+if application_version() != expected or Settings(_env_file=None).app_version != expected:
+    raise RuntimeError('Image release identity does not match its packaged VERSION')
+'''
 
 
 def version(value: str) -> tuple[int, ...]:
@@ -104,6 +112,7 @@ class Agent:
         self.compose_files = compose_files or ["docker-compose.yml", "docker-compose.updater.yml"]
         self.lock = threading.RLock()
         self.check_lock = threading.Lock()
+        self.operation_lock = threading.Lock()
         if self.state_file.exists():
             self.state = json.loads(self.state_file.read_text(encoding="utf-8"))
             self.state.setdefault("service_enabled", True)
@@ -361,7 +370,10 @@ class Agent:
                 self.save()
 
     def active(self) -> bool:
-        return any(job["status"] not in TERMINAL or job.get("maintenance_reserved", False) for job in self.state["jobs"])
+        return self.operation_lock.locked() or any(
+            job["status"] not in TERMINAL or job["status"] == "rollback_failed"
+            or job.get("maintenance_reserved", False) for job in self.state["jobs"]
+        )
 
     def set_policy(self, enabled: bool | None = None, *, auto_install: bool | None = None,
                    service_enabled: bool | None = None) -> dict:
@@ -424,11 +436,35 @@ class Agent:
 
     def phase(self, job: dict, status: str, message: str, **fields) -> None:
         with self.lock:
+            if status == "applying":
+                fields.setdefault("switch_started_at", now())
             job.update(status=status, message=message, updated_at=now(), **fields)
             self.save()
 
     def write_images(self, images: dict[str, str]) -> None:
-        atomic_json(self.override, {"services": {service: {"image": image} for service, image in images.items()}})
+        versions = {}
+        for image in dict.fromkeys(images.values()):
+            release = (self.image_info(image)["Config"].get("Labels") or {}).get("org.opencontainers.image.version")
+            if not isinstance(release, str) or not VERSION.fullmatch(release):
+                raise UpdateError("目标镜像缺少有效的版本标签，已拒绝切换")
+            versions[image] = release
+        selection = json.loads(self.override.read_text(encoding="utf-8")) if self.override.exists() else {}
+        services = selection.setdefault("services", {})
+        for service in set(SERVICES) - set(images):
+            services.pop(service, None)
+        for service, image in images.items():
+            config = services.setdefault(service, {})
+            config["image"] = image
+            environment = config.get("environment") or {}
+            if isinstance(environment, list):
+                environment = dict(item.split("=", 1) if "=" in item else (item, None) for item in environment)
+            if not isinstance(environment, dict):
+                raise UpdateError("镜像选择文件的环境配置格式无效，原配置未修改")
+            config["environment"] = environment
+            # Follow each immutable image, including rollback; host VERSION
+            # and inherited deployment variables may still name an old release.
+            environment["LEARNGRAPH_APP_VERSION"] = versions[image]
+        atomic_json(self.override, selection)
 
     def pin(self, images: dict[str, str], job_id: str) -> dict[str, str]:
         pins = {}
@@ -440,6 +476,20 @@ class Agent:
 
     def image_info(self, image: str) -> dict:
         return json.loads(self.command(["image", "inspect", image]))[0]
+
+    def preflight_images(self, images: dict[str, str]) -> None:
+        for image in dict.fromkeys(images.values()):
+            release = (self.image_info(image)["Config"].get("Labels") or {}).get("org.opencontainers.image.version")
+            if not isinstance(release, str) or not VERSION.fullmatch(release):
+                raise UpdateError("目标镜像缺少有效的版本标签")
+            try:
+                # No production volumes, credentials, Docker socket or network.
+                # Catch broken release packages before stopping the old service.
+                self.command(["run", "--rm", "--network", "none", "--read-only",
+                              "--cap-drop", "ALL", "--entrypoint", "python", image,
+                              "-B", "-c", IMAGE_PREFLIGHT, release], 60)
+            except UpdateError as exc:
+                raise UpdateError("目标镜像未通过版本与启动配置自检，运行中的服务未切换") from exc
 
     def verify_configuration(self, containers: dict[str, dict]) -> None:
         # A shell-only env override or an omitted hardening file must not
@@ -483,10 +533,10 @@ class Agent:
 
     def verify_database(self, job: dict) -> None:
         expected = job.get("database", {})
-        if expected.get("engine") == "postgresql":
+        if expected.get("engine") == "postgresql" or expected.get("identity"):
             current = self.database_status(self.containers()["app"])
             if any(current.get(key) != expected.get(key) for key in ("engine", "activation_id", "identity")):
-                raise UpdateError("更新后的主数据库身份发生变化；禁止回退 SQLite 或连接其他数据库")
+                raise UpdateError("更新后的主数据库身份发生变化；禁止切换到其他主数据库")
 
     def release_maintenance(self, job: dict) -> None:
         if job.get("maintenance_reserved"):
@@ -494,7 +544,26 @@ class Agent:
             self.maintenance(app["Id"], "release", "--owner", job["id"])
             job["maintenance_reserved"] = False
             job.pop("maintenance_cleanup_required", None)
+            job.pop("recovery_retry_at", None)
+            job.pop("recovery_attempts", None)
             self.save()
+
+    def defer_recovery(self, job: dict) -> None:
+        attempts = job.get("recovery_attempts", 0) + 1
+        job.update(recovery_attempts=attempts,
+                   recovery_retry_at=time.time() + min(300, 15 * 2 ** min(attempts - 1, 5)))
+        self.save()
+
+    def finish_recovery(self, job: dict) -> None:
+        # A failed rollback is still in flight. Keep the maintenance reservation
+        # until the original service and its database identity are healthy.
+        if job["status"] == "rollback_failed":
+            return
+        try:
+            self.release_maintenance(job)
+        except UpdateError:
+            self.phase(job, job["status"], job["message"], maintenance_cleanup_required=True)
+            self.defer_recovery(job)
 
     def backup(self, job: dict, container: str) -> None:
         if job.get("database", {}).get("capability") == DATABASE_CAPABILITY:
@@ -558,17 +627,85 @@ finally:
             if actual[service]["State"].get("Health", {}).get("Status") != "healthy":
                 raise UpdateError(f"{service} 未通过容器健康检查")
         # App's Compose probe is liveness only. Require DB readiness as well.
-        self.command(["exec", actual["app"]["Id"], "python", "-c",
+        self.verify_readiness(actual["app"]["Id"])
+
+    def verify_readiness(self, container: str) -> None:
+        self.command(["exec", container, "python", "-c",
                       "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health',timeout=10));\nif r.get('status')!='ok': raise RuntimeError('Database readiness failed')"], 20)
 
-    def restore(self, job: dict) -> None:
-        self.phase(job, "rolling_back", "正在恢复更新前的镜像，不恢复数据库快照")
+    def reconcile_external_deployment(self, job: dict) -> bool:
+        actual = self.containers()
+        for container in actual.values():
+            labels = container["Config"].get("Labels", {})
+            if (container.get("State", {}).get("Health", {}).get("Status") != "healthy"
+                    or job.get("compose_project") and labels.get("com.docker.compose.project") != job["compose_project"]):
+                return False
+            source = (self.image_info(container["Image"])["Config"].get("Labels") or {}).get("org.opencontainers.image.source", "")
+            if source.casefold().rstrip("/") != f"https://github.com/{self.repository}".casefold():
+                return False
+        self.verify_readiness(actual["app"]["Id"])
         try:
+            self.verify_configuration(actual)
+        except UpdateError:
+            # A source rebuild may have intentionally used the base Compose
+            # files without the updater's old image selection. Adopt it only
+            # when the complete service config hashes match that base exactly.
+            if not self.override.exists():
+                raise
+            files = [part for file in self.compose_files for part in ("-f", file)]
+            hashes = dict(line.split() for line in self.command(
+                ["compose", *files, "config", "--hash", ",".join(actual)]).splitlines())
+            if any(hashes.get(service) != container["Config"].get("Labels", {}).get("com.docker.compose.config-hash")
+                   for service, container in actual.items()):
+                raise UpdateError("外部部署与原 Compose 配置不一致，未修改镜像选择")
+            previous = json.loads(self.override.read_text(encoding="utf-8"))
+            atomic_json(self.private / (job["id"] + "-superseded-compose.json"), previous)
+            atomic_json(self.override, {"services": {}})
+            try:
+                self.verify_configuration(actual)
+            except Exception:
+                atomic_json(self.override, previous)
+                raise
+        # A source rebuild can repair a previously broken deployment. Preserve
+        # that healthy operator-selected deployment, and close the obsolete job
+        # as failed rather than claiming that its requested rollback succeeded.
+        job.pop("recovery_retry_at", None)
+        job.pop("recovery_attempts", None)
+        self.phase(job, "failed", "旧更新任务已被外部健康部署取代，保留当前服务", external_deployment_reconciled=True)
+        return True
+
+    def restore(self, job: dict) -> None:
+        mutations = [item for item in self.state["jobs"] if item.get("previous_images")
+                     and item["status"] in {"applying", "rolling_back", "rollback_failed", "succeeded", "rolled_back"}]
+        if mutations and max(enumerate(mutations), key=lambda entry: (
+                entry[1].get("switch_started_at", entry[1].get("created_at", "")), entry[0]))[1]["id"] != job["id"]:
+            self.phase(job, "failed", "已有后续部署记录，旧回滚任务不再修改服务")
+            job.pop("recovery_retry_at", None)
+            self.save()
+            return
+        self.phase(job, "rolling_back", "正在恢复更新前的镜像，不恢复数据库快照",
+                   rollback_attempts=job.get("rollback_attempts", 0) + 1)
+        try:
+            for service, previous in job["previous_images"].items():
+                ids = self.compose(["ps", "--all", "--quiet", service]).splitlines()
+                if len(ids) > 1:
+                    raise UpdateError("回滚服务出现多副本，不能自动覆盖")
+                for container_id in ids:
+                    current = json.loads(self.command(["inspect", container_id]))[0]
+                    allowed = {previous, job.get("target_images", {}).get(service)}
+                    project = current["Config"].get("Labels", {}).get("com.docker.compose.project")
+                    if current["Image"] not in allowed or (job.get("compose_project") and project != job["compose_project"]):
+                        if self.reconcile_external_deployment(job):
+                            return
+                        raise UpdateError("运行服务已被其他部署替换，禁止自动覆盖")
             self.replace(job["previous_images"])
             self.verify_database(job)
+            job.pop("recovery_retry_at", None)
+            job.pop("recovery_attempts", None)
             self.phase(job, "rolled_back", "更新失败，已恢复原版本并通过健康检查")
         except Exception:
-            self.phase(job, "rollback_failed", "回滚失败，已保留原镜像，请管理员在宿主机检查")
+            self.phase(job, "rollback_failed", "回滚尚未通过健康检查，将自动重试；原镜像已保留")
+            self.defer_recovery(job)
 
     def prepare_image(self, job: dict) -> dict:
         tag = job['target_version']
@@ -598,6 +735,10 @@ finally:
         return info
 
     def execute(self, job_id: str) -> None:
+        with self.operation_lock:
+            self.execute_job(job_id)
+
+    def execute_job(self, job_id: str) -> None:
         job = next(item for item in self.state["jobs"] if item["id"] == job_id)
         try:
             self.phase(job, "preparing", "检查当前容器与镜像")
@@ -630,13 +771,16 @@ finally:
                 raise UpdateError("目标镜像不支持 PostgreSQL 单向主库，禁止升级或版本回退到 SQLite 版本")
             if images == previous:
                 raise UpdateError("目标镜像已经运行")
+            self.phase(job, "preparing", "检查镜像版本与启动配置（旧服务继续运行）")
+            self.preflight_images(images)
             pins = self.pin(previous, job["id"])
             self.pin(images, job["id"] + "-target")
             if database.get("capability") == DATABASE_CAPABILITY:
                 job["maintenance_reserved"] = True
                 self.save()
                 self.maintenance(containers["app"]["Id"], "reserve", "--owner", job["id"])
-            job.update(previous_images=previous, target_images=images, previous_version=old_version, retained_tags=pins)
+            job.update(previous_images=previous, target_images=images, previous_version=old_version, retained_tags=pins,
+                       compose_project=containers["app"]["Config"].get("Labels", {}).get("com.docker.compose.project"))
             if job.get("backup_before_update", True):
                 self.phase(job, "backing_up", "正在创建并验证主数据库一致性备份")
                 self.backup(job, containers["app"]["Id"])
@@ -649,11 +793,11 @@ finally:
         except Exception as exc:
             message = str(exc) if isinstance(exc, (UpdateError, ValueError)) else "更新器发生内部错误"
             with self.lock:
-                # CI can publish a release before its image. Allow retries only
-                # before any mutation and never for a failed label validation.
+                # Infrastructure/backup failures before a switch do not prove
+                # the release is broken. Quarantine only a failed live switch.
                 if job['status'] == 'pulling' and isinstance(exc, UpdateError) and exc.status == 503:
                     message = '镜像尚未就绪或无法拉取，请检查仓库权限和网络。未切换服务，可稍后重试。'
-                elif job["kind"] == "update" and job['status'] != 'building':
+                elif job["kind"] == "update" and job['status'] in {"applying", "rolling_back"}:
                     self.state["failed_versions"] = list(set(self.state["failed_versions"] + [job["target_version"]]))
                 job["error"] = message
                 self.save()
@@ -662,29 +806,45 @@ finally:
             else:
                 self.phase(job, "failed", message)
         finally:
-            try:
-                self.release_maintenance(job)
-            except UpdateError:
-                self.phase(job, job["status"], job["message"], maintenance_cleanup_required=True)
+            self.finish_recovery(job)
 
     def recover(self) -> None:
-        for job in self.state["jobs"]:
-            if job["status"] in TERMINAL:
-                with contextlib.suppress(UpdateError):
-                    self.release_maintenance(job)
-                continue
-            if job["status"] in {"applying", "rolling_back"} and job.get("previous_images"):
-                if job["kind"] == "update":
-                    self.state["failed_versions"] = list(set(self.state["failed_versions"] + [job["target_version"]]))
-                self.restore(job)
-            else:
-                self.phase(job, "failed", "更新器重启中断了切换前的任务；运行中的容器未修改")
-            with contextlib.suppress(UpdateError):
-                self.release_maintenance(job)
+        with self.operation_lock:
+            for job in self.state["jobs"]:
+                if job["status"] in {"applying", "rolling_back", "rollback_failed"} and job.get("previous_images"):
+                    if job["kind"] == "update":
+                        self.state["failed_versions"] = list(set(self.state["failed_versions"] + [job["target_version"]]))
+                    self.restore(job)
+                elif job["status"] not in TERMINAL:
+                    self.phase(job, "failed", "更新器重启中断了切换前的任务；运行中的容器未修改")
+                self.finish_recovery(job)
+
+    def retry_pending_recovery(self) -> None:
+        # Never interpret an in-process worker's applying/queued job as a crash.
+        if not self.operation_lock.acquire(blocking=False):
+            return
+        try:
+            for job in self.state["jobs"]:
+                if job.get("recovery_retry_at", 0) > time.time():
+                    continue
+                if job["status"] == "rollback_failed" and job.get("previous_images"):
+                    self.restore(job)
+                if job["status"] in TERMINAL:
+                    self.finish_recovery(job)
+        finally:
+            self.operation_lock.release()
 
     def poll(self, stop: threading.Event, interval: int) -> None:
+        next_check = 0.0
         while not stop.is_set():
             try:
+                self.retry_pending_recovery()
+            except Exception:
+                pass
+            try:
+                if time.monotonic() < next_check:
+                    continue
+                next_check = time.monotonic() + interval
                 with self.lock:
                     service_enabled = bool(self.state.get("service_enabled", True))
                 if service_enabled:
@@ -701,7 +861,9 @@ finally:
             except Exception:
                 # A transient Docker/GitHub error must not kill the scheduler.
                 pass
-            stop.wait(interval)
+            finally:
+                # Recovery must not wait for the much slower release poll.
+                stop.wait(min(15, max(0, next_check - time.monotonic())))
 
 
 def handler(agent: Agent):

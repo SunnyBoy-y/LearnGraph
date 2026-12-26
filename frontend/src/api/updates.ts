@@ -10,6 +10,9 @@ export interface UpdateJob {
   message: string
   created_at: string
   error?: string
+  maintenance_reserved?: boolean
+  maintenance_cleanup_required?: boolean
+  recovery_retry_at?: number
 }
 
 export interface UpdateStatus {
@@ -70,6 +73,8 @@ export const startUpdate = (target: (ReleaseTarget & { backup_before_update?: bo
 
 export const isUpdateRunning = (job: UpdateJob) =>
   !['succeeded', 'failed', 'rolled_back', 'rollback_failed'].includes(job.status)
+  || Boolean(job.maintenance_reserved || job.maintenance_cleanup_required)
+  || (job.status === 'rollback_failed' && typeof job.recovery_retry_at === 'number')
 
 export const desktopAction = (version: string, operation: 'download' | 'install' | 'cancel') =>
   apiClient.post<UpdateStatus>('/updates/desktop-action', { version, operation })

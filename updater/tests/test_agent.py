@@ -30,6 +30,7 @@ class FakeAgent(Agent):
         self.target_compatibility = "1"
         self.target_topology = COMBINED_TOPOLOGY
         self.break_backup = False
+        self.break_preflight = False
         self.state["releases"] = [{"version": "v1.1.0"}]
 
     def services(self):
@@ -50,12 +51,14 @@ class FakeAgent(Agent):
         return {"Id": "new" if ":v1.1.0" in image else image, "Config": {"Labels": {
             COMPAT_LABEL: self.target_compatibility if image != "old" else "1",
             TOPOLOGY_LABEL: self.target_topology,
-            "org.opencontainers.image.version": "v1.1.0",
+            "org.opencontainers.image.version": "v1.0.0" if image == "old" else "v1.1.0",
             "org.opencontainers.image.source": "https://github.com/SunnyBoy-y/LearnGraph",
         }}}
 
     def command(self, args, timeout=60):
         self.operations.append(args)
+        if args[0] == "run" and self.break_preflight:
+            raise UpdateError("Injected image configuration failure", 503)
         return ""
 
     def backup(self, job, container):
@@ -129,6 +132,184 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(job["status"], "rolled_back")
         self.assertEqual(self.agent.running, "old")
         self.assertIn("v1.1.0", self.agent.state["failed_versions"])
+
+    def test_image_selection_synchronizes_version_on_upgrade_and_rollback(self):
+        (self.agent.root / "VERSION").write_text("v0.8.5\n", encoding="utf-8")
+        for image, expected in [("new", "v1.1.0"), ("old", "v1.0.0")]:
+            self.agent.write_images(dict.fromkeys(SERVICES, image))
+            selected = json.loads(self.agent.override.read_text())["services"]
+            for service in SERVICES:
+                self.assertEqual(selected[service]["environment"]["LEARNGRAPH_APP_VERSION"], expected)
+
+    def test_invalid_image_version_does_not_overwrite_previous_selection(self):
+        self.agent.write_images(dict.fromkeys(SERVICES, "old"))
+        before = self.agent.override.read_bytes()
+        with patch.object(self.agent, "image_info", return_value={"Config": {"Labels": {}}}):
+            with self.assertRaisesRegex(UpdateError, "版本"):
+                self.agent.write_images(dict.fromkeys(SERVICES, "new"))
+        self.assertEqual(self.agent.override.read_bytes(), before)
+
+    def test_image_selection_preserves_operator_overrides_and_removes_stale_preview(self):
+        self.agent.override.write_text(json.dumps({"services": {
+            "app": {"image": "old", "environment": ["OPERATOR_SETTING=kept", "LEARNGRAPH_APP_VERSION=v0.8.5"]},
+            "preview": {"image": "old"},
+            "database-migration-agent": {"image": "old"},
+        }}))
+        self.agent.write_images({"app": "new", "egress-proxy": "new"})
+        selected = json.loads(self.agent.override.read_text())["services"]
+        self.assertEqual(selected["app"]["environment"]["OPERATOR_SETTING"], "kept")
+        self.assertEqual(selected["database-migration-agent"]["image"], "old")
+        self.assertNotIn("preview", selected)
+
+    def test_null_environment_selection_can_be_repaired(self):
+        self.agent.override.write_text(json.dumps({"services": {"app": {"image": "old", "environment": None}}}))
+        self.agent.write_images({"app": "new", "egress-proxy": "new"})
+        self.assertEqual(json.loads(self.agent.override.read_text())["services"]["app"]["environment"]["LEARNGRAPH_APP_VERSION"], "v1.1.0")
+
+    def test_image_preflight_failure_keeps_old_services_and_skips_backup(self):
+        self.agent.break_preflight = True
+        job = self.submit_sync(target="v1.1.0")
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(self.agent.running, "old")
+        self.assertNotIn(["backup"], self.agent.operations)
+        self.assertFalse(any(op[0] == "replace" for op in self.agent.operations))
+
+    def test_failed_rollback_blocks_updates_and_is_recovered_after_restart(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        job = self.submit_sync(target="v1.1.0")
+        self.assertEqual(job["status"], "rollback_failed")
+        self.assertTrue(self.agent.active())
+        with self.assertRaises(UpdateError):
+            self.agent.submit(target="v1.1.0", request_id="blocked-during-recovery")
+        restarted = FakeAgent(self.agent.root)
+        restarted.running = "new"
+        restarted.recover()
+        self.assertEqual(restarted.state["jobs"][-1]["status"], "rolled_back")
+        self.assertEqual(restarted.running, "old")
+
+    def test_failed_rollback_retains_database_reservation(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        with patch.object(self.agent, "database_status", return_value={"engine": "sqlite", "capability": DATABASE_CAPABILITY}), \
+             patch.object(self.agent, "maintenance", return_value={}) as maintenance:
+            job = self.submit_sync(target="v1.1.0")
+        self.assertTrue(job["maintenance_reserved"])
+        self.assertFalse(any(call.args[1] == "release" for call in maintenance.call_args_list))
+
+    def test_poll_retries_pending_recovery_without_restarting_updater(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        job = self.submit_sync(target="v1.1.0")
+        self.agent.break_rollback = False
+        job["recovery_retry_at"] = 0
+        stop = Mock()
+        stop.is_set.side_effect = [False, True]
+        with patch.object(self.agent, "check"):
+            self.agent.poll(stop, 3600)
+        self.assertEqual(job["status"], "rolled_back")
+        self.assertEqual(self.agent.running, "old")
+
+    def test_background_recovery_never_cancels_a_live_queued_job(self):
+        with patch("updater.agent.threading.Thread"):
+            job = self.agent.submit(target="v1.1.0", request_id="live-queued-recovery")
+        self.agent.retry_pending_recovery()
+        self.assertEqual(self.agent.state["jobs"][-1]["status"], "queued")
+
+    def test_historical_failed_rollback_cannot_rewind_a_later_successful_deployment(self):
+        first = self.submit_sync(target="v1.1.0")
+        first["status"] = "rolled_back"
+        self.agent.running = "old"
+        with patch("updater.agent.threading.Thread"):
+            second = self.agent.submit(target="v1.1.0", request_id="later-successful-deployment")
+        self.agent.execute(second["id"])
+        first["status"] = "rollback_failed"
+        self.agent.save()
+        self.agent.operations.clear()
+        self.agent.recover()
+        self.assertEqual(self.agent.running, "new")
+        self.assertFalse(any(op[0] == "replace" for op in self.agent.operations))
+        self.assertEqual(first["status"], "failed")
+
+    def test_recovery_backoff_and_live_worker_are_respected(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        job = self.submit_sync(target="v1.1.0")
+        self.agent.break_rollback = False
+        self.agent.operations.clear()
+        self.agent.retry_pending_recovery()
+        self.assertEqual(self.agent.operations, [])
+        job["recovery_retry_at"] = 0
+        with self.agent.operation_lock:
+            self.agent.retry_pending_recovery()
+        self.assertEqual(self.agent.operations, [])
+        self.agent.retry_pending_recovery()
+        self.assertEqual(job["status"], "rolled_back")
+
+    def test_recovery_does_not_overwrite_an_external_deployment(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        job = self.submit_sync(target="v1.1.0")
+        self.agent.operations.clear()
+        current = {"Image": "external-image", "Config": {"Labels": {}}}
+        with patch.object(self.agent, "compose", return_value="external-container"), \
+             patch.object(self.agent, "command", return_value=json.dumps([current])):
+            self.agent.restore(job)
+        self.assertEqual(job["status"], "rollback_failed")
+        self.assertFalse(any(op[0] == "replace" for op in self.agent.operations))
+
+    def test_rebuilt_healthy_deployment_closes_old_job_without_reverting_it(self):
+        self.agent.break_target = self.agent.break_rollback = True
+        job = self.submit_sync(target="v1.1.0")
+        current = {name: {"Id": name, "Image": "rebuilt", "Config": {"Labels": {}},
+                          "State": {"Health": {"Status": "healthy"}}} for name in SERVICES}
+        self.agent.operations.clear()
+        with patch.object(self.agent, "compose", return_value="rebuilt-container"), \
+             patch.object(self.agent, "command", return_value=json.dumps([current["app"]])), \
+             patch.object(self.agent, "containers", return_value=current):
+            self.agent.restore(job)
+        self.assertEqual(job["status"], "failed")
+        self.assertTrue(job["external_deployment_reconciled"])
+        self.assertFalse(self.agent.active())
+        self.assertFalse(any(op[0] == "replace" for op in self.agent.operations))
+
+    def test_rebuilt_base_configuration_archives_a_stale_image_selection(self):
+        job = self.submit_sync(target="v1.1.0")
+        before = json.loads(self.agent.override.read_text())
+        actual = {name: {"Id": name, "Image": "rebuilt", "Config": {"Labels": {"com.docker.compose.config-hash": "base"}},
+                         "State": {"Health": {"Status": "healthy"}}} for name in SERVICES}
+        with patch.object(self.agent, "containers", return_value=actual), \
+             patch.object(self.agent, "verify_configuration", side_effect=[UpdateError("stale selection"), None]), \
+             patch.object(self.agent, "command", return_value="\n".join(name + " base" for name in SERVICES)):
+            self.assertTrue(self.agent.reconcile_external_deployment(job))
+        self.assertEqual(json.loads(self.agent.override.read_text()), {"services": {}})
+        self.assertEqual(json.loads((self.agent.private / (job["id"] + "-superseded-compose.json")).read_text()), before)
+
+    def test_recovery_does_not_adopt_an_unmatched_external_configuration(self):
+        job = self.submit_sync(target="v1.1.0")
+        before = self.agent.override.read_bytes()
+        actual = {name: {"Id": name, "Image": "rebuilt", "Config": {"Labels": {"com.docker.compose.config-hash": "other"}},
+                         "State": {"Health": {"Status": "healthy"}}} for name in SERVICES}
+        with patch.object(self.agent, "containers", return_value=actual), \
+             patch.object(self.agent, "verify_configuration", side_effect=UpdateError("stale selection")), \
+             patch.object(self.agent, "command", return_value="\n".join(name + " base" for name in SERVICES)):
+            with self.assertRaisesRegex(UpdateError, "Compose"):
+                self.agent.reconcile_external_deployment(job)
+        self.assertEqual(self.agent.override.read_bytes(), before)
+
+    def test_poll_retries_maintenance_cleanup_before_the_next_release_check(self):
+        def maintenance(container, operation, *args):
+            if operation == "release":
+                raise UpdateError("injected release failure")
+            return {}
+        with patch.object(self.agent, "database_status", return_value={"engine": "sqlite", "capability": DATABASE_CAPABILITY}), \
+             patch.object(self.agent, "maintenance", side_effect=maintenance):
+            job = self.submit_sync(target="v1.1.0")
+        job["recovery_retry_at"] = 0
+        stop = Mock()
+        stop.is_set.side_effect = [False, False, True]
+        with patch.object(self.agent, "maintenance", return_value={}), \
+             patch.object(self.agent, "check") as check, \
+             patch("updater.agent.time.monotonic", return_value=100):
+            self.agent.poll(stop, 3600)
+        self.assertFalse(job["maintenance_reserved"])
+        self.assertEqual(check.call_count, 1)
+        self.assertLessEqual(stop.wait.call_args.args[0], 15)
 
     def test_failed_rollback_is_never_reported_as_success(self):
         self.agent.break_target = self.agent.break_rollback = True
@@ -207,6 +388,14 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(job["status"], "failed")
         self.assertEqual(self.agent.running, "old")
         self.assertFalse(self.agent.override.exists())
+        self.assertNotIn("v1.1.0", self.agent.state["failed_versions"])
+
+    def test_pre_switch_docker_failure_does_not_blacklist_a_release(self):
+        with patch.object(self.agent, "verify_configuration", side_effect=UpdateError("Docker temporarily unavailable", 503)):
+            job = self.submit_sync(target="v1.1.0")
+        self.assertEqual(job["status"], "failed")
+        self.assertEqual(self.agent.running, "old")
+        self.assertNotIn("v1.1.0", self.agent.state["failed_versions"])
 
     def test_native_copy_checksum_failure_cleans_remote_artifact(self):
         job = {"id":"a"*24,"database":{"engine":"postgresql","capability":DATABASE_CAPABILITY}}
@@ -293,6 +482,15 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(self.agent.running, "old")
         self.assertFalse(job["maintenance_reserved"])
         self.assertEqual([op[0] for op in self.agent.operations].count("backup"), 1)
+
+    def test_native_sqlite_route_change_is_not_reported_as_success(self):
+        database = {"engine": "sqlite", "activation_id": None, "identity": "original-sqlite", "capability": DATABASE_CAPABILITY}
+        changed = {**database, "identity": "other-sqlite"}
+        with patch.object(self.agent, "maintenance", return_value={}), \
+             patch.object(self.agent, "database_status", side_effect=[database, changed, database]):
+            job = self.submit_sync(target="v1.1.0")
+        self.assertEqual(job["status"], "rolled_back")
+        self.assertEqual(self.agent.running, "old")
 
     def test_restart_recovers_journal_written_before_container_mutation(self):
         original = self.submit_sync(target="v1.1.0")

@@ -24,6 +24,12 @@ const labels: Record<string, string> = {
   rolled_back: '已自动回滚', rollback_failed: '需要人工处理',
 }
 
+function jobLabel(job: UpdateJob) {
+  if (job.maintenance_cleanup_required) return '正在清理维护锁'
+  if (job.status === 'rollback_failed' && isUpdateRunning(job)) return '回滚重试中'
+  return labels[job.status] ?? job.status
+}
+
 function formatTime(value?: string | null) {
   return value ? new Date(value).toLocaleString() : '尚未检查'
 }
@@ -115,19 +121,19 @@ function ServerUpdatesPage() {
             <p className="mt-3 whitespace-pre-wrap break-words text-muted-foreground">{data.latest.notes || '该版本未提供更新日志。'}</p>
             <a className="mt-3 inline-block underline" href={data.latest.url} target="_blank" rel="noreferrer noopener">在 GitHub 查看</a>
           </details> : null}
-          <SettingRow title="自动安装正式版本" description="更新器定期检测；开启后可在无人值守时安装，失败版本不会反复自动重试。">
+          <SettingRow title="自动安装正式版本" description="更新器定期检测；开启后可在无人值守时安装，切换失败的版本不会反复自动安装。">
             <Switch aria-label="自动安装正式版本" checked={Boolean(data.auto_install)} disabled={policy.isPending} onCheckedChange={value => value ? setEnableAuto(true) : policy.mutate(false)} />
           </SettingRow>
         </SettingsSection>
 
         {active ? <SettingsSection title="更新进度"><div role="status" aria-live="polite" className="space-y-2 p-3">
-          <Badge>{labels[active.status] ?? active.status}</Badge><p className="text-sm">{active.message}</p>
+          <Badge>{jobLabel(active)}</Badge><p className="text-sm">{active.message}</p>
         </div></SettingsSection> : null}
 
         <SettingsSection title="部署历史" description="回退使用已保留的本地镜像。数据库保持当前数据，不自动恢复旧快照。">
           {!data.jobs?.length ? <p className="p-3 text-sm text-muted-foreground">尚无部署记录</p> : data.jobs.map((job: UpdateJob) => <div key={job.id} className="space-y-2 border-b p-3 last:border-0">
             <div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium">{job.kind === 'rollback' ? '回退至' : '升级至'} {job.target_version}</span>
-              <Badge variant={job.status === 'rollback_failed' || job.status === 'failed' ? 'destructive' : 'outline'}>{labels[job.status] ?? job.status}</Badge></div>
+              <Badge variant={job.status === 'rollback_failed' || job.status === 'failed' ? 'destructive' : 'outline'}>{jobLabel(job)}</Badge></div>
             <p className="text-xs text-muted-foreground">{formatTime(job.created_at)} · {job.message}</p>
             {job.error ? <p className="text-xs text-destructive">{job.error}</p> : null}
             {rollbackJobs.some(item => item.id === job.id) ? <Button variant="outline" size="sm" disabled={busy} onClick={() => setConfirmation({ rollback_id: job.id, version: job.previous_version! })}>

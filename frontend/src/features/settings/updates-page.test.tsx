@@ -89,6 +89,19 @@ it('disables installation while a task runs and shows reconnect progress', async
   expect(screen.getByText('正在替换容器', { selector: '[role="status"] p' })).toBeInTheDocument()
 })
 
+it.each([
+  [{ status: 'rollback_failed', recovery_retry_at: 123 }, '回滚重试中'],
+  [{ status: 'succeeded', maintenance_reserved: true, maintenance_cleanup_required: true }, '正在清理维护锁'],
+])('keeps recovery pending and blocks another update: %s', async (recovery, label) => {
+  vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, jobs: [{
+    id: 'recovering', kind: 'update', target_version: 'v1.1.0', message: '恢复尚未结束', created_at: '', ...recovery,
+  }] })
+  mount()
+  expect(await screen.findByRole('button', { name: '立即更新' })).toBeDisabled()
+  expect(screen.getByText('恢复尚未结束', { selector: '[role="status"] p' })).toBeInTheDocument()
+  expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+})
+
 it('submits the selected retained deployment for rollback', async () => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, current: { version: 'v1.1.0' }, has_update: false,
     jobs: [{ id: 'retained', status: 'succeeded', kind: 'update', target_version: 'v1.1.0', previous_version: 'v1.0.0', message: '完成', created_at: '' }] })

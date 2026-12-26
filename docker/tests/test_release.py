@@ -46,6 +46,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.release_model(ROOT, "v999.0.0", "ghcr.io/sunnyboy-y/learngraph")
 
+    def test_stale_deployment_version_cannot_override_a_source_build(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "docker-compose.yml").write_bytes((ROOT / "docker-compose.yml").read_bytes())
+            (root / ".env").write_text("LEARNGRAPH_APP_VERSION=v0.8.4\n", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("LEARNGRAPH_", "COMPOSE_", "LG_"))}
+            env["LEARNGRAPH_APP_VERSION"] = "v0.8.5"
+            model = json.loads(subprocess.check_output(
+                ["docker", "compose", "config", "--format", "json"],
+                cwd=root, env=env, text=True, encoding="utf-8"))
+            self.assertNotIn("APP_VERSION", model["services"]["app"]["build"]["args"])
+
 
 if __name__ == "__main__":
     unittest.main()

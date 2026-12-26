@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import uuid
 
-from updater.agent import Agent, SERVICES as UPDATE_SERVICES
+from updater.agent import Agent, IMAGE_PREFLIGHT, VERSION, SERVICES as UPDATE_SERVICES
 
 OWNER = "io.learngraph.acceptance-owner"
 MARKER = ".docker-test-isolation.json"
@@ -181,7 +181,10 @@ def validate_fixture(root: Path):
         change = json.loads(override.read_text(encoding="utf-8"))
         require(set(change) == {"services"}, "override may only select images")
         for name, service in change["services"].items():
-            require(name in config["services"] and set(service) == {"image"}, "override changes isolation")
+            require(name in config["services"] and "image" in service and set(service) <= {"image", "environment"}, "override changes isolation")
+            environment = service.get("environment", {})
+            require(isinstance(environment, dict) and set(environment) <= {"LEARNGRAPH_APP_VERSION"}, "override changes runtime settings")
+            require(all(isinstance(v, str) and VERSION.fullmatch(v) for v in environment.values()), "invalid release metadata override")
             value = service["image"]
             require(fixture_image(value, marker) or bool(re.fullmatch(r"sha256:[0-9a-f]{64}", value or "")), "foreign override image")
     return marker, config
@@ -339,7 +342,9 @@ class IsolatedAgent(Agent):
             self.verify_isolation()
             if self.override.exists():
                 for selected in json.loads(self.override.read_text())["services"].values():
-                    self.verify_image(selected["image"], marker)
+                    info = self.verify_image(selected["image"], marker)
+                    release = selected.get("environment", {}).get("LEARNGRAPH_APP_VERSION")
+                    require(release is None or release == (info["Config"].get("Labels") or {}).get("org.opencontainers.image.version"), "override version differs from owned image")
         # Explicit project always wins over inherited COMPOSE_PROJECT_NAME.
         return self._raw(["compose", "--project-name", marker["project"], *files, *args], timeout, validated=args[0] not in {"ps", "config"})
 
@@ -348,6 +353,9 @@ class IsolatedAgent(Agent):
         require(bool(args) and all(isinstance(a, str) for a in args), "Docker arguments missing")
         action = args[0]
         if action == "compose":
+            if (len(args) == 6 and args[:5] == ["compose", "-f", "compose.json", "config", "--hash"]
+                    and set(args[5].split(",")) <= set(validate_fixture(self.root)[1]["services"])):
+                return self._raw(["compose", "--project-name", marker["project"], *args[1:]], timeout)
             raise IsolationError("Docker test isolation: use guarded compose()")
         if action == "pull":
             require(args[1].startswith(marker["image"] + ":"), "remote/foreign release rejected")
@@ -375,6 +383,12 @@ class IsolatedAgent(Agent):
                 self._verify_target(target, marker)
         elif action == "run":
             self.verify_isolation()
+            if args[:9] == ["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--entrypoint", "python"]:
+                require(len(args) == 14 and args[10:13] == ["-B", "-c", IMAGE_PREFLIGHT], "unexpected image preflight")
+                info = self.verify_image(args[9], marker)
+                require(args[13] == (info["Config"].get("Labels") or {}).get("org.opencontainers.image.version"), "preflight version mismatch")
+                require(not (info["Config"].get("Volumes") or {}), "preflight image adds unexpected volumes")
+                return self._raw(args, timeout, validated=True)
             position = 1
             while position < len(args) and args[position].startswith("-"):
                 flag = args[position]

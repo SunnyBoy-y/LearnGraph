@@ -91,6 +91,16 @@ class IsolationTests(unittest.TestCase):
         (self.root / "docker-compose.update.json").write_text(json.dumps({"services":{"app":{"image":"learngraph:local"}}}))
         with self.assertRaises(IsolationError): validate_fixture(self.root)
 
+    def test_version_override_cannot_change_other_runtime_settings(self):
+        override = self.root / "docker-compose.update.json"
+        for environment in [{"LEARNGRAPH_DATABASE_URL": "sqlite:////production.db"},
+                            {"LEARNGRAPH_APP_VERSION": "invalid"}]:
+            override.write_text(json.dumps({"services": {"app": {"image": self.image + ":v1.0.0", "environment": environment}}}))
+            with self.subTest(environment=environment), self.assertRaises(IsolationError):
+                validate_fixture(self.root)
+        override.write_text(json.dumps({"services": {"app": {"image": self.image + ":v1.0.0", "environment": {"LEARNGRAPH_APP_VERSION": "v1.0.0"}}}}))
+        validate_fixture(self.root)
+
     def test_compose_interpolation_cannot_import_host_database_url(self):
         self.change(lambda c: c["services"]["app"]["environment"].update(LEARNGRAPH_DATABASE_URL="${LEARNGRAPH_DATABASE_URL}"))
         with self.assertRaises(IsolationError): validate_fixture(self.root)
