@@ -54,6 +54,18 @@ jobs:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
 
+      - name: Ensure unzip is available for flutter-action
+        shell: pwsh
+        run: |
+          if (!(Get-Command unzip -ErrorAction SilentlyContinue)) {
+            $gitUsrBin = 'C:\Program Files\Git\usr\bin'
+            if (Test-Path -LiteralPath (Join-Path $gitUsrBin 'unzip.exe')) {
+              Add-Content -Path $env:GITHUB_PATH -Value $gitUsrBin
+            } else {
+              choco install unzip -y --no-progress
+            }
+          }
+
       - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1 # v2.16.0
         with:
           channel: stable
