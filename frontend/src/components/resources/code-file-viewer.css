@@ -1,0 +1,22 @@
+.code-file-viewer {
+  border: 0;
+  border-radius: 0;
+  content-visibility: visible !important;
+  background: var(--background);
+  tab-size: 4;
+}
+
+.code-file-viewer > div {
+  max-height: calc(100svh - 12rem);
+}
+
+.code-file-viewer pre {
+  min-width: max-content;
+  background: var(--background) !important;
+}
+
+.code-file-viewer pre,
+.code-file-viewer code {
+  font-size: 12px;
+  line-height: 1.75;
+}

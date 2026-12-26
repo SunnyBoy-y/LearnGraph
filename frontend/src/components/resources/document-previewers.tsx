@@ -35,6 +35,7 @@ import { relativeHtmlResources } from "@/lib/sandboxed-html-preview";
 import type { HeightMode } from "@/lib/artifact-frame-size";
 import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 import { useDocumentText } from "./use-document-text";
+import { CodeFileViewer } from "./code-file-viewer";
 import { bindPdfTextDrag } from "./pdf-text-selection";
 import { PdfInkLayer } from "./pdf-ink-layer";
 import type { PdfInkController } from "./pdf-ink";
@@ -1968,9 +1969,7 @@ export function TextDocumentViewer({
       {markdown && mode === "preview" ? (
         <div className="p-6"><LazyStreamdown>{text}</LazyStreamdown></div>
       ) : (
-        <pre className="m-0 max-h-[calc(100svh-12rem)] overflow-auto bg-muted/20 p-4 text-xs leading-5">
-          <code>{text}</code>
-        </pre>
+        <CodeFileViewer text={text} filename={filename} mimeType={blob.type} />
       )}
     </div>
   );

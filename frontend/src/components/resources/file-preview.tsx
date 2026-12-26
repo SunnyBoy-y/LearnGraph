@@ -387,7 +387,7 @@ function FilePreviewDocument({
           maxHeight={htmlMaxHeight}
         />
       ) : kind === "text" && source ? (
-        <RangeTextViewer source={source} />
+        <RangeTextViewer source={source} filename={filename} mimeType={mimeType} />
       ) : kind === "text" && blob ? (
         <TextDocumentViewer blob={blob} filename={filename} />
       ) : (

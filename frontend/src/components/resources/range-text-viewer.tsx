@@ -4,8 +4,9 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { PREVIEW_RANGE_BYTES, type SeekableFile } from "@/lib/seekable-file";
 import { Button } from "@/components/ui/button";
+import { CodeFileViewer } from "./code-file-viewer";
 
-export function RangeTextViewer({ source }: { source: SeekableFile }) {
+export function RangeTextViewer({ source, filename, mimeType }: { source: SeekableFile; filename: string; mimeType?: string }) {
   useUiLocale();
   const [page, setPage] = useState(0);
   const [pageDraft, setPageDraft] = useState("1");
@@ -90,7 +91,7 @@ export function RangeTextViewer({ source }: { source: SeekableFile }) {
         <Button aria-label={translateUi("下一段文本", "Next text section")} disabled={page + 1 >= pages} onClick={() => setPage((value) => value + 1)} size="icon-sm" variant="ghost"><ChevronRight /></Button>
       </div>
       {current?.error ? <p className="p-6 text-sm text-destructive" role="alert">{current.error}</p> : current ? (
-        <pre className="max-h-[70svh] overflow-auto p-4 text-xs leading-5"><code>{current.text}</code></pre>
+        <CodeFileViewer text={current.text ?? ""} filename={filename} mimeType={mimeType} />
       ) : <p className="p-6 text-sm text-muted-foreground" role="status">{translateUi("正在读取文本片段…", "Loading text section…")}</p>}
     </div>
   );

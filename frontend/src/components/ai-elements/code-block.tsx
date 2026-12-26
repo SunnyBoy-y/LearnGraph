@@ -210,9 +210,9 @@ function getTokensCache(key: string): TokenizedCode | undefined {
 }
 
 const getTokensCacheKey = (code: string, language: BundledLanguage) => {
-  const start = code.slice(0, 100);
-  const end = code.length > 100 ? code.slice(-100) : "";
-  return `${language}:${code.length}:${start}:${end}`;
+  // File edits can change only the middle while retaining length and edges.
+  // Include the full source so cached tokens never display an older revision.
+  return `${language}:${code}`;
 };
 
 // Create raw tokens for immediate display while highlighting loads
@@ -243,6 +243,8 @@ const highlightCode = (
   // Return cached result if available
   const cached = getTokensCache(tokensCacheKey);
   if (cached) {
+    // Tokenization may finish between the render lookup and effect subscription.
+    callback?.(cached);
     return cached;
   }
 

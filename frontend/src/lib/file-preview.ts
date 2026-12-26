@@ -1,3 +1,5 @@
+import { resolveCodeLanguage } from "./code-language";
+
 export type FilePreviewKind =
   | "pdf"
   | "word"
@@ -91,7 +93,7 @@ export function resolveFilePreviewKind(
   if (
     mime.startsWith("text/") ||
     ["application/json", "application/ld+json", "application/xml", "application/rtf"].includes(mime) ||
-    TEXT_EXTENSIONS.has(extension) || CODE_EXTENSIONS.has(extension)
+    TEXT_EXTENSIONS.has(extension) || CODE_EXTENSIONS.has(extension) || resolveCodeLanguage(filename, mime)
   ) return "text";
   return "unsupported";
 }
