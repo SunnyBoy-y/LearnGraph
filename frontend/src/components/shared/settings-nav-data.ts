@@ -1,4 +1,5 @@
 import { tx as translateUi } from '@/lib/i18n'
+import { isNativeDesktopHost } from '@/lib/native-desktop'
 import type { ComponentType } from "react";
 
 import {
@@ -39,6 +40,12 @@ export const settingsNav: SettingsNavItem[] = [
   { get label() { return translateUi("数据与存储", "Data & Storage") }, labelEn: "Data & Storage", icon: Database, path: "settings/data", section: "管理", sectionEn: "Administration" },
   { get label() { return translateUi("关于", "About") }, labelEn: "About", icon: Info, path: "settings/about" },
 ];
+
+export function getSettingsNav(): SettingsNavItem[] {
+  return isNativeDesktopHost()
+    ? settingsNav.filter(item => item.path !== 'settings/account' && item.path !== 'settings/workspace')
+    : settingsNav;
+}
 
 export const legacySettingsRoutes: Record<string, string> = {
   updates: "about?tab=updates",

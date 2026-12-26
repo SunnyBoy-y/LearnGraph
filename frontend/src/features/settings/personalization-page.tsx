@@ -7,6 +7,8 @@ import { LanguageSettings } from './language-settings';
 import { LocationSettings } from '@/features/chat/location-controls';
 import { useSettingsDirty } from '@/lib/settings-dirty';
 import { useI18n } from '@/lib/i18n';
+import { isNativeDesktopHost } from '@/lib/native-desktop';
+import { ProfileEditor } from './profile-editor';
 import { listSettings, updateSetting } from "@/api";
 import { ErrorState, LoadingState, PageFrame, PageIntro, SectionHeading, Surface, } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
@@ -73,6 +75,10 @@ export function PersonalizationPage() {
     return (<PageFrame>
       <PageIntro description={tx("调整语言、外观与回答风格。明确的对话指令优先。", "Adjust language, appearance, and response style. Explicit chat instructions take priority.")} eyebrow={tx("Personalization", "Personalization")} title={tx("通用与个性化", "General & Personalization")}/>
 
+      {isNativeDesktopHost() ? <Surface className="p-5">
+        <SectionHeading title={tx("个人资料", "Personal profile")} description={tx("设置本机使用的昵称和头像。", "Set the nickname and avatar used on this device.")} />
+        <div className="mt-5"><ProfileEditor /></div>
+      </Surface> : null}
       <LanguageSettings />
       <AppearanceSettings />
       <LocationSettings />

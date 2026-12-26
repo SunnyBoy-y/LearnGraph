@@ -12,6 +12,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { listGraphs } from '@/api'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import { AuthProvider, RequireAuth } from '@/features/auth/auth-context'
+import { NativeDesktopAuthRoutes } from '@/features/auth/native-desktop-auth'
 import { RouteLoading, WorkspaceRouteGuard } from '@/features/auth/workspace-route-guard'
 import { useAuth } from '@/features/auth/auth-context-value'
 import { registerAuthQueryClient } from '@/lib/auth-query-cache'
@@ -161,7 +162,7 @@ function LegacySettingsRedirect({ target }: { target: string }) {
 
 function AppRoutes() {
   return (
-    <RouteErrorBoundary><Suspense fallback={<RouteLoading />}><Routes>
+    <NativeDesktopAuthRoutes><RouteErrorBoundary><Suspense fallback={<RouteLoading />}><Routes>
       <Route element={<RootRedirect />} path="/" />
       <Route element={<LoginPage />} path="/auth/login" />
       <Route element={<ChangePasswordPage />} path="/auth/change-password" />
@@ -223,7 +224,7 @@ function AppRoutes() {
       </Route>
       <Route element={<NotFound />} path="*" />
       <Route element={<SessionShareViewPage />} path="/share/:token" />
-    </Routes></Suspense></RouteErrorBoundary>
+    </Routes></Suspense></RouteErrorBoundary></NativeDesktopAuthRoutes>
   )
 }
 

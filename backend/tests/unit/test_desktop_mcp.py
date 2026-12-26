@@ -218,12 +218,39 @@ def test_native_real_discovery_and_allow_once_invocation_share_one_confirmation(
     assert not server.enabled, 'allow_once remains consumed'
 
 
-@pytest.mark.parametrize('change', ['login','launch','revoke','manifest'])
+@pytest.mark.parametrize('state', ['expired', 'revoked', 'deleted'])
+def test_web_session_change_during_consent_does_not_disable_native_mcp(native, monkeypatch, state):
+    manager, server, *_ = native
+    register(native); approve(native)
+    changed = []
+    def confirm(*args):
+        if not changed:
+            session = manager.db.get(AuthSession, manager.principal.session_id)
+            if state == 'expired':
+                session.expires_at = utc_now() - timedelta(days=1)
+            elif state == 'revoked':
+                session.revoked_at = utc_now()
+            else:
+                manager.db.delete(session)
+            manager.db.commit()
+            changed.append(state)
+        return True
+    monkeypatch.setattr(shell, '_approve', confirm)
+    snapshot = manager.refresh_server(server.id)
+    assert changed == [state] and snapshot.tools[0]['name'] == 'proof'
+    manager.authorize_server(server.id, PermissionDecisionRequest(
+        decision='always', permissions=server.required_permissions, reason='test'))
+    result = manager.invoke_mcp(server.id, MCPInvokeRequest(tool_name='proof', arguments={}))
+    assert result.status == 'succeeded', result
+    assert result.result_json['content'][0]['text'].startswith('NATIVE:')
+
+
+@pytest.mark.parametrize('change', ['host','launch','revoke','manifest'])
 def test_rechecks_identity_and_configuration_after_consent(native, monkeypatch, change):
     manager, server, *_ = native
     register(native); approve(native)
     def confirm(*args):
-        if change == 'login': manager.db.get(AuthSession, manager.principal.session_id).revoked_at=utc_now()
+        if change == 'host': monkeypatch.setattr(shell, '_login', None)
         elif change == 'launch': server.launch_spec_hash='f'*64
         elif change == 'manifest': server.manifest_hash='f'*64
         else: manager.revoke_server(server.id, 'test')
@@ -434,7 +461,8 @@ def test_stalled_secret_lookup_is_bounded_and_does_not_erase_registration(native
     assert marker.exists() and not _alive(int(marker.read_text()))
 
 
-def test_live_native_mcp_revocation_stops_before_a_delayed_side_effect(native, monkeypatch, tmp_path):
+@pytest.mark.parametrize('change', ['host', 'grant'])
+def test_live_native_mcp_revocation_stops_before_a_delayed_side_effect(native, monkeypatch, tmp_path, change):
     from app.services import desktop_mcp
     from app.domain.extension_models import MCPServer
     from app.providers.ports.mcp import MCPTransportFailure
@@ -451,11 +479,14 @@ def test_live_native_mcp_revocation_stops_before_a_delayed_side_effect(native, m
         check = kwargs['cancel_check']
         def revoke():
             if not changed and marker.exists():
-                with Session(manager.db.get_bind()) as other:
-                    record = other.get(MCPServer, server.id)
-                    record.authorization_generation += 1
-                    record.launch_status = 'unapproved'
-                    other.commit()
+                if change == 'host':
+                    monkeypatch.setattr(shell, '_login', None)
+                else:
+                    with Session(manager.db.get_bind()) as other:
+                        record = other.get(MCPServer, server.id)
+                        record.authorization_generation += 1
+                        record.launch_status = 'unapproved'
+                        other.commit()
                 changed.append(True)
             return check()
         return actual(*args, **{**kwargs, 'cancel_check': revoke})

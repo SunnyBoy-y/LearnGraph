@@ -127,13 +127,30 @@ def test_a_current_writer_prevents_an_inconsistent_snapshot(native):
     assert meta['status']=='failed' and json.loads(text)['error']=='native_file_snapshot_unavailable',text
 
 
-@pytest.mark.parametrize('mode',['revoked','cloud','background','other-workspace','noninteractive'])
-def test_revoked_cloud_or_background_identity_cannot_publish(native,mode):
+@pytest.mark.parametrize('state', ['expired', 'revoked', 'deleted'])
+def test_web_session_lifecycle_does_not_disable_native_publishing(native, state):
+    runtime, root, _, _ = native
+    (root / 'report.txt').write_text('local desktop output')
+    db = runtime.extensions.db
+    session = db.get(AuthSession, runtime.extensions.principal.session_id)
+    if state == 'expired':
+        session.expires_at = utc_now() - timedelta(days=1)
+    elif state == 'revoked':
+        session.revoked_at = utc_now()
+    else:
+        db.delete(session)
+    db.commit()
+    text, meta, _ = invoke(native, 'report.txt')
+    assert meta['status'] == 'completed', text
+    assert json.loads(text)['filename'] == 'report.txt'
+
+
+@pytest.mark.parametrize('mode',['unregistered','cloud','background','other-workspace','noninteractive'])
+def test_unregistered_cloud_or_background_identity_cannot_publish(native,mode,monkeypatch):
     runtime,root,_,_=native
     (root/'report.txt').write_text('read-only')
-    if mode=='revoked':
-        runtime.extensions.db.get(AuthSession,runtime.extensions.principal.session_id).revoked_at=utc_now()
-        runtime.extensions.db.commit()
+    if mode=='unregistered':
+        monkeypatch.setattr(desktop_shell, '_login', None)
     elif mode=='cloud': runtime.settings=runtime.settings.model_copy(update={'deployment_profile':'server'})
     elif mode=='background':
         from dataclasses import replace

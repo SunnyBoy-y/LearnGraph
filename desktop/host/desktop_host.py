@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager, nullcontext
-from datetime import timedelta
 import json
 import mimetypes
 import os
@@ -61,8 +60,16 @@ def bind_local_socket(sock, root: Path, port: int) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def desktop_bootstrap_script(values: dict[str, str]) -> str:
+    # Values are server generated. Never allow a profile name to close <script>.
+    payload = json.dumps(values, ensure_ascii=True).replace("<", "\\u003c")
+    return ("window.__LEARNGRAPH_DESKTOP__=true;try{for(const [k,v] of Object.entries("
+            + payload + "))sessionStorage.setItem(k,v);}catch{};")
+
+
 class DesktopBoundary:
-    def __init__(self, app, *, authority: str, ticket: str, make_session, emoji: ZipFile | None = None):
+    def __init__(self, app, *, authority: str, ticket: str, make_session, emoji: ZipFile | None = None,
+                 ui: Path | None = None):
         self.app = app
         self.emoji = emoji
         self.authority = authority
@@ -70,6 +77,8 @@ class DesktopBoundary:
         self.make_session = make_session
         self.cookie = secrets.token_urlsafe(32)
         self.used = False
+        self.values: dict[str, str] | None = None
+        self.ui = ui
 
     async def __call__(self, scope, receive, send):
         if scope["type"] not in {"http", "websocket"}:
@@ -113,13 +122,12 @@ class DesktopBoundary:
                 return await reject(404, "invalid_start_ticket")
             self.used = True
             values = await run_in_threadpool(self.make_session)
-            # Only server-generated JSON; escape < to prevent ending the script element.
-            payload = json.dumps(values, ensure_ascii=True).replace("<", "\\u003c")
+            self.values = values
             nonce = secrets.token_urlsafe(24)
             response = HTMLResponse(
                 "<!doctype html><meta charset=utf-8><title>LearnGraph</title>"
-                f'<script nonce="{nonce}">for (const [k,v] of Object.entries({payload})) '
-                "sessionStorage.setItem(k,v); location.replace('/');</script>",
+                f'<script nonce="{nonce}">{desktop_bootstrap_script(values)}'
+                "location.replace('/');</script>",
                 headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
                          "Content-Security-Policy": f"default-src 'none'; script-src 'nonce-{nonce}'"},
             )
@@ -137,6 +145,16 @@ class DesktopBoundary:
         received_cookie = req.cookies.get(COOKIE, "")
         if not secrets.compare_digest(received_cookie.encode(), self.cookie.encode()):
             return await reject(reason="cookie_missing" if not received_cookie else "cookie_mismatch")
+        if self.values is None:
+            return await reject(reason="desktop_not_started")
+        workspace_id = req.headers.get("x-workspace-id")
+        if workspace_id is not None and workspace_id != "admin-workspace":
+            return await reject(reason="desktop_workspace_mismatch")
+        if path == "/__desktop/session" and scope["type"] == "http":
+            if scope["method"] != "GET":
+                return await reject(405, "method_not_allowed")
+            from starlette.responses import JSONResponse
+            return await JSONResponse(self.values, headers={"Cache-Control": "no-store"})(scope, receive, send)
         if (self.emoji is not None and scope['type'] == 'http' and scope['method'] in ('GET', 'HEAD')
                 and path.startswith('/fluent-emoji/') and path.endswith('.webp')):
             try:
@@ -149,11 +167,14 @@ class DesktopBoundary:
             })(scope, receive, send)
         if path == "/api/v1/sandbox/bootstrap" or path.startswith("/api/v1/sandbox/bootstrap/"):
             return await reject(404, "blocked_route")
+        # Desktop has one local owner, never a Web account/session lifecycle.
         if scope["type"] == "http" and (
-            path in {"/api/v1/auth/register", "/api/v1/auth/demo-login", "/api/v1/auth/delete-account"}
-            or scope["method"] not in {"GET", "HEAD", "OPTIONS"}
-            and (path == "/api/v1/users" or path.startswith("/api/v1/users/")
-                 or path == "/api/v1/organizations" or path.startswith("/api/v1/organizations/"))
+            path.startswith("/api/v1/auth/") and not (
+                path == "/api/v1/auth/me" or path == "/api/v1/auth/profile"
+                or path.startswith("/api/v1/auth/profile/"))
+            or any(path == prefix or path.startswith(prefix + "/")
+                   for prefix in ("/api/v1/users", "/api/v1/organizations", "/api/v1/acl"))
+            or path.startswith("/api/v1/workspaces/")
         ):
             return await reject(404, "blocked_route")
         if path == "/api/v1/deployment/profile" and scope["type"] == "http" and scope["method"] == "GET":
@@ -166,7 +187,31 @@ class DesktopBoundary:
                 "native_project_directories": native is not None,
                 "registration_enabled": False, "demo_login_enabled": False, "sandbox_enabled": False,
             }, headers={"Cache-Control": "no-store"})(scope, receive, send)
-        return await self.app(scope, receive, send)
+        if self.ui is not None and scope["type"] == "http" and scope["method"] in {"GET", "HEAD"}:
+            from app.frontend_static import _is_reserved_api_path, _safe_dist_file
+            relative = req.url.path.lstrip("/")
+            if not _is_reserved_api_path(relative) and (
+                relative in {"", "index.html"} or _safe_dist_file(self.ui, relative) is None
+            ):
+                document = await run_in_threadpool((self.ui / "index.html").read_text, encoding="utf-8")
+                script = "<script>" + desktop_bootstrap_script(self.values) + "</script>"
+                document = document.replace("<head>", "<head>" + script, 1)
+                response = HTMLResponse(document, headers={"Cache-Control": "no-store"})
+                if scope["method"] == "HEAD":
+                    response.body = b""
+                return await response(scope, receive, send)
+        from app.services.desktop_identity import desktop_identity_scope
+        # Shared media-ticket endpoints still carry a bearer value. Supply the
+        # host's transport identifier so empty/stale WebView storage cannot
+        # break them; only the validated native boundary establishes identity.
+        scope = dict(scope)
+        scope["headers"] = [(key, value) for key, value in scope["headers"]
+                            if key.lower() not in {b"authorization", b"x-workspace-id"}] + [
+            (b"authorization", ("Bearer " + self.values["learngraph.access_token"]).encode("ascii")),
+            (b"x-workspace-id", b"admin-workspace"),
+        ]
+        with desktop_identity_scope(self.values):
+            return await self.app(scope, receive, send)
 
 
 @contextmanager
@@ -195,22 +240,19 @@ def lock_profile(root: Path):
 def session_values() -> dict[str, str]:
     from app.core.database import SessionLocal
     from app.core.config import get_settings
-    from app.core.security import hash_session_token, new_session_token
-    from app.domain.models import AuthSession, new_id, utc_now
+    from app.core.security import new_session_token
+    from app.domain.models import AuthSession, new_id
     from sqlalchemy import delete
     from app.services.desktop_identity import ensure_desktop_owner
 
     with SessionLocal() as db:
         user = ensure_desktop_owner(db, get_settings())
         user.must_change_password = False
-        now = utc_now()
+        # Keep transport identifiers for the shared frontend and scoped media
+        # tickets. They do not establish an expiring Web login on Desktop.
         token = new_session_token()
         session_id = new_id()
         db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
-        db.add(AuthSession(id=session_id, user_id=user.id, tenant_id=user.tenant_id,
-                           token_hash=hash_session_token(token), expires_at=now + timedelta(days=7),
-                           last_seen_at=now, user_agent=f"LearnGraph {'Windows' if os.name == 'nt' else 'macOS'} Desktop",
-                           ip_address="127.0.0.1"))
         db.commit()
         from app.services.desktop_shell import register_login
         register_login(session_id, Path.cwd())
@@ -278,7 +320,7 @@ def run(root: Path, dist: Path, *, port: int = PORT, portable: bool = False) -> 
 
     async def serve(sock: socket.socket) -> None:
         config = uvicorn.Config(DesktopBoundary(app, authority=authority, ticket=ticket,
-                                                make_session=session_values, emoji=emoji),
+                                                make_session=session_values, emoji=emoji, ui=dist),
                                 lifespan="on", access_log=False, proxy_headers=False, ws="auto",
                                 timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)

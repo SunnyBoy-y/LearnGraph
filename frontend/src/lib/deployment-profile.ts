@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { fetchDeploymentProfile } from '@/api/deployment'
 import type { DeploymentProfile } from '@/api/deployment'
+import { isNativeDesktopHost } from './native-desktop'
 
 /** Any native single-user desktop package, including macOS. */
 export function isNativeDesktop(profile:DeploymentProfile|undefined) {
@@ -18,5 +19,5 @@ export function useDesktopDeployment() {
 
 export function useCanLogOut() {
   const deployment = useDesktopDeployment()
-  return import.meta.env.MODE !== 'desktop' && !deployment.isPending && !isNativeDesktop(deployment.data)
+  return !isNativeDesktopHost() && !deployment.isPending && !isNativeDesktop(deployment.data)
 }

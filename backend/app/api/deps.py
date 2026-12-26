@@ -47,6 +47,13 @@ def authenticate_principal(
     *,
     update_last_seen: bool = True,
 ) -> Principal:
+    settings = get_settings()
+    if settings.deployment_profile == "personal_desktop":
+        from app.services.desktop_identity import resolve_desktop_principal
+
+        native_principal = resolve_desktop_principal(db, settings)
+        if native_principal is not None:
+            return native_principal
     if credentials is None or credentials.scheme.casefold() != "bearer":
         raise AppError(401, "unauthorized", "A valid bearer token is required")
     token_hash = hash_session_token(credentials.credentials)

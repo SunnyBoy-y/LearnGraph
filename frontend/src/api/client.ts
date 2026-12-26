@@ -1,4 +1,5 @@
 import { readByteRange } from "@/lib/byte-range"
+import { isNativeDesktopHost } from '@/lib/native-desktop'
 import {
   adaptiveTimeoutMs,
   computeJitteredBackoffMs,
@@ -295,7 +296,7 @@ export class ApiClient {
         const responseBody = await readResponseBody(response)
         const known = appError(responseBody)
         const issues = validationIssues(responseBody)
-        if (response.status === 401 && options.auth !== false) {
+        if (response.status === 401 && options.auth !== false && !isNativeDesktopHost()) {
           // R-017: drop the failed account's private selection history (partitioned
           // by user+workspace) while the auth store still resolves the partition.
           clearSelectionExplanations()

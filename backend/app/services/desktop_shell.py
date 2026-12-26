@@ -59,28 +59,21 @@ def is_native_host(settings) -> bool:
                 and getattr(settings, 'deployment_profile', None) == 'personal_desktop')
 
 
+def is_registered_owner(user_id: str, session_id: str | None) -> bool:
+    """Match the host's lifetime identity without consulting web sessions."""
+    return bool(
+        _login and user_id == "bootstrap-admin"
+        and session_id and session_id == _login[0]
+    )
+
+
 def enabled(runtime) -> bool:
     principal = getattr(getattr(runtime, "extensions", None), "principal", None)
-    allowed = bool(
-        _login and desktop_platform.supported()
-        and runtime.workspace_id == "admin-workspace" and runtime.actor_id == "bootstrap-admin"
-        and getattr(principal, "session_id", None) == _login[0]
-        and getattr(getattr(runtime, "settings", None), "deployment_profile", None) == "personal_desktop"
+    return bool(
+        is_native_host(getattr(runtime, "settings", None))
+        and runtime.workspace_id == "admin-workspace"
+        and is_registered_owner(runtime.actor_id, getattr(principal, "session_id", None))
     )
-    if not allowed:
-        return False
-    db = getattr(runtime.extensions, "db", None)
-    if db is not None:
-        from datetime import timezone
-        from app.domain.models import AuthSession, utc_now
-        session = db.get(AuthSession, principal.session_id, populate_existing=True)
-        if session is None or session.user_id != runtime.actor_id or session.revoked_at is not None:
-            return False
-        expires = session.expires_at
-        if expires.tzinfo is None:
-            expires = expires.replace(tzinfo=timezone.utc)
-        return expires > utc_now()
-    return True
 
 
 def definition():

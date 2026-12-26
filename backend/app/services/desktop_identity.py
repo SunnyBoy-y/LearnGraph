@@ -2,12 +2,70 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from sqlalchemy import select
 
 from app.core.admin_setup import admin_setup_complete, claim_admin_setup
-from app.core.security import hash_password
+from app.core.errors import AppError
+from app.core.security import Principal, hash_password
 from app.domain.models import Tenant, User, Workspace
+
+
+_desktop_identity: ContextVar[tuple[str, str] | None] = ContextVar(
+    "desktop_identity", default=None
+)
+
+
+@contextmanager
+def desktop_identity_scope(values: dict[str, str]) -> Iterator[None]:
+    """Scope identity to a host-validated request, never to bearer input.
+
+    Only the embedding host may enter this scope, after validating its cookie
+    and request origin/host. Copy the two identity values so later dictionary
+    changes cannot change the authority of an in-flight request.
+    """
+    token = _desktop_identity.set((
+        values.get("learngraph.user_id", ""),
+        values.get("learngraph.session_id", ""),
+    ))
+    try:
+        yield
+    finally:
+        _desktop_identity.reset(token)
+
+
+def resolve_desktop_principal(db, settings) -> Principal | None:
+    """Read the permanent local owner; web AuthSession rows are irrelevant."""
+    identity = _desktop_identity.get()
+    if identity is None or settings.deployment_profile != "personal_desktop":
+        return None
+    from app.services import desktop_shell
+
+    owner_user_id, session_id = identity
+    if (
+        not desktop_shell.is_native_host(settings)
+        or not desktop_shell.is_registered_owner(owner_user_id, session_id)
+    ):
+        raise AppError(401, "session_invalid", "Native desktop identity is not registered")
+    user = db.get(User, owner_user_id, populate_existing=True)
+    if user is None or user.status != "active" or not user.is_system_admin:
+        raise AppError(401, "identity_inactive", "Desktop owner account is unavailable")
+    workspace = db.get(Workspace, "admin-workspace", populate_existing=True)
+    if (
+        workspace is None
+        or workspace.owner_user_id != user.id
+        or workspace.tenant_id != user.tenant_id
+    ):
+        raise AppError(401, "identity_inactive", "Desktop workspace belongs to another identity")
+    return Principal(
+        user_id=user.id, username=user.username, tenant_id=user.tenant_id,
+        session_id=session_id, display_name=user.display_name or user.username,
+        is_system_admin=user.is_system_admin,
+        must_change_password=False,
+    )
 
 
 def ensure_desktop_owner(db, settings):

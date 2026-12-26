@@ -14,6 +14,9 @@ import {
   selectWorkspace,
 } from "@/api/auth";
 import { authStore } from "@/api/auth-store";
+import { restoreDesktopSession } from "@/api/desktop-session";
+import { isNativeDesktopHost } from "@/lib/native-desktop";
+import { DesktopSessionStartup } from "./native-desktop-auth";
 import { getCurrentUser } from "@/api/control";
 import {
   clearAuthenticatedClientState,
@@ -28,21 +31,42 @@ import {
   type AuthContextValue,
 } from "./auth-context-value";
 
+function requireWebAccount() {
+  if (isNativeDesktopHost()) throw new Error('Desktop uses a fixed local identity');
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState(() => authStore.getSession());
+  const nativeDesktop = isNativeDesktopHost();
+  const [session, setSession] = useState(() => nativeDesktop ? null : authStore.getSession());
+  const [desktopStartup, setDesktopStartup] = useState<'pending' | 'ready' | 'error'>(nativeDesktop ? 'pending' : 'ready');
+  const [desktopRestoreAttempt, setDesktopRestoreAttempt] = useState(0);
   const [workspaceName, setWorkspaceName] = useState("");
   const [permissionScope, setPermissionScope] = useState<{ token: string; workspaceId: string; permissions: string[] } | null>(null);
   const [adminScope, setAdminScope] = useState<{ token: string; isAdmin: boolean } | null>(null);
   const workspaceSelectionRequestRef = useRef(0);
   const profileVersionRef = useRef(0);
 
+  useEffect(() => {
+    if (!nativeDesktop) return;
+    const controller = new AbortController();
+    void restoreDesktopSession(controller.signal).then((restored) => {
+      if (controller.signal.aborted) return;
+      setSession(restored);
+      setDesktopStartup('ready');
+    }).catch(() => {
+      if (!controller.signal.aborted) setDesktopStartup('error');
+    });
+    return () => controller.abort();
+  }, [nativeDesktop, desktopRestoreAttempt]);
+
   useEffect(
     () =>
       registerAuthInvalidationHandler(() => {
+        if (nativeDesktop) return;
         setSession(null);
         setWorkspaceName("");
       }),
-    [],
+    [nativeDesktop],
   );
 
   useEffect(() => {
@@ -91,7 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return { token: session.accessToken, workspaceId: session.workspaceId, permissions };
             });
           }).catch(() => { if (!cancelled) setPermissionScope(null); });
-          const mustChangePassword = user.must_change_password;
+          const mustChangePassword = nativeDesktop ? false : user.must_change_password;
           authStore.setMustChangePassword(mustChangePassword);
           const profile = { id: user.id, display_name: user.display_name, avatar_url: user.avatar_url ?? null };
           const applyProfile = profileVersion === profileVersionRef.current;
@@ -127,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', checkSession);
       document.removeEventListener('visibilitychange', checkSession);
     };
-  }, [session?.accessToken, session?.workspaceId]);
+  }, [session?.accessToken, session?.workspaceId, nativeDesktop]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -147,9 +171,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isSystemAdmin: adminScope?.token === session?.accessToken && adminScope?.isAdmin === true,
       effectivePermissions: permissionScope?.token === session?.accessToken && permissionScope?.workspaceId === session?.workspaceId ? permissionScope?.permissions ?? [] : [],
       workspaceName: workspaceName || session?.workspaceId || "",
-      mustChangePassword: session?.mustChangePassword ?? null,
+      mustChangePassword: nativeDesktop ? false : session?.mustChangePassword ?? null,
       async setWorkspaceId(workspaceId) {
         if (!session || workspaceId === session.workspaceId) return;
+        requireWebAccount();
         const requestId = workspaceSelectionRequestRef.current + 1;
         workspaceSelectionRequestRef.current = requestId;
         await selectWorkspace(workspaceId);
@@ -166,6 +191,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       },
       async login(username, password) {
+        requireWebAccount();
         await clearAuthenticatedClientState();
         const response = await loginAccount({ username, password });
         const nextSession = authStore.getSession();
@@ -179,6 +205,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
       },
       async demoLogin() {
+        requireWebAccount();
         await clearAuthenticatedClientState();
         const response = await demoLoginAccount();
         const nextSession = authStore.getSession();
@@ -192,6 +219,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
       },
       async register(payload) {
+        requireWebAccount();
         await clearAuthenticatedClientState();
         const response = await registerAccount(payload);
         const nextSession = authStore.getSession();
@@ -205,6 +233,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
       },
       async changePassword(currentPassword, newPassword) {
+        requireWebAccount();
         await changeAccountPassword(currentPassword, newPassword);
         // The current session stays valid and no longer requires a change.
         authStore.setMustChangePassword(false);
@@ -213,6 +242,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       },
       async deleteAccount(currentPassword, confirmation) {
+        requireWebAccount();
         await deleteCurrentAccount(currentPassword, confirmation);
         clearAllSelectionExplanations();
         await clearAuthenticatedClientState();
@@ -221,6 +251,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setWorkspaceName("");
       },
       async logout() {
+        requireWebAccount();
         try {
           await revokeCurrentSession();
         } finally {
@@ -232,8 +263,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       },
     }),
-    [session, workspaceName, permissionScope, adminScope],
+    [session, workspaceName, permissionScope, adminScope, nativeDesktop],
   );
+
+  if (nativeDesktop && desktopStartup !== 'ready') {
+    return <DesktopSessionStartup failed={desktopStartup === 'error'} onRetry={() => {
+      setDesktopStartup('pending');
+      setDesktopRestoreAttempt((attempt) => attempt + 1);
+    }} />;
+  }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

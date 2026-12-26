@@ -222,9 +222,15 @@ def delete_account(
 @router.get("/workspaces", response_model=list[WorkspaceView])
 def list_workspaces(principal: CurrentPrincipal, db: DB) -> list[WorkspaceView]:
     """列出当前用户可访问的工作区。无请求体，输出工作区及成员关系摘要。"""
+    workspaces = AuthorizationService(db, principal).list_workspaces()
+    if get_settings().deployment_profile == "personal_desktop":
+        from app.services.desktop_shell import is_native_host, is_registered_owner
+
+        if is_native_host(get_settings()) and is_registered_owner(principal.user_id, principal.session_id):
+            workspaces = [item for item in workspaces if item.id == "admin-workspace"]
     return [
         WorkspaceView.model_validate(item).model_copy(update={"effective_permissions": sorted(AuthorizationService(db, principal).workspace_permissions(item))})
-        for item in AuthorizationService(db, principal).list_workspaces()
+        for item in workspaces
     ]
 
 

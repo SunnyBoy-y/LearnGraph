@@ -2,12 +2,17 @@ import { useState } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLocation, useNavigate } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SettingsModal } from '@/components/layout/settings-modal'
 import { PageIntro } from '@/components/shared/page-elements'
 import { renderWithProviders } from '@/test/render'
 import { SettingsTabs } from './settings-tabs'
 import { useSettingsDirty } from '@/lib/settings-dirty'
+
+afterEach(() => {
+  delete window.__LEARNGRAPH_DESKTOP__
+  vi.unstubAllEnvs()
+})
 
 function Draft() {
   const [value, setValue] = useState('')
@@ -21,6 +26,23 @@ function LocationText() {
 }
 
 describe('settings navigation', () => {
+  it.each(['marker', 'build'])('hides native account and collaboration menus using the %s boundary', boundary => {
+    if (boundary === 'marker') window.__LEARNGRAPH_DESKTOP__ = true
+    else vi.stubEnv('MODE', 'desktop')
+    const router = createMemoryRouter([{ path: '/w/:workspaceId/*', element: <SettingsModal open onClose={() => {}}><p>General settings</p></SettingsModal> }], { initialEntries: ['/w/ws/settings/general'] })
+    render(<RouterProvider router={router} />)
+    expect(screen.queryByRole('button', { name: '账户与安全', exact: true })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '工作区与协作', exact: true })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '通用与个性化', exact: true })).toBeInTheDocument()
+  })
+
+  it('retains web account and collaboration menus', () => {
+    const router = createMemoryRouter([{ path: '/w/:workspaceId/*', element: <SettingsModal open onClose={() => {}}><p>General settings</p></SettingsModal> }], { initialEntries: ['/w/ws/settings/general'] })
+    render(<RouterProvider router={router} />)
+    expect(screen.getByRole('button', { name: '账户与安全', exact: true })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '工作区与协作', exact: true })).toBeInTheDocument()
+  })
+
   it('keeps explicit-save input across internal tabs and preserves unrelated URL parameters', async () => {
     const user = userEvent.setup()
     renderWithProviders(<><SettingsTabs items={[

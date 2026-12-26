@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Navigate, useLocation, useParams } from "react-router-dom";
 
+import { listWorkspaces } from "@/api/auth";
 import { useAuth } from "./auth-context-value";
 
 export function RouteLoading() {
@@ -24,34 +25,41 @@ export function RouteLoading() {
  * active one, so a URL that names the active workspace can never stay blank.
  */
 export function WorkspaceRouteGuard({ children }: { children: ReactNode }) {
-  const { workspaceId: activeWorkspaceId, setWorkspaceId } = useAuth();
+  const { userId, workspaceId: activeWorkspaceId, setWorkspaceId } = useAuth();
   const { workspaceId = "" } = useParams();
   const location = useLocation();
   const [deniedWorkspaceId, setDeniedWorkspaceId] = useState<string | null>(null);
-  const selectionRequestRef = useRef(0);
-  const pendingSelectionRef = useRef<string | null>(null);
+  const selectWorkspaceRef = useRef(setWorkspaceId);
+
+  // Profile/permission hydration changes the callback without changing the
+  // requested workspace. Keep the latest callback without restarting selection.
+  useEffect(() => {
+    selectWorkspaceRef.current = setWorkspaceId;
+  }, [setWorkspaceId]);
 
   useEffect(() => {
     setDeniedWorkspaceId(null);
     if (!workspaceId || workspaceId === activeWorkspaceId) return;
-    // The auth value identity churns while the session hydrates (session and
-    // workspace-name updates land at different times), which re-runs this
-    // effect for the same mismatch. One in-flight selection is enough;
-    // duplicates only add late 403s that can outlive the redirect below.
-    if (pendingSelectionRef.current === workspaceId) return;
-    pendingSelectionRef.current = workspaceId;
-    const requestId = selectionRequestRef.current + 1;
-    selectionRequestRef.current = requestId;
-    void setWorkspaceId(workspaceId)
-      .catch(() => {
-        // A slower, earlier selection must never deny the workspace that is on
-        // screen right now.
-        if (requestId === selectionRequestRef.current) setDeniedWorkspaceId(workspaceId);
+    let cancelled = false;
+    // A bookmark or another account's URL can name an inaccessible workspace
+    // (including demo-workspace). Check membership before issuing a select
+    // request, so a stale link does not produce an avoidable 403.
+    void listWorkspaces()
+      .then(async (workspaces) => {
+        if (cancelled) return;
+        if (!workspaces.some((workspace) => workspace.id === workspaceId)) {
+          setDeniedWorkspaceId(workspaceId);
+          return;
+        }
+        await selectWorkspaceRef.current(workspaceId);
       })
-      .finally(() => {
-        if (pendingSelectionRef.current === workspaceId) pendingSelectionRef.current = null;
+      .catch(() => {
+        if (!cancelled) setDeniedWorkspaceId(workspaceId);
       });
-  }, [activeWorkspaceId, setWorkspaceId, workspaceId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceId, userId, workspaceId]);
 
   // Only a workspace this account cannot select can stay denied; a refusal for
   // the active workspace is stale by definition and must not block rendering.

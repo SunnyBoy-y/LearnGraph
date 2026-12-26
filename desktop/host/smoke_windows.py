@@ -21,6 +21,7 @@ def test_host(bundle: Path) -> None:
         environment = dict(os.environ, LEARNGRAPH_DATABASE_URL="postgresql://invalid/must-not-be-used",
                            LEARNGRAPH_SANDBOX_ENABLED="true")
         previous = None
+        previous_cookie = None
         previous_port = None
         for launch in range(2):
             args = [str(bundle / "python/python.exe"), "-I", "-u", str(bundle / "desktop_host.py"),
@@ -73,7 +74,9 @@ def test_host(bundle: Path) -> None:
                     get("/api/v1/organizations", 404, method="POST")
                     get("/api/v1/auth/delete-account", 404, method="POST")
                     get("/api/v1/sandbox/bootstrap/status", 404)
-                    get("/api/v1/auth/me", 401)
+                    native_me = json.loads(get("/api/v1/auth/me"))
+                    assert native_me["id"] == "bootstrap-admin" and not native_me["must_change_password"]
+                    assert json.loads(get("/__desktop/session")) == session
                     me = json.loads(get("/api/v1/auth/me", headers={
                         "Authorization": "Bearer " + session["learngraph.access_token"]}))
                     assert me["id"] == "bootstrap-admin" and not me["must_change_password"]
@@ -117,9 +120,16 @@ def test_host(bundle: Path) -> None:
                         else:
                             raise AssertionError("Port did not have an exclusive owner")
                     if launch:
-                        assert previous is not None
-                        get("/api/v1/auth/me", 401, headers={"Authorization": "Bearer " + previous})
+                        assert previous is not None and previous_cookie is not None
+                        old_bearer_me = json.loads(get("/api/v1/auth/me", headers={"Authorization": "Bearer " + previous}))
+                        assert old_bearer_me["id"] == native_me["id"]
+                        assert old_bearer_me["session_id"] == session["learngraph.session_id"]
+                        get("/api/v1/auth/me", 403, headers={
+                            "Cookie": "learngraph_desktop_launch=" + previous_cookie,
+                            "Authorization": "Bearer " + session["learngraph.access_token"],
+                        })
                     previous = session["learngraph.access_token"]
+                    previous_cookie = next(cookie.value for cookie in jar if cookie.name == "learngraph_desktop_launch")
                     previous_port = address.port
                 finally:
                     p.stdin.close()
@@ -132,7 +142,7 @@ def test_host(bundle: Path) -> None:
             assert p.returncode == 0, (profile / "stderr.log").read_text(errors="replace")
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1", urlsplit(preview_origin).port)) != 0, "Native preview server survived host shutdown"
-    print("PASS: two launches, stable profile origin, real SQLite, built UI, single-user login, "
+    print("PASS: two launches, stable profile origin, real SQLite, built UI, permanent local owner, "
           "localhost/origin checks, native capabilities/manual updater, disabled registration/sandbox, clean shutdown")
 
 

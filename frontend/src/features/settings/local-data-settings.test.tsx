@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { findByRole, fireEvent } from '@testing-library/react'
 
 import { listSettings, updateSetting } from '@/api'
@@ -47,7 +47,16 @@ const record: SelectionExplanationRecord = {
   createdAt: '2026-08-03T00:00:00.000Z',
 }
 
+afterEach(() => { delete window.__LEARNGRAPH_DESKTOP__ })
+
 describe('LocalDataSettings R-017 clear-traces button', () => {
+  it('describes native local data without login or account concepts', async () => {
+    window.__LEARNGRAPH_DESKTOP__ = true
+    const { LocalDataSettings } = await import('./local-data-settings')
+    const { container } = renderWithProviders(<LocalDataSettings />)
+    expect(container).toHaveTextContent('本机工作区的划词历史记录')
+    expect(container).not.toHaveTextContent(/登录|账户/)
+  })
   beforeEach(() => {
     authStore.setSession({
       accessToken: 'token-a',

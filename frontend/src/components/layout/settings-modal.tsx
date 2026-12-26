@@ -35,7 +35,7 @@ import { useI18n } from "@/lib/i18n";
 import "@/features/settings/settings-center.css";
 import {
   isSettingsNavActive,
-  settingsNav,
+  getSettingsNav,
   type SettingsNavItem,
 } from "@/components/shared/settings-nav-data";
 
@@ -60,6 +60,7 @@ export function SettingsModal({
   children: ReactNode;
 }) {
   const { isEn, tx } = useI18n();
+  const settingsNav = getSettingsNav();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { workspaceId = "" } = useParams();

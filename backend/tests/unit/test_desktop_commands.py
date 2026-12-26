@@ -85,19 +85,51 @@ class TestWindowsCommands:
         assert dispatch(desktop, args)["error"] == "desktop_shell_already_requested"
         assert list((tmp_path / "terminal-workspace").iterdir()) == []
 
-    def test_revocation_while_confirming_prevents_execution(self, desktop, monkeypatch):
-        from datetime import datetime, timedelta, timezone
-        from app.services import desktop_projects
-        auth = NS(user_id=desktop.actor_id, revoked_at=None,
-                  expires_at=datetime.now(timezone.utc) + timedelta(hours=1))
-        desktop.extensions.db = NS(get=lambda *a, **kw: auth, commit=lambda: None)
-        monkeypatch.setattr(desktop_projects, "session_project_root", lambda *a, **kw: None)
+    def test_native_host_loss_while_confirming_prevents_execution(self, desktop, monkeypatch):
         def approve(*args):
-            auth.revoked_at = datetime.now(timezone.utc)
+            monkeypatch.setattr(shell, '_login', None)
             return True
         monkeypatch.setattr(shell, "_approve", approve)
-        monkeypatch.setattr(commands, "run_command", lambda *_: pytest.fail("Revoked session must not execute"))
+        monkeypatch.setattr(commands, "run_command", lambda *a, **kw: pytest.fail("Lost native host must not execute"))
         assert dispatch(desktop, {"command": "Write-Output no"})["error"] == "desktop_shell_declined"
+
+    @pytest.mark.parametrize('state', ['expired', 'revoked', 'deleted'])
+    def test_web_session_change_during_confirmation_does_not_disable_command(self, desktop, monkeypatch, tmp_path, state):
+        from datetime import timedelta
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        from app.domain.models import AuthSession, utc_now
+        from app.services import desktop_projects
+
+        engine = create_engine(f"sqlite:///{(tmp_path / 'legacy-auth.db').as_posix()}")
+        AuthSession.__table__.create(engine)
+        with Session(engine) as db:
+            session = AuthSession(
+                id=desktop.extensions.principal.session_id, user_id=desktop.actor_id,
+                tenant_id='local-tenant', token_hash='legacy-only',
+                expires_at=utc_now() + timedelta(hours=1),
+            )
+            db.add(session)
+            db.commit()
+            desktop.extensions.db = db
+            monkeypatch.setattr(desktop_projects, 'session_project_root', lambda *a, **kw: None)
+            changed = []
+            def approve(*args):
+                if state == 'expired':
+                    session.expires_at = utc_now() - timedelta(days=1)
+                elif state == 'revoked':
+                    session.revoked_at = utc_now()
+                else:
+                    db.delete(session)
+                db.commit()
+                changed.append(state)
+                return True
+            monkeypatch.setattr(shell, '_approve', approve)
+            result = dispatch(desktop, {'command': 'echo native-after-web-session-change', 'shell': 'cmd'})
+            assert changed == [state]
+            assert result['exit_code'] == 0 and result['output'] == 'native-after-web-session-change', result
+            assert not result['timed_out'] and not result['truncated']
+        engine.dispose()
 
     @pytest.mark.parametrize(("choice", "command", "expected"), [
         ("auto", "Write-Output 'native-powershell'", "native-powershell"),
