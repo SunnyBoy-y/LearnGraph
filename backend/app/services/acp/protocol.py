@@ -124,7 +124,7 @@ def supports_load_session(capabilities: dict[str, Any] | None) -> bool:
         return True
     session_caps = capabilities.get("sessionCapabilities") or capabilities.get("session_capabilities")
     if isinstance(session_caps, dict):
-        return "load" in session_caps or "resume" in session_caps
+        return "load" in session_caps
     return False
 
 
@@ -135,19 +135,36 @@ def supports_resume_session(capabilities: dict[str, Any] | None) -> bool:
     return isinstance(session_caps, dict) and "resume" in session_caps
 
 
+def supports_close_session(capabilities: dict[str, Any] | None) -> bool:
+    if not isinstance(capabilities, dict):
+        return False
+    session_caps = capabilities.get("sessionCapabilities") or capabilities.get("session_capabilities")
+    return isinstance(session_caps, dict) and "close" in session_caps
+
+
+_LOCAL_ACP_PRESETS: tuple[tuple[str, str, str, list[str]], ...] = (
+    ("agy", "Antigravity CLI (agy)", "agy", ["acp", "--stdio"]),
+    ("claude-agent-acp", "Claude Agent ACP", "claude-agent-acp", []),
+    ("codex-acp", "Codex ACP", "codex-acp", []),
+    ("opencode", "OpenCode ACP", "opencode", ["acp"]),
+    ("gemini", "Gemini CLI (ACP)", "gemini", ["--acp"]),
+)
+
+
 def detect_local_acp_agents() -> list[dict[str, Any]]:
     """Detect locally installed ACP-compatible CLI agents."""
     found: list[dict[str, Any]] = []
-    agy_path = shutil.which("agy")
-    if agy_path:
-        found.append(
-            {
-                "agent_key": "agy",
-                "display_name": "Antigravity CLI (agy)",
-                "command": ["agy"],
-                "args": ["acp", "--stdio"],
-                "executable_path": agy_path,
-                "transport": "stdio",
-            }
-        )
+    for agent_key, display_name, binary, args in _LOCAL_ACP_PRESETS:
+        executable_path = shutil.which(binary)
+        if executable_path:
+            found.append(
+                {
+                    "agent_key": agent_key,
+                    "display_name": display_name,
+                    "command": [binary],
+                    "args": list(args),
+                    "executable_path": executable_path,
+                    "transport": "stdio",
+                }
+            )
     return found

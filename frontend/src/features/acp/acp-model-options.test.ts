@@ -50,6 +50,30 @@ describe('buildACPModelGroups', () => {
       models_json: { availableModels: [{ modelId: ' same ', name: 'First' }, { modelId: 'same', name: 'Second' }, { modelId: ' ', name: 'Blank' }] } }
     expect(buildACPModelGroups([agent], withEmptyConfig)[0].models).toEqual([{ id: 'same', label: 'First' }])
   })
+
+  it('flattens grouped config option choices', () => {
+    const groupedBinding = {
+      ...binding,
+      config_options_json: [{
+        id: 'model',
+        currentValue: 'model-b',
+        options: [
+          {
+            group: 'group-1',
+            name: 'Primary',
+            options: [
+              { value: 'model-a', name: 'Model A' },
+              { value: 'model-b', name: 'Model B' },
+            ],
+          },
+        ],
+      }],
+    } as ACPSessionBinding
+    expect(buildACPModelGroups([agent], groupedBinding)[0].models).toEqual([
+      { id: 'model-a', label: 'Model A' },
+      { id: 'model-b', label: 'Model B' },
+    ])
+  })
 })
 
 describe('getACPSelectedModelId', () => {

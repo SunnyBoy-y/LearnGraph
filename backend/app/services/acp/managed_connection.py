@@ -65,9 +65,11 @@ class ManagedACPConnection:
 
     def pop_raw_models(self, ext_sid: str) -> dict[str, Any]:
         models = self._raw_models_by_session.pop(ext_sid, None)
-        if models is None and self._last_raw_models is not None:
+        if models is None and not self._pending_session_reqs and self._last_raw_models is not None:
             models = self._last_raw_models
-        self._last_raw_models = None
+            self._last_raw_models = None
+        elif models is not None and not self._pending_session_reqs:
+            self._last_raw_models = None
         return models or {}
 
     def handle_session_update(self, ext_sid: str, update: Any) -> None:

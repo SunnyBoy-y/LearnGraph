@@ -21,7 +21,12 @@ import { applyStreamUpdates } from '@/features/chat/chat-stream-updates'
 import { tx as translateUi } from '@/lib/i18n'
 import { workspaceQueryKey } from '@/lib/query-keys'
 import type { Message, MessagePart, Session } from '@/types/sessions'
-import { ACP_DEFAULT_MODEL_ID, buildACPModelGroups, getACPSelectedModelId } from './acp-model-options'
+import {
+  ACP_DEFAULT_MODEL_ID,
+  buildACPModelGroups,
+  flattenConfigOptionChoices,
+  getACPSelectedModelId,
+} from './acp-model-options'
 
 export interface UseACPSessionOptions {
   workspaceId: string
@@ -300,7 +305,8 @@ export function useACPSession({
         }
 
         const modelConfig = targetBinding.config_options_json.find((option) => option.id === 'model')
-        if (modelConfig?.options?.length && !modelConfig.options.some((option) => option.value === modelId)) {
+        const flattenedModelChoices = flattenConfigOptionChoices(modelConfig?.options)
+        if (flattenedModelChoices.length > 0 && !flattenedModelChoices.some((option) => option.value === modelId)) {
           throw new Error(translateUi('ACP 会话未提供所选模型。', 'The ACP session does not offer the selected model.'))
         }
         // Older ACP agents expose models through session/set_model rather than config options.
@@ -422,22 +428,37 @@ export function useACPSession({
 
           if (type === 'acp.session_meta' && data.key) {
             if (currentScopeRef.current !== turn.scope) continue
-            setLocalBinding((prev) => {
+            const metaKey = data.key
+            const metaValue = data.value
+            const applyMeta = (prev: ACPSessionBinding | null): ACPSessionBinding | null => {
               if (currentScopeRef.current !== turn.scope || controller.signal.aborted) return prev
               const base = prev ?? binding
               if (!base) return prev
               const next: ACPSessionBinding = { ...base }
-              if (data.key === 'available_commands' && Array.isArray(data.value)) {
-                next.available_commands_json = data.value as ACPSlashCommand[]
-              } else if (data.key === 'usage' && typeof data.value === 'object' && data.value !== null) {
-                next.usage_json = data.value as ACPSessionBinding['usage_json']
-              } else if (data.key === 'current_mode' && typeof data.value === 'string') {
-                next.current_mode = data.value
-              } else if (data.key === 'config_options' && Array.isArray(data.value)) {
-                next.config_options_json = data.value as ACPConfigOption[]
+              if (metaKey === 'available_commands' && Array.isArray(metaValue)) {
+                next.available_commands_json = metaValue as ACPSlashCommand[]
+              } else if (metaKey === 'usage' && typeof metaValue === 'object' && metaValue !== null) {
+                next.usage_json = metaValue as ACPSessionBinding['usage_json']
+              } else if (metaKey === 'current_mode' && typeof metaValue === 'string') {
+                next.current_mode = metaValue
+              } else if (metaKey === 'current_model' && typeof metaValue === 'string' && metaValue.trim()) {
+                next.current_model = metaValue.trim()
+                next.models_json = { ...next.models_json, currentModelId: metaValue.trim() }
+              } else if (metaKey === 'config_options' && Array.isArray(metaValue)) {
+                next.config_options_json = metaValue as ACPConfigOption[]
+                const modelOpt = next.config_options_json.find((option) => option.id === 'model')
+                if (modelOpt?.currentValue?.trim()) {
+                  next.current_model = modelOpt.currentValue.trim()
+                  next.models_json = { ...next.models_json, currentModelId: modelOpt.currentValue.trim() }
+                }
               }
               return next
-            })
+            }
+            setLocalBinding(applyMeta)
+            queryClient.setQueryData<ACPSessionBinding | null>(
+              workspaceQueryKey(workspaceId, 'acp-binding', targetSessionId),
+              (prev) => applyMeta(prev ?? null),
+            )
             continue
           }
 
@@ -497,7 +518,7 @@ export function useACPSession({
         onTurnFinished?.(targetSessionId)
       }
     },
-    [binding, isStreaming, onTurnFinished, scope, setLocalMessages, syncSessionTitle, workspaceId],
+    [binding, isStreaming, onTurnFinished, queryClient, scope, setLocalMessages, syncSessionTitle, workspaceId],
   )
 
   const cancel = useCallback(async () => {

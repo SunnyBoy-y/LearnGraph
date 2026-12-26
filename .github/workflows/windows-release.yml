@@ -1,0 +1,95 @@
+name: Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to build (branch, tag or SHA); defaults to the selected ref
+        required: false
+        type: string
+  push:
+    branches:
+      - 'feat/acp-*'
+    tags:
+      - 'v*'
+
+concurrency:
+  group: windows-release-${{ github.ref }}-${{ inputs.ref || github.sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Build Windows x64 installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the requested ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve the built commit
+        id: revision
+        shell: pwsh
+        run: |
+          $sha = (git rev-parse HEAD).Trim()
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "sha=$sha"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            runtime-libs/package-lock.json
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.8'
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1 # v2.16.0
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Ensure NSIS 3 is available
+        shell: pwsh
+        run: |
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $makensis)) {
+            choco install nsis -y --no-progress
+          }
+          if (!(Test-Path -LiteralPath $makensis)) {
+            throw "NSIS makensis.exe not found at $makensis"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $makensis)
+
+      - name: Build Windows installer (.exe)
+        shell: pwsh
+        run: |
+          $installer = (& ./desktop/build-installer.ps1 | Select-Object -Last 1).Trim()
+          if (!(Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "Installer not found: $installer"
+          }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $name = Split-Path -Leaf $installer
+          Set-Content -LiteralPath "$installer.sha256" -Value "$hash  $name" -Encoding ascii
+          Get-Item -LiteralPath $installer, "$installer.sha256" | Format-Table Name, Length
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LearnGraph-Windows-x64-${{ steps.revision.outputs.sha }}
+          path: |
+            desktop/build/LearnGraph-Setup-*-x64.exe
+            desktop/build/LearnGraph-Setup-*-x64.exe.sha256
+          if-no-files-found: error
+          retention-days: 30

@@ -131,6 +131,7 @@ class PopenNdjsonTransport:
                 resolved = shutil.which(executable)
                 if resolved:
                     executable = resolved
+            argv = self._build_spawn_argv(executable, [*self.command[1:], *self.args])
 
             kwargs: dict[str, Any] = {
                 "stdin": subprocess.PIPE,
@@ -143,10 +144,7 @@ class PopenNdjsonTransport:
             if os.name == "nt":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             try:
-                self._proc = subprocess.Popen(
-                    [executable, *self.command[1:], *self.args],
-                    **kwargs,
-                )
+                self._proc = subprocess.Popen(argv, **kwargs)
             except (OSError, ValueError) as exc:
                 raise ACPTransportError(f"Failed to start ACP process: {exc}") from exc
 
@@ -185,6 +183,26 @@ class PopenNdjsonTransport:
         if self._inbox is None:
             return None
         return await self._inbox.get()
+
+    @staticmethod
+    def _build_spawn_argv(executable: str, tail_args: list[str]) -> list[str]:
+        if os.name == "nt":
+            lower = executable.lower()
+            if lower.endswith(".ps1"):
+                base = executable[:-4]
+                for ext in (".exe", ".cmd", ".bat"):
+                    sibling = base + ext
+                    if os.path.isfile(sibling):
+                        executable = sibling
+                        lower = executable.lower()
+                        break
+            if lower.endswith((".cmd", ".bat")):
+                comspec = os.environ.get("COMSPEC", "cmd.exe")
+                return [comspec, "/d", "/s", "/c", executable, *tail_args]
+            if lower.endswith(".ps1"):
+                shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell.exe"
+                return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *tail_args]
+        return [executable, *tail_args]
 
     @staticmethod
     def _write_line_sync(stream: Any, line: bytes) -> None:

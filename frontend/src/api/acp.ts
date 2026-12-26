@@ -108,9 +108,11 @@ export interface ACPConfigPatch {
 }
 
 export interface ACPConfigOptionChoice {
-  value: string
+  value?: string
   name: string
   description?: string
+  group?: string
+  options?: ACPConfigOptionChoice[]
 }
 
 export interface ACPConfigOption {

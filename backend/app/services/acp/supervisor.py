@@ -33,7 +33,9 @@ from app.services.acp.protocol import (
     build_client_capabilities,
     build_client_info,
     build_mcp_server_models,
+    supports_close_session,
     supports_load_session,
+    supports_resume_session,
 )
 from app.services.acp.transport import ACPTransportError, PopenNdjsonTransport
 from app.services.acp.turn_runner import run_acp_prompt_turn
@@ -200,6 +202,12 @@ class ACPSessionSupervisor:
                     await asyncio.wait_for(conn.connection.cancel(session_id=ext_sid), timeout=2.0)
                 except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError):
                     pass
+                caps = conn.initialize_result.get("agentCapabilities")
+                if supports_close_session(caps if isinstance(caps, dict) else None):
+                    try:
+                        await asyncio.wait_for(conn.connection.close_session(session_id=ext_sid), timeout=2.0)
+                    except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError):
+                        pass
             await self.bridge.release_session(ext_sid)
             conn.session_queues.pop(ext_sid, None)
             conn.meta_buffers.pop(ext_sid, None)
@@ -250,11 +258,22 @@ class ACPSessionSupervisor:
         caps = conn.initialize_result.get("agentCapabilities")
         return caps if isinstance(caps, dict) else {}
 
+    @staticmethod
+    def _default_fallback_cwd() -> str:
+        cwd_path = Path.cwd().resolve()
+        if (
+            cwd_path.name.lower() == "backend"
+            and (cwd_path.parent / "backend").is_dir()
+            and ((cwd_path.parent / "frontend").is_dir() or (cwd_path.parent / ".git").exists())
+        ):
+            return str(cwd_path.parent)
+        return str(cwd_path)
+
     async def discover_agent_models(
         self, *, workspace_id: str, agent: ACPAgentConfig, env: dict[str, str],
     ) -> dict[str, Any]:
         """Read a disposable session's model menu, without credentials or a prompt."""
-        cwd = agent.default_cwd or str(Path.cwd().resolve())
+        cwd = agent.default_cwd or self._default_fallback_cwd()
         conn = _ManagedConnection(
             workspace_id=workspace_id, agent_id=agent.id, spec_hash=agent.launch_spec_hash,
             transport=PopenNdjsonTransport(list(agent.command or []), list(agent.args or []), env=env, cwd=cwd),
@@ -284,11 +303,20 @@ class ACPSessionSupervisor:
                 raw_models = observed_models
             options = _dump_list(result.get("configOptions"))
             deadline = asyncio.get_running_loop().time() + _HANDSHAKE_META_WAIT_SECONDS
-            while not raw_models and not options and asyncio.get_running_loop().time() < deadline:
-                options = list((conn.meta_buffers.get(ext_sid) or {}).get("config_options") or [])
-                if not options:
-                    await asyncio.sleep(0.05)
-            return extract_session_models(raw_models, options)
+            while asyncio.get_running_loop().time() < deadline:
+                if not isinstance(raw_models, dict) or not raw_models:
+                    raw_models = conn.pop_raw_models(ext_sid) or raw_models
+                buffered_options = (conn.meta_buffers.get(ext_sid) or {}).get("config_options")
+                if isinstance(buffered_options, list) and buffered_options:
+                    options = list(buffered_options)
+                has_model_option = any(
+                    isinstance(opt, dict) and str(opt.get("id") or "") == "model"
+                    for opt in options
+                )
+                if raw_models or has_model_option:
+                    break
+                await asyncio.sleep(0.05)
+            return extract_session_models(raw_models if isinstance(raw_models, dict) else {}, options)
         finally:
             caps = conn.initialize_result.get("agentCapabilities") or {}
             session_caps = caps.get("sessionCapabilities") or {}
@@ -328,14 +356,7 @@ class ACPSessionSupervisor:
                 return local_dir.strip()
         if agent.default_cwd and agent.default_cwd.strip():
             return agent.default_cwd.strip()
-        cwd_path = Path.cwd().resolve()
-        if (
-            cwd_path.name.lower() == "backend"
-            and (cwd_path.parent / "backend").is_dir()
-            and ((cwd_path.parent / "frontend").is_dir() or (cwd_path.parent / ".git").exists())
-        ):
-            return str(cwd_path.parent)
-        return str(cwd_path)
+        return self._default_fallback_cwd()
 
     async def ensure_session_ready(
         self,
@@ -433,6 +454,24 @@ class ACPSessionSupervisor:
                 ext_sid = existing_ext_id
             except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError) as exc:
                 logger.warning("ACP session/load failed, falling back to session/new: %s", exc)
+        elif existing_ext_id and supports_resume_session(agent_caps):
+            resume_fn = getattr(conn.connection, "resume_session", None)
+            if callable(resume_fn):
+                try:
+                    resumed = await asyncio.wait_for(
+                        resume_fn(
+                            cwd=cwd,
+                            session_id=existing_ext_id,
+                            mcp_servers=mcp_models,
+                            **system_prompt_kwargs,
+                        ),
+                        timeout=30.0,
+                    )
+                    dumped = _dump_model(resumed)
+                    result = dumped if isinstance(dumped, dict) else {}
+                    ext_sid = existing_ext_id
+                except (ACPTransportError, RequestError, ConnectionError, asyncio.TimeoutError) as exc:
+                    logger.warning("ACP session/resume failed, falling back to session/new: %s", exc)
 
         if not ext_sid:
             try:
@@ -462,10 +501,10 @@ class ACPSessionSupervisor:
             cwd=cwd,
         )
 
-        deadline = asyncio.get_running_loop().time() + _HANDSHAKE_META_WAIT_SECONDS
+        deadline = asyncio.get_running_loop().time() + 0.35
         while asyncio.get_running_loop().time() < deadline:
             buf = conn.meta_buffers.get(ext_sid)
-            if buf and "available_commands" in buf and "usage" in buf:
+            if buf and "available_commands" in buf:
                 break
             await asyncio.sleep(0.05)
         meta_buf = dict(conn.meta_buffers.get(ext_sid) or {})
@@ -704,6 +743,15 @@ class ACPSessionSupervisor:
                 binding.current_mode = mode_id
             if updated_options is not None:
                 binding.config_options_json = updated_options
+            elif config_id is not None and value is not None:
+                patched_options = [
+                    {**opt, "currentValue": value}
+                    if isinstance(opt, dict) and str(opt.get("id") or "") == config_id
+                    else opt
+                    for opt in (binding.config_options_json or [])
+                ]
+                binding.config_options_json = patched_options
+                conn.meta_buffers.setdefault(active_ext_sid, {})["config_options"] = patched_options
             effective_model = model_id or (value if config_id == "model" else None)
             if effective_model is not None:
                 binding.current_model = effective_model

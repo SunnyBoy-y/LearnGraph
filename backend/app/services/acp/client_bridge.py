@@ -197,14 +197,16 @@ class ACPTerminalManager:
             except Exception:
                 term.exit_code = term.proc.poll()
 
-    def _get(self, terminal_id: str) -> _ManagedTerminal:
+    def _get(self, terminal_id: str, external_session_id: str | None = None) -> _ManagedTerminal:
         term = self._terminals.get(terminal_id)
         if term is None:
             raise ACPRPCError(-32002, f"Terminal not found: {terminal_id}")
+        if external_session_id is not None and term.external_session_id != external_session_id:
+            raise ACPRPCError(-32002, f"Terminal not found for session: {terminal_id}")
         return term
 
-    def output(self, terminal_id: str) -> dict[str, Any]:
-        term = self._get(terminal_id)
+    def output(self, terminal_id: str, *, external_session_id: str | None = None) -> dict[str, Any]:
+        term = self._get(terminal_id, external_session_id)
         with term.lock:
             decoded = term.buffer.decode("utf-8", errors="replace")
             truncated = term.truncated
@@ -214,21 +216,33 @@ class ACPTerminalManager:
             "exitStatus": term.exit_status(),
         }
 
-    async def wait_for_exit(self, terminal_id: str) -> dict[str, Any]:
-        term = self._get(terminal_id)
+    async def wait_for_exit(
+        self, terminal_id: str, *, external_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        term = self._get(terminal_id, external_session_id)
         code = await asyncio.to_thread(term.proc.wait)
         term.exit_code = code
         if term.reader_thread is not None and term.reader_thread.is_alive():
             await asyncio.to_thread(term.reader_thread.join, 2.0)
         return {"exitCode": code, "signal": None}
 
-    async def kill(self, terminal_id: str) -> dict[str, Any]:
-        term = self._get(terminal_id)
+    async def kill(
+        self, terminal_id: str, *, external_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        term = self._get(terminal_id, external_session_id)
         await asyncio.to_thread(self._terminate_proc_sync, term.proc)
         term.exit_code = term.proc.poll()
         return {}
 
-    async def release(self, terminal_id: str) -> dict[str, Any]:
+    async def release(
+        self, terminal_id: str, *, external_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        if external_session_id is not None:
+            existing = self._terminals.get(terminal_id)
+            if existing is None:
+                return {}
+            if existing.external_session_id != external_session_id:
+                raise ACPRPCError(-32002, f"Terminal not found for session: {terminal_id}")
         term = self._terminals.pop(terminal_id, None)
         if term is None:
             return {}
@@ -404,7 +418,8 @@ class ACPClientBridge(SDKACPClient):
         **kwargs: Any,
     ) -> TerminalOutputResponse:
         try:
-            res = self.terminals.output(terminal_id)
+            self._require_session(session_id)
+            res = self.terminals.output(terminal_id, external_session_id=session_id)
             raw_exit = res.get("exitStatus")
             exit_status = (
                 TerminalExitStatus(exit_code=raw_exit.get("exitCode"), signal=raw_exit.get("signal"))
@@ -426,7 +441,8 @@ class ACPClientBridge(SDKACPClient):
         **kwargs: Any,
     ) -> WaitForTerminalExitResponse:
         try:
-            res = await self.terminals.wait_for_exit(terminal_id)
+            self._require_session(session_id)
+            res = await self.terminals.wait_for_exit(terminal_id, external_session_id=session_id)
             return WaitForTerminalExitResponse(exit_code=res.get("exitCode"), signal=res.get("signal"))
         except ACPRPCError as exc:
             raise exc.to_request_error() from exc
@@ -438,7 +454,8 @@ class ACPClientBridge(SDKACPClient):
         **kwargs: Any,
     ) -> KillTerminalResponse:
         try:
-            await self.terminals.kill(terminal_id)
+            self._require_session(session_id)
+            await self.terminals.kill(terminal_id, external_session_id=session_id)
             return KillTerminalResponse()
         except ACPRPCError as exc:
             raise exc.to_request_error() from exc
@@ -450,7 +467,8 @@ class ACPClientBridge(SDKACPClient):
         **kwargs: Any,
     ) -> ReleaseTerminalResponse:
         try:
-            await self.terminals.release(terminal_id)
+            self._require_session(session_id)
+            await self.terminals.release(terminal_id, external_session_id=session_id)
             return ReleaseTerminalResponse()
         except ACPRPCError as exc:
             raise exc.to_request_error() from exc
@@ -508,16 +526,24 @@ class ACPClientBridge(SDKACPClient):
             )
         if method == "terminal/output":
             tid = str(params.get("terminalId") or params.get("terminal_id") or "")
-            return self.terminals.output(tid)
+            if ext_sid:
+                self._require_session(ext_sid)
+            return self.terminals.output(tid, external_session_id=ext_sid or None)
         if method == "terminal/wait_for_exit":
             tid = str(params.get("terminalId") or params.get("terminal_id") or "")
-            return await self.terminals.wait_for_exit(tid)
+            if ext_sid:
+                self._require_session(ext_sid)
+            return await self.terminals.wait_for_exit(tid, external_session_id=ext_sid or None)
         if method == "terminal/kill":
             tid = str(params.get("terminalId") or params.get("terminal_id") or "")
-            return await self.terminals.kill(tid)
+            if ext_sid:
+                self._require_session(ext_sid)
+            return await self.terminals.kill(tid, external_session_id=ext_sid or None)
         if method == "terminal/release":
             tid = str(params.get("terminalId") or params.get("terminal_id") or "")
-            return await self.terminals.release(tid)
+            if ext_sid:
+                self._require_session(ext_sid)
+            return await self.terminals.release(tid, external_session_id=ext_sid or None)
         if method == "session/request_permission":
             binding = self._require_session(ext_sid)
             tool_call = params.get("toolCall") or params.get("tool_call") or {}

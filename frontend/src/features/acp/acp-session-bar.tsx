@@ -108,11 +108,23 @@ export function ACPSessionBar({
                 onUpdateConfig({ config_id: option.id, value: e.target.value })
               }
             >
-              {(option.options ?? []).map((choice) => (
-                <option key={choice.value} value={choice.value}>
-                  {choice.name}
-                </option>
-              ))}
+              {(option.options ?? []).map((choice, idx) =>
+                Array.isArray(choice.options) && choice.options.length > 0 ? (
+                  <optgroup key={`${option.id}-group-${idx}-${choice.name}`} label={choice.name}>
+                    {choice.options.map((nested) =>
+                      nested.value ? (
+                        <option key={nested.value} value={nested.value}>
+                          {nested.name}
+                        </option>
+                      ) : null,
+                    )}
+                  </optgroup>
+                ) : choice.value ? (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.name}
+                  </option>
+                ) : null,
+              )}
             </select>
           ))}
 
@@ -120,7 +132,11 @@ export function ACPSessionBar({
             <select
               aria-label={tx('模式', 'Mode')}
               className="h-6 rounded border border-border bg-background px-2 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              value={binding.current_mode ?? fallbackModes[0].id}
+              value={
+                fallbackModes.some((mode) => mode.id === binding.current_mode)
+                  ? binding.current_mode!
+                  : fallbackModes[0].id
+              }
               disabled={attaching || isStreaming}
               onChange={(e) => onUpdateConfig({ mode_id: e.target.value })}
             >

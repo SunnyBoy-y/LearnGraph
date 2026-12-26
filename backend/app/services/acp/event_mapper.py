@@ -63,7 +63,15 @@ class ACPTurnEventMapper:
         if kind == "config_option_update":
             options = update.get("configOptions") or update.get("config_options") or []
             self.meta_updates["config_options"] = options
-            return [self._meta_event("config_options", options)]
+            events = [self._meta_event("config_options", options)]
+            for opt in options if isinstance(options, list) else []:
+                if isinstance(opt, dict) and str(opt.get("id") or "") == "model":
+                    model_val = opt.get("currentValue") or opt.get("current_value")
+                    if isinstance(model_val, str) and model_val.strip():
+                        self.meta_updates["current_model"] = model_val.strip()
+                        events.append(self._meta_event("current_model", model_val.strip()))
+                    break
+            return events
         return []
 
     def _next_sequence(self) -> int:
@@ -79,6 +87,9 @@ class ACPTurnEventMapper:
                 return content["text"]
             if isinstance(content.get("text"), str):
                 return content["text"]
+        if isinstance(content, list):
+            parts = [self._extract_text(item) for item in content]
+            return "".join(part for part in parts if part)
         return ""
 
     def _handle_chunk(self, update: dict[str, Any], *, part_type: str) -> list[dict[str, Any]]:

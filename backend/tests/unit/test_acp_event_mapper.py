@@ -134,3 +134,29 @@ def test_event_mapper_populates_tool_name_locations_and_diff_summary() -> None:
     assert "diff: README.md" in part["content"]
     assert "Applied patch" in part["content"]
     assert "terminal: term-1" in part["content"]
+
+
+def test_event_mapper_handles_list_chunks_and_config_model_meta() -> None:
+    mapper = ACPTurnEventMapper(session_id="chat-3", message_id="msg-3")
+    events = mapper.apply_notification(
+        {
+            "sessionUpdate": "agent_message_chunk",
+            "content": [
+                {"type": "text", "text": "Part 1 "},
+                {"type": "text", "text": "Part 2"},
+            ],
+        }
+    )
+    meta_events = mapper.apply_notification(
+        {
+            "sessionUpdate": "config_option_update",
+            "configOptions": [
+                {"id": "model", "name": "Model", "type": "select", "currentValue": "gpt-5"},
+            ],
+        }
+    )
+    assert events and events[0]["part"]["content_delta"] == "Part 1 Part 2"
+    assert mapper.meta_updates["current_model"] == "gpt-5"
+    assert any(e["type"] == "acp.session_meta" and e["key"] == "current_model" and e["value"] == "gpt-5" for e in meta_events)
+    text, _ = mapper.finalize("completed")
+    assert text == "Part 1 Part 2"
