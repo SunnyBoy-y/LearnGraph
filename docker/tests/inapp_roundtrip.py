@@ -6,6 +6,7 @@ Run exclusively on disposable GitHub-hosted runners, never a developer daemon.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,10 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import uuid
 
-from docker.tests.test_release import ROOT, release
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('release', ROOT / 'scripts/docker-release.py')
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
 
 
 FEED = '''import updater.agent as product
@@ -35,6 +39,14 @@ class LocalReleases(product.Agent):
 product.Agent = LocalReleases
 product.main()
 '''
+
+
+def published_port(info):
+    # A running container can briefly have no published binding during recreate.
+    bindings = (info.get('NetworkSettings', {}).get('Ports') or {}).get('8000/tcp')
+    if not bindings or not bindings[0].get('HostPort'):
+        raise ConnectionError('Application port is not published yet')
+    return bindings[0]['HostPort']
 
 
 def main():
@@ -86,8 +98,10 @@ def main():
     auth = {}
 
     def api(method, path, data=None, *, authenticated=True):
-        info = json.loads(docker('inspect', container('app')))[0]
-        port = info['NetworkSettings']['Ports']['8000/tcp'][0]['HostPort']
+        snapshot = docker('inspect', container('app'), check=False)
+        if not snapshot:
+            raise ConnectionError('Application container was replaced during inspection')
+        port = published_port(json.loads(snapshot)[0])
         headers = {'Content-Type': 'application/json'}
         if authenticated and auth:
             headers['Authorization'] = 'Bearer ' + auth['access_token']
@@ -204,12 +218,29 @@ def main():
                 "assert Path('/data/attachment-proof.txt').read_text() == 'attachment retained'")
             print('PASS: real authenticated app API -> OCI sidecar update/restart/history rollback; session, database writes and attachment retained (local release images)', flush=True)
         finally:
-            for cid in docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project).splitlines():
+            # Stop the producer first so a failing probe cannot race the real
+            # updater recreating application containers during fixture cleanup.
+            for cid in docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project,
+                              '--filter', 'label=com.docker.compose.service=release-updater').splitlines():
                 info = json.loads(docker('inspect', cid))[0]
                 assert info['Config']['Labels'].get(label_key) == owner
-                if info['State'].get('ExitCode') or info['State'].get('Health', {}).get('Status') == 'unhealthy':
-                    print(docker('logs', '--tail', '50', cid, check=False), flush=True)
                 docker('rm', '-f', cid)
+            for _ in range(10):
+                owned = docker('ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project).splitlines()
+                if not owned:
+                    break
+                for cid in owned:
+                    snapshot = docker('inspect', cid, check=False)
+                    if not snapshot:
+                        continue
+                    info = json.loads(snapshot)[0]
+                    assert info['Config']['Labels'].get(label_key) == owner
+                    if info['State'].get('ExitCode') or info['State'].get('Health', {}).get('Status') == 'unhealthy':
+                        print(docker('logs', '--tail', '50', cid, check=False), flush=True)
+                    docker('rm', '-f', cid)
+                time.sleep(.2)
+            else:
+                raise RuntimeError('Owned containers did not finish stopping')
             for kind in ('volume', 'network'):
                 for name in docker(kind, 'ls', '-q', '--filter', f'label={label_key}={owner}').splitlines():
                     assert json.loads(docker(kind, 'inspect', name))[0]['Labels'].get(label_key) == owner
