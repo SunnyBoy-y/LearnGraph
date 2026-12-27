@@ -7,6 +7,11 @@ on:
         description: Existing stable release tag to complete
         required: true
         default: v0.8.6
+      reuse_images:
+        description: Reuse existing public images; still run all deployment and OCI checks
+        type: boolean
+        required: false
+        default: false
   release:
     types: [published]
 
@@ -20,6 +25,7 @@ permissions:
 jobs:
   images:
     name: Publish ${{ matrix.role }}
+    if: github.event_name != 'workflow_dispatch' || !inputs.reuse_images
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -129,6 +135,7 @@ jobs:
   deployment:
     name: Verify anonymous NAS installation and attach the bundle
     needs: images
+    if: always() && !cancelled() && (needs.images.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.reuse_images))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -144,11 +151,23 @@ jobs:
         uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2
         with:
           version: v5.5.1
+      - uses: oras-project/setup-oras@22ce207df3b08e061f537244349aac6ae1d214f6 # v1
+        with:
+          version: 1.5.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.version || github.event.release.tag_name }}
           path: .release-source
           persist-credentials: false
+      - name: Validate the published stable release before reusing images
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          test "$(cat .release-source/VERSION)" = "$RELEASE_TAG"
+          gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '.isDraft == false and .isPrerelease == false' | grep -qx true
       - name: Install exactly as a NAS user with only Docker
         env:
           RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
@@ -157,12 +176,12 @@ jobs:
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
           # Do not log in before this check: every download must be public.
           for suffix in '' '-sandboxd' '-updater' '-runner'; do
-            # The app is published by Docker.yml in parallel with this workflow.
-            for attempt in $(seq 1 60); do
+          # The app is published by Docker.yml (up to 50 minutes) in parallel.
+            for attempt in $(seq 1 300); do
               if docker manifest inspect "$image:$RELEASE_TAG$suffix" >/dev/null 2>&1; then
                 break
               fi
-              [ "$attempt" -lt 60 ] || { echo "Public image unavailable: $image:$RELEASE_TAG$suffix" >&2; exit 1; }
+              [ "$attempt" -lt 300 ] || { echo "Public image unavailable: $image:$RELEASE_TAG$suffix" >&2; exit 1; }
               sleep 10
             done
           done
@@ -208,9 +227,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the candidate OCI artifact
         run: |
-          # Do not resolve image tags to digests here: the updater's identical
-          # embedded template must produce exactly the same config hashes.
-          docker compose --env-file /dev/null -f "$RUNNER_TEMP/bundle/docker-compose.oci.yml" publish --yes "$COMPOSE_IMAGE-candidate-$GITHUB_RUN_ID"
+          # Preserve all interpolation and tags, matching the updater's template.
+          python scripts/publish-compose.py --file "$RUNNER_TEMP/bundle/docker-compose.oci.yml" --reference "$COMPOSE_IMAGE-candidate-$GITHUB_RUN_ID"
           docker logout ghcr.io
       - name: Verify anonymous OCI installation and the real updater
         env:
@@ -250,7 +268,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Publish the verified OCI artifact
-        run: docker compose --env-file /dev/null -f "$RUNNER_TEMP/bundle/docker-compose.oci.yml" publish --yes "$COMPOSE_IMAGE"
+        run: python scripts/publish-compose.py --file "$RUNNER_TEMP/bundle/docker-compose.oci.yml" --reference "$COMPOSE_IMAGE"
       - name: Generate and attach the verified deployment files
         env:
           RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}

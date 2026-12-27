@@ -6,6 +6,8 @@
 
 如果宿主机已安装 Docker Compose **5.5.1 或更新版本**，可以直接使用同一公开 GHCR 包中的 OCI Compose 标签，无需下载源码、Compose 文件或 VERSION 文件。以下标签由 Docker deployment release 工作流在安装与更新兼容检查通过后发布；主应用镜像存在本身不代表 `-compose` 标签已就绪。
 
+维护者可手动运行该工作流，填写已有正式版本并勾选 `reuse_images`，复用 GitHub 已构建的公开镜像。此模式仍执行完整匿名安装、Runner 初始化、OCI 升级/回滚和实际更新器验收；仅省去重复镜像构建。新 Release 默认构建全部配套镜像。
+
 ~~~sh
 docker compose -p learngraph \
   -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \

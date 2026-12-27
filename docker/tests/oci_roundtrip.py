@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -157,7 +158,26 @@ def main():
             images.append(updater)
             docker('build', '--quiet', '-f', str(root / 'Updater.Dockerfile'), '-t', updater, str(root))
             reference = 'oci://' + image + ':v1.0.0-compose'
-            docker('compose', '-f', str(compose), 'publish', '--insecure-registry', '--yes', reference[6:])
+            def publish(file, target):
+                subprocess.run([sys.executable, str(ROOT / 'scripts/publish-compose.py'),
+                                '--file', str(file), '--reference', target, '--plain-http'],
+                               env=env, check=True)
+            # Exercise the entire real template, including interpolated sizes,
+            # durations and ports that break Compose's own publish scanner.
+            full = root / 'full-compose.json'
+            full.write_text(json.dumps(release.oci_model(ROOT, (ROOT / 'VERSION').read_text().strip(),
+                                                       image, 'LearnGraph/OCIFixture')), encoding='utf-8')
+            publish(full, image + ':full-template')
+            full_model = json.loads(docker('compose', '--insecure-registry', f'localhost:{port}',
+                                          '-f', 'oci://' + image + ':full-template', 'config', '--format', 'json'))
+            baseline = json.loads(docker('compose', '-f', str(full), 'config', '--format', 'json'))
+            if full_model != baseline:
+                raise RuntimeError('OCI loading changed the full resolved Compose configuration')
+            if int(full_model['services']['app']['mem_limit']) != 4 * 1024**3:
+                raise RuntimeError('The full OCI template lost its interpolated memory limit')
+            if full_model['services']['app']['ports'][0]['published'] != '18000':
+                raise RuntimeError('The full OCI template lost its interpolated port')
+            publish(compose, reference[6:])
             remote = ('compose', '--insecure-registry', f'localhost:{port}', '-f', reference)
             docker(*remote, 'up', '--yes', '-d', '--no-build', '--pull', 'never',
                    '--wait', '--wait-timeout', '60')
