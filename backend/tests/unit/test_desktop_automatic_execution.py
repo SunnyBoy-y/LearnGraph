@@ -10,6 +10,17 @@ pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows native desktop'
 _AUTOMATIC_GATE = desktop_shell._approve
 
 
+def _completed(runtime, started):
+    assert 'process_id' in started, started
+    process_id = started['process_id']
+    waited, _ = dispatch(runtime, 'desktop_wait_commands', {'process_ids': [process_id]})
+    assert waited.get('timed_out') is False, waited
+    assert waited['completed_ids'] == [process_id], waited
+    result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': process_id})
+    assert not result['running'], result
+    return result
+
+
 @pytest.fixture
 def automatic(native, monkeypatch):
     monkeypatch.setattr(desktop_shell, '_approve', _AUTOMATIC_GATE)
@@ -43,7 +54,7 @@ def test_build_tools_receive_windows_paths_without_host_secrets(automatic, monke
         "$values['is64bit'] = [Environment]::Is64BitProcess; $values | ConvertTo-Json -Compress")
     result, _ = dispatch(runtime, tool, {'command': command, 'shell': 'powershell'})
     if tool == 'desktop_run_command':
-        result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': result['process_id'], 'wait_seconds': 10})
+        result = _completed(runtime, result)
     assert result['exit_code'] == 0, result
     values = json.loads(result['output'])
     is_64bit = values.pop('is64bit')
@@ -59,8 +70,7 @@ def test_build_tools_receive_windows_paths_without_host_secrets(automatic, monke
 def test_coding_command_and_preview_run_without_confirmation(automatic):
     runtime, _, root = automatic
     started, _ = dispatch(runtime, 'desktop_run_command', {'command': 'echo automatic-coding', 'shell': 'cmd'})
-    assert 'process_id' in started, started
-    result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': started['process_id'], 'wait_seconds': 5})
+    result = _completed(runtime, started)
     assert not result['running'] and result['exit_code'] == 0 and 'automatic-coding' in result['output']
     (root / 'index.html').write_text('<h1>Automatic native preview</h1>')
     preview, _ = dispatch(runtime, 'desktop_preview_start', {
