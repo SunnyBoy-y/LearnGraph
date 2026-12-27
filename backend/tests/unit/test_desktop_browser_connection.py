@@ -93,10 +93,11 @@ def debugging_server(monkeypatch):
 def test_debugging_handshake_uses_browser_budget_not_tcp_timeout(debugging_server):
     debugging_server.hold_handshake = True
     finished = threading.Event()
+    deadline = time.monotonic() + 8
 
     def read_version():
         try:
-            with browser._browser(Path("owned-browser"), time.monotonic() + 8) as cdp:
+            with browser._browser(Path("owned-browser"), deadline) as cdp:
                 return cdp.call("Browser.getVersion")
         finally:
             finished.set()
@@ -106,10 +107,11 @@ def test_debugging_handshake_uses_browser_budget_not_tcp_timeout(debugging_serve
         try:
             assert debugging_server.entered.wait(2)
             # A valid startup can exceed the old three-second handshake cap.
-            finished.wait(3.2)
+            assert not finished.wait(3.2), "Handshake ended before the browser budget expired"
         finally:
             debugging_server.release.set()
-        assert pending.result(timeout=3) == {"product": "fixture"}
+        # Allow the remaining operation budget and its bounded profile cleanup.
+        assert pending.result(timeout=max(0, deadline - time.monotonic()) + 3) == {"product": "fixture"}
 
 
 def test_debugging_connection_survives_idle_beyond_tcp_timeout(debugging_server):
