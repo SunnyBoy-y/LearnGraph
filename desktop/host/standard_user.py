@@ -102,22 +102,25 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
         return subprocess.call(command)
     kernel, security = windows_api()
     source, restricted = wt.HANDLE(), wt.HANDLE()
-    sid = wt.LPVOID()
+    sid, admin_sid = wt.LPVOID(), wt.LPVOID()
     child = ProcessInfo()
     logs = tempfile.TemporaryDirectory(prefix='LearnGraph GUI launcher ', dir=os.environ.get('RUNNER_TEMP'))
     output = Path(logs.name) / 'child.log'
     try:
         # TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT.
         checked(security.OpenProcessToken(kernel.GetCurrentProcess(), 0x008B, ctypes.byref(source)))
-        # Disable administrative groups and all privileges except traverse checks.
-        checked(security.CreateRestrictedToken(source, 0x0005, 0, None, 0, None, 0, None, ctypes.byref(restricted)))
+        # Keep the logon SID required by the runner's window station.
+        # Disable the administrators group and all privileges except traverse.
+        checked(security.ConvertStringSidToSidW('S-1-5-32-544', ctypes.byref(admin_sid)))
+        disabled = SidAndAttributes(admin_sid, 0)
+        checked(security.CreateRestrictedToken(source, 0x0001, 1, ctypes.byref(disabled),
+            0, None, 0, None, ctypes.byref(restricted)))
         checked(security.ConvertStringSidToSidW('S-1-16-8192', ctypes.byref(sid)))
         label = SidAndAttributes(sid, 0x20)  # SE_GROUP_INTEGRITY
         checked(security.SetTokenInformation(restricted, 25, ctypes.byref(label),
             ctypes.sizeof(label) + security.GetLengthSid(sid)))
         startup = StartupInfo()
         startup.cb = ctypes.sizeof(startup)
-        startup.desktop = r'winsta0\default'
         # Captured high-integrity stdio handles aren't a reliable child console.
         # Initialize Python without inherited handles and forward an owned log.
         command[2:2] = ['--stdio-log', str(output)]
@@ -138,6 +141,8 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
                 kernel.CloseHandle(handle)
         if sid:
             kernel.LocalFree(sid)
+        if admin_sid:
+            kernel.LocalFree(admin_sid)
         logs.cleanup()
 
 
