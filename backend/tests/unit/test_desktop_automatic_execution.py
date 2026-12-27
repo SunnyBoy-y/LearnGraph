@@ -1,4 +1,5 @@
 """Registered EXE commands run using the production gate without a GUI helper."""
+import json
 import os
 import pytest
 
@@ -35,13 +36,24 @@ def test_build_tools_receive_windows_paths_without_host_secrets(automatic, monke
         paths.append(name)
     monkeypatch.setenv('LEARNGRAPH_API_KEY', 'private-test-value')
     monkeypatch.setenv('UNRELATED_SECRET', 'private-test-value')
-    names = ','.join(f"'{name}'" for name in paths + ['LEARNGRAPH_API_KEY', 'UNRELATED_SECRET'])
-    command = f"@({names}) | ForEach-Object {{ [Environment]::GetEnvironmentVariable($_) }}"
+    secrets = ['LEARNGRAPH_API_KEY', 'UNRELATED_SECRET']
+    names = ','.join(f"'{name}'" for name in paths + secrets)
+    command = (f"$values = @{{}}; @({names}) | ForEach-Object {{ "
+        "$values[$_] = [Environment]::GetEnvironmentVariable($_) }; "
+        "$values['is64bit'] = [Environment]::Is64BitProcess; $values | ConvertTo-Json -Compress")
     result, _ = dispatch(runtime, tool, {'command': command, 'shell': 'powershell'})
     if tool == 'desktop_run_command':
         result, _ = dispatch(runtime, 'desktop_get_command', {'process_id': result['process_id'], 'wait_seconds': 10})
     assert result['exit_code'] == 0, result
-    assert result['output'].strip().splitlines() == [os.environ[name] for name in paths]
+    values = json.loads(result['output'])
+    is_64bit = values.pop('is64bit')
+    assert isinstance(is_64bit, bool), values
+    expected = {name: os.environ[name] for name in paths}
+    # WOW64 normalizes ProgramFiles for the child architecture. An x86 host
+    # intentionally starts OS-native PowerShell through Sysnative when present.
+    expected['ProgramFiles'] = os.environ.get(
+        'ProgramW6432' if is_64bit else 'ProgramFiles(x86)', os.environ['ProgramFiles'])
+    assert values == {**expected, **dict.fromkeys(secrets)}, values
 
 
 def test_coding_command_and_preview_run_without_confirmation(automatic):

@@ -15,6 +15,8 @@ on:
   pull_request:
     paths:
       - desktop/**
+      - backend/tests/unit/test_desktop_*.py
+      - backend/tests/api/test_desktop_*.py
       - backend/app/services/desktop_*.py
       - backend/pyproject.toml
       - backend/uv.lock
@@ -24,6 +26,8 @@ on:
     branches: [main]
     paths:
       - desktop/**
+      - backend/tests/unit/test_desktop_*.py
+      - backend/tests/api/test_desktop_*.py
       - backend/app/services/desktop_*.py
       - backend/pyproject.toml
       - backend/uv.lock
@@ -166,7 +170,7 @@ jobs:
           $env:PATH = $originalPath
           Push-Location backend
           try {
-            & ../desktop/build/ci-x86-env/Scripts/python.exe -m pytest tests/unit/test_desktop_platform.py tests/unit/test_desktop_shell_actions.py -vv -s --tb=short --junitxml=test-results/desktop-x86-shell.xml
+            & ../desktop/build/ci-x86-env/Scripts/python.exe -m pytest tests/unit/test_desktop_platform.py tests/unit/test_desktop_shell_actions.py tests/unit/test_desktop_automatic_execution.py -vv -s --tb=short --junitxml=test-results/desktop-x86-shell.xml
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             if ('${{ inputs.shell_diagnostics_only }}' -eq 'true') { exit 0 }
             $tests = @(Get-ChildItem tests/unit/test_desktop_*.py | ForEach-Object { $_.FullName })
