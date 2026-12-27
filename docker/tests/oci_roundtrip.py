@@ -31,6 +31,11 @@ from pathlib import Path
 from unittest.mock import patch
 from updater.agent import Agent, UpdateError
 class LocalReleases(Agent):
+    def command_failed(self, result):
+        # This owned fixture contains no operator credentials; retain Docker's
+        # diagnostics here while production jobs keep their existing redaction.
+        print(result.stderr, file=sys.stderr)
+
     def prepare_image(self, job):
         # Only release discovery/download is a fixture. Run the real journal,
         # version/source checks, preflight, switch, health checks and recovery.
@@ -126,7 +131,8 @@ def main():
             compose.write_text(json.dumps(model), encoding='utf-8')
             (root / 'App.Dockerfile').write_text(
                 f'FROM {args.base}\nUSER root\nLABEL io.learngraph.oci-test={owner}\n'
-                'ARG VERSION\nARG BROKEN=0\nENV OCI_FIXTURE_BROKEN=$BROKEN\n'
+                'ARG VERSION\nARG BROKEN=0\n'
+                'ENV OCI_FIXTURE_BROKEN=$BROKEN LEARNGRAPH_APP_VERSION=$VERSION\n'
                 'LABEL org.opencontainers.image.version=$VERSION\n'
                 'LABEL org.opencontainers.image.source=https://github.com/LearnGraph/OCIFixture\n'
                 'LABEL io.learngraph.primary-database=sqlite-only\n'

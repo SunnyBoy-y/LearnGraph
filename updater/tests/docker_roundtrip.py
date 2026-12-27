@@ -110,11 +110,15 @@ HEALTHCHECK --interval=1s --timeout=1s --start-period=1s --retries=2 CMD python 
         agent.state['releases'] = [{'version': 'v1.1.0'}, {'version': 'v1.2.0'}]
         job = wait_job(agent, agent.submit(target='v1.1.0', request_id=uuid.uuid4().hex))
         assert job['status'] == 'succeeded', job
+        assert not list(agent.private.glob('*.db'))
         results.append('upgrade: all three containers use v1.1.0 and pass readiness')
+        results.append('default upgrade reuses the database without creating a snapshot')
         app_id = agent.containers()['app']['Id']
         agent.command(['exec', app_id, 'python', '-c', "import urllib.request; urllib.request.urlopen('http://localhost:8000/write').read()"])
-        rollback = wait_job(agent, agent.submit(rollback_id=job['id'], request_id=uuid.uuid4().hex))
+        rollback = wait_job(agent, agent.submit(rollback_id=job['id'], request_id=uuid.uuid4().hex,
+                                              backup_before_update=True))
         assert rollback['status'] == 'succeeded', rollback
+        assert len(list(agent.private.glob('*.db'))) == 1
         app_id = agent.containers()['app']['Id']
         count = agent.command(['exec', app_id, 'python', '-c', "import sqlite3; print(sqlite3.connect('/data/learngraph.db').execute('SELECT COUNT(*) FROM messages').fetchone()[0])"])
         assert count == '1', count
@@ -131,6 +135,7 @@ HEALTHCHECK --interval=1s --timeout=1s --start-period=1s --retries=2 CMD python 
         assert bad['status'] == 'rolled_back', bad
         assert bad['rollback_attempts'] == 2, bad
         assert agent.current()['version'] == 'v1.0.0'
+        assert len(list(agent.private.glob('*.db'))) == 1
         results.append('unhealthy image + injected first rollback failure: background recovery restores healthy v1.0.0 without updater restart')
         agent.state['releases'].append({'version': 'v1.3.0'})
         before = {name: item['Id'] for name, item in agent.containers().items()}
@@ -140,7 +145,8 @@ HEALTHCHECK --interval=1s --timeout=1s --start-period=1s --retries=2 CMD python 
         results.append('corrupt packaged VERSION: preflight rejects image without replacing any running container')
         # Emulate agent death after a new image was installed but before journal
         # commit. Recovery runs against real containers, using saved image IDs.
-        good = wait_job(agent, agent.submit(target='v1.1.0', request_id=uuid.uuid4().hex))
+        good = wait_job(agent, agent.submit(target='v1.1.0', request_id=uuid.uuid4().hex,
+                                          backup_before_update=True))
         assert good['status'] == 'succeeded', good
         good['status'] = 'applying'
         agent.save()
@@ -149,8 +155,8 @@ HEALTHCHECK --interval=1s --timeout=1s --start-period=1s --retries=2 CMD python 
         assert restarted.current()['version'] == 'v1.0.0'
         assert restarted.state['jobs'][-1]['status'] == 'rolled_back'
         results.append('agent restart: persisted incomplete transaction restores v1.0.0')
-        assert len(list(agent.private.glob('*.db'))) == 4
-        results.append('four SQLite backups copied to host; integrity and foreign-key checks passed')
+        assert len(list(agent.private.glob('*.db'))) == 2
+        results.append('explicit upgrade and rollback each created one verified SQLite backup; default/recovery paths created none')
         report = {'passed': results, 'project': project, 'local_fixture_images': True, 'product_settings_loader': True}
         (root / 'verification.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
