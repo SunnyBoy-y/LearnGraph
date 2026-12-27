@@ -38,7 +38,7 @@ def native_window(pid: int):
         if owner.value == pid:
             name = ctypes.create_unicode_buffer(128)
             user.GetClassNameW(hwnd, name, len(name))
-            if name.value == "FLUTTER_RUNNER_WIN32_WINDOW":
+            if name.value in ("FLUTTER_RUNNER_WIN32_WINDOW", "LEARNGRAPH_NATIVE_WINDOW"):
                 windows.append(hwnd)
         return True
 
@@ -58,13 +58,17 @@ def has_workspace_surface(user, hwnd):
 
     callback_type = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     user.EnumChildWindows.argtypes = [wt.HWND, callback_type, wt.LPARAM]
+    user.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    user.GetWindowLongW.restype = wt.LONG
     found = []
 
     @callback_type
     def collect(child, _):
         name = ctypes.create_unicode_buffer(128)
         user.GetClassNameW(child, name, len(name))
-        if name.value == "Static":
+        # A native status label is also Static. Only the WebView container has
+        # WS_CLIPCHILDREN, so retry-screen labels cannot fake a live WebView.
+        if name.value == "Static" and user.GetWindowLongW(child, -16) & 0x02000000:
             found.append(child)
         return True
 

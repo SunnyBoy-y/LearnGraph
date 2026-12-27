@@ -12,7 +12,7 @@ if not defined PS_EXE (
     pause
     exit /b 1
 )
-"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0desktop\build-installer.ps1" -Interactive
+"%PS_EXE%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0desktop\build-installer.ps1" -Interactive %*
 set "BUILD_EXIT=%ERRORLEVEL%"
 pause
 exit /b %BUILD_EXIT%

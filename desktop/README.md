@@ -141,7 +141,21 @@ EXE 版新建项目只需提供「项目目录」：可以输入新目录的绝�
 
 在模型连接页的「导入配置」中，可发现当前登录用户的 Codex 与 CC Switch 配置（Windows 与 macOS 均按用户目录读取）。Codex 支持 `CODEX_HOME` 或用户目录下的 `.codex`；CC Switch 支持 `.cc-switch/cc-switch.db` 及旧版 JSON 配置。扫描只读，先预览、再勾选导入，原工具配置不被改写，密钥沿用 LearnGraph 加密存储。订阅账号的 OAuth 刷新令牌不会被复制，需在 LearnGraph 单独授权。Docker 部署仍只读取明确授权挂载的来源，不扫描访问者或服务运行者的个人主目录。
 
-左上角版本标签（收起时为下载图标）可检查更新、查看发布说明并下载新版。首次使用默认开启稳定版自动检查，保留已有关闭设置；运行期间约每 20 分钟检查。可在「桌面版本与更新」关闭或选择预发布通道。GitHub API 不可用时，稳定版从同仓库最新正式发布页读取实际附件。安装版只匹配 `LearnGraph-Setup-<版本>-x64.exe`，便携版只匹配 `LearnGraph-Portable-<版本>-x64.zip`。GitHub 提供 SHA-256 时可在应用内下载并校验。安装版和便携版共用同版本完整 ZIP，更新器读取 ZIP 目录并分段拉取差异，无法复用时下载完整包。点击「重启并更新」后备份主数据库并切换程序，便携版保留原位的 `LearnGraphData`。只有安装包时可退出并打开 Setup。macOS 按架构下载完整 DMG，校验后点击打开镜像，退出应用并运行安装工具。缺少摘要时可使用手动下载链接。
+左上角版本标签（收起时为下载图标）与「桌面版本与更新」统一在应用内检查、下载和校验更新，不会回退到浏览器下载。默认稳定版自动检查，保留已有关闭设置；运行期间约每 20 分钟检查，可关闭或切换预发布通道。GitHub API 不可用时，稳定版读取同仓库正式发布页中的实际附件，并从该发布的 `.sha256` 附件补齐校验信息。缺少可靠校验信息时在应用内提示失败并允许重试，绝不安装未经校验的文件。发布 Windows 的 EXE、ZIP 时须同时上传构建脚本生成的同名 `.sha256` 文件。
+
+Windows 安装版匹配 `LearnGraph-Setup-<版本>-<x64或x86>.exe`，便携版匹配 `LearnGraph-Portable-<版本>-<x64或x86>.zip`，按当前进程的实际位数隔离更新，32 位进程在 64 位 Windows 上也不会误取 x64 包。优先复用同架构 ZIP 中未变化的文件，无法复用时仍在应用内下载完整包。点击「重启并更新」后，独立更新进程等待应用和本地服务退出，备份 SQLite，在原安装磁盘暂存并替换程序，再重新启动；安装版保留原数据目录，便携版原位保留 `LearnGraphData` 和非程序文件，无需用户解压 ZIP 或迁移数据。只有 EXE 时使用内置下载得到的 NSIS 安装器更新模式，原生显示安装进度。
+
+macOS 的 Intel 与 Apple Silicon 分别匹配 `macos-x86_64.dmg` 与 `macos-arm64.dmg`。更新器在应用内下载、校验并暂存新版，使用系统 `hdiutil`、`ditto`、`codesign` 处理镜像和签名，校验 Bundle ID、版本及既有 Developer ID 团队，正式签名应用还须通过 Gatekeeper 评估。确认后自动退出、替换原 `.app` 并重新启动，不再要求用户打开镜像拖动替换。ZIP/DMG 更新会等待工作区就绪，启动失败时停止新版并尝试恢复旧程序及更新前数据库；备份保存在数据目录的 `update-backups`。已准备的下载可以跨应用重启恢复，完成后的下载与临时运行时会在下次检查时清理。
+
+首次运行安装器时，Windows 与 macOS 都会识别原安装位置、提示替换旧版并保留数据，确认后关闭正在运行的应用再安装。Windows 缺少 WebView2 时通过微软签名的引导程序原生安装，可重试或取消，不打开浏览器。
+
+主窗口退出后，独立更新进程仍会显示系统原生进度窗口；Windows 使用 Shell 的 `IProgressDialog`，macOS 使用单独的 AppKit 辅助程序。窗口覆盖校验、安装和重新启动阶段，避免校验大量程序文件时出现无反馈的空档。Windows 辅助程序包含 `asInvoker` 清单，无需管理员权限。
+
+### Windows 32 位构建
+
+支持 Windows 10 及以上 x86 安装版和便携版。在具备 Visual Studio x86/x64 C++ 工具链的 Windows 构建机上使用 `desktop/build-installer.ps1 -Architecture x86`，便携版追加 `-Portable`。也可分别运行 `build-windows.bat -Architecture x86` 和 `build-windows-portable.bat -Architecture x86`。x64 维持 Flutter 外壳；x86 使用同一套现有原生 WebView2 适配器及相同的 Python 服务、React 工作区。
+
+x86 独立打包 32 位 CPython 和原生扩展，需要时从锁定源码构建依赖。Playwright 的 Python win32 轮子内含 x64 Node，因此构建时替换为经过固定 SHA-256 校验的官方 Node 22 LTS x86 运行时（满足该版驱动的 Node >=20 要求）。命令行入口使用按目标架构编译、可随目录移动的 Python 启动器。`verify_payload.py` 检查随包 EXE、DLL、PYD 的真实 PE 架构，阻止仅将 x64 包改名为 x86。`.github/workflows/windows-desktop.yml` 独立构建并测试 x64/x86 两种 EXE 与 ZIP，产物保存在 Actions Artifact；不会自动发布 GitHub Release。
 
 macOS 仅匹配 `LearnGraph-<版本>-macos-<架构>.dmg`，升级时替换 `.app` 并保留 `~/Library/Application Support/LearnGraphDesktop`。
 

@@ -1,12 +1,13 @@
 """Install, upgrade and uninstall two -SmokeIdentity NSIS builds with a disposable user profile."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 import queue
 import threading
 import urllib.request
+from urllib.parse import urlsplit
 from pathlib import Path
 import socket
 import sqlite3
@@ -38,6 +39,52 @@ def registered():
     return True
 
 
+def cancel_upgrade_prompt(setup: Path):
+    import ctypes
+    import ctypes.wintypes as wt
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user.EnumWindows.argtypes = [callback, wt.LPARAM]
+    user.EnumChildWindows.argtypes = [wt.HWND, callback, wt.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    process = subprocess.Popen([str(setup)])
+    found = []
+    @callback
+    def visit(hwnd, _):
+        owner = wt.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value != process.pid:
+            return True
+        lines = []
+        @callback
+        def read(child, _):
+            text = ctypes.create_unicode_buffer(4096)
+            user.GetWindowTextW(child, text, len(text))
+            lines.append(text.value)
+            return True
+        user.EnumChildWindows(hwnd, read, 0)
+        text = '\n'.join(lines)
+        if ('检测到已安装版本' in text and '保留' in text and '关闭' in text) or (
+                'Installed version' in text and 'keep' in text and 'close' in text):
+            found.append(text)
+            user.PostMessageW(hwnd, 0x0111, 2, 0)  # IDCANCEL
+        return True
+    try:
+        for _ in range(100):
+            user.EnumWindows(visit, 0)
+            if found or process.poll() is not None:
+                break
+            time.sleep(.1)
+        assert found, 'Native upgrade prompt must explain replacement, data retention and process shutdown'
+        process.wait(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+
+
 def launch(program: Path, profile: Path):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -63,20 +110,24 @@ def launch(program: Path, profile: Path):
         if worker.poll() is None:
             worker.terminate()
             worker.wait(timeout=15)
-        for _ in range(150):
+        port_file = profile / "LearnGraphDesktop" / "desktop-port.txt"
+        backend_port = int(port_file.read_text().strip()) if port_file.is_file() else None
+        for _ in range(150 if backend_port else 0):
             try:
-                with socket.create_connection(("127.0.0.1", 18762), timeout=0.2):
+                with socket.create_connection(("127.0.0.1", backend_port), timeout=0.2):
                     pass
             except OSError:
                 break
             time.sleep(0.1)
         else:
-            raise RuntimeError("Installed application did not shut down its backend")
+            if backend_port:
+                raise RuntimeError("Installed application did not shut down its backend")
         wait_for_host_exit(profile / "LearnGraphDesktop" / "startup.log")
         time.sleep(2)
 
 
-def launch_host(program: Path, profile: Path):
+@contextmanager
+def running_host(program: Path, profile: Path):
     bundle = program / "desktop-host"
     root = profile / "LearnGraphDesktop"
     root.mkdir(exist_ok=True)
@@ -89,22 +140,33 @@ def launch_host(program: Path, profile: Path):
         threading.Thread(target=lambda: lines.put(worker.stdout.readline()), daemon=True).start()
         try:
             url = json.loads(lines.get(timeout=230))["url"]
-            assert url.startswith("http://127.0.0.1:18762/__desktop/start/")
+            location = urlsplit(url)
+            assert location.scheme == 'http' and location.hostname == '127.0.0.1'
+            assert location.port and location.path.startswith('/__desktop/start/')
             with urllib.request.urlopen(url, timeout=15) as response:
                 assert response.status == 200
                 assert b"learngraph.access_token" in response.read()
+            yield worker
         except Exception:
             print(f"Installed host trace: {log}", file=sys.stderr)
             raise
         finally:
-            worker.stdin.close()
+            try:
+                worker.stdin.close()
+            except OSError:
+                pass
             try:
                 worker.wait(timeout=25)
             except subprocess.TimeoutExpired:
                 worker.kill()
                 worker.wait(timeout=10)
                 raise
-        assert worker.returncode == 0, log
+
+
+def launch_host(program: Path, profile: Path):
+    with running_host(program, profile) as worker:
+        pass
+    assert worker.returncode == 0
 
 
 def test_setup(old_setup: Path, new_setup: Path, old_version: str, new_version: str):
@@ -115,13 +177,16 @@ def test_setup(old_setup: Path, new_setup: Path, old_version: str, new_version: 
         raise RuntimeError("Remove the previous Installer QA copy before re-running.")
     # Build harness additionally inspects each test installer's user-facing product name
     # immediately after installing; production packages must never be passed here.
-    with tempfile.TemporaryDirectory(prefix="LearnGraph-SetupData-", ignore_cleanup_errors=True) as tmp:
+    with tempfile.TemporaryDirectory(prefix="lgq-", ignore_cleanup_errors=True) as tmp:
         profile = Path(tmp)
         try:
-            subprocess.run([str(old_setup), "/S"], check=True, timeout=180)
+            target = profile / '安装目录 with spaces' / INSTALL_KEY
+            command = subprocess.list2cmdline([str(old_setup), '/S']) + ' /D=' + str(target)
+            subprocess.run(command, executable=str(old_setup), check=True, timeout=240)
             name, version, install = reg_info()
             assert name == "LearnGraph Installer QA" and version == old_version
             root = Path(install)
+            assert root == target, 'Installer must honor the selected installation directory'
             assert root.name == INSTALL_KEY
             program = root / "program"
             open_installed(program, profile)
@@ -133,13 +198,17 @@ def test_setup(old_setup: Path, new_setup: Path, old_version: str, new_version: 
             obsolete = program / "obsolete-old-version.txt"
             obsolete.write_text("only present in the old installed program", encoding="utf-8")
 
-            subprocess.run([str(new_setup), "/S"], check=True, timeout=180)
+            with running_host(program, profile) as running:
+                cancel_upgrade_prompt(new_setup)
+                assert running.poll() is None, 'Canceling the upgrade prompt must leave the current app running'
+                subprocess.run([str(new_setup), "/S"], check=True, timeout=240)
+                assert running.poll() is not None, 'Upgrade must close the running installed backend'
             assert reg_info() == (name, new_version, install)
             assert not obsolete.exists()
             open_installed(program, profile)
             with closing(sqlite3.connect(db)) as conn:
                 assert conn.execute("SELECT name FROM workspaces WHERE name=?", (MARKER,)).fetchone() == (MARKER,)
-            print("PASS: installed application opens, upgrades in place, replaces stale program files, and keeps SQLite data.")
+            print("PASS: custom Unicode installation path, startup, running-process shutdown, in-place upgrade, stale-file replacement and SQLite data retention.")
         finally:
             if registered():
                 name, _, install = reg_info()

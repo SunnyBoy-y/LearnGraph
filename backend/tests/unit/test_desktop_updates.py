@@ -10,6 +10,11 @@ from app.services import desktop_platform, desktop_shell,desktop_updates as upda
 @pytest.fixture(autouse=True)
 def windows_package(monkeypatch):
     monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.WINDOWS)
+    architecture = updates._architecture
+    monkeypatch.setattr(updates, '_architecture', lambda: 'x64' if desktop_platform.runtime() == desktop_platform.WINDOWS else architecture())
+    monkeypatch.setattr(updates, '_transfer', {})
+    monkeypatch.setattr(updates, '_ready', None)
+    updates._cancel.clear()
 
 
 def release(version,prerelease=False,*,exe=True):
@@ -32,6 +37,19 @@ def test_release_downloads_cannot_redirect_to_a_different_repository():
     row=release('0.8.0')
     row['html_url']='javascript:alert(1)'
     assert updates.choose_release([row],'0.7.0','stable') is None
+
+
+def test_checksum_cache_is_bounded_to_matching_package_assets():
+    import json
+    row = release('0.8.0')
+    name = row['assets'][0]['name'] + '.sha256'
+    checksum = {'name': name, 'browser_download_url': f'{updates.BASE}/download/v0.8.0/{name}'}
+    row['assets'].append({**checksum, 'uploader': {'description': 'x' * 40000}})
+    row['assets'].append({'name': 'server.tar.gz.sha256',
+        'browser_download_url': f'{updates.BASE}/download/v0.8.0/server.tar.gz.sha256'})
+    latest = updates.choose_release([row], '0.7.0', 'stable')
+    assert latest['checksums'] == [checksum]
+    assert len(json.dumps(latest).encode()) < 32768
 
 
 def test_rate_limited_feed_uses_only_official_published_asset_links(monkeypatch):
@@ -91,7 +109,7 @@ def test_manual_checks_persist_policy_without_any_docker_update(native,monkeypat
     assert not updates.status(context,settings)['auto_check']
     assert calls == [True]
     value=updates.status(context,settings,check=True)
-    assert value['has_update'] and value['manual_download'] and not value['auto_install']
+    assert value['has_update'] and value['native_download'] and not value['manual_download'] and not value['auto_install']
     assert len(calls) == 2
     updates.set_policy(context,settings,'prerelease',False)
     assert updates.status(context,settings)['channel']=='prerelease'
@@ -126,15 +144,23 @@ def test_macos_only_offers_matching_dmg(native, monkeypatch):
     assert result['latest']['name'] == 'LearnGraph-0.8.0-macos-arm64.dmg'
 
 
-def test_dmg_download_verify_and_open(native, monkeypatch, tmp_path):
+@pytest.mark.parametrize('arch', ['arm64', 'x86_64'])
+def test_dmg_download_verify_and_native_install(native, monkeypatch, tmp_path, arch):
     import hashlib
-    from app.services import desktop_download
+    from app.services import desktop_download, desktop_install
     context, settings = native
     monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.MACOS)
-    monkeypatch.setattr(updates.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(updates.platform, 'machine', lambda: arch)
     monkeypatch.setattr(updates, '_transfer', {})
     monkeypatch.setattr(updates, '_ready', None)
-    name = 'LearnGraph-0.8.0-macos-arm64.dmg'
+    app = tmp_path / 'Applications/LearnGraph.app'
+    interpreter = app / 'Contents/Resources/desktop-host/python/bin/python3'
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_bytes(b'python-fixture')
+    monkeypatch.setattr(updates.sys, 'executable', str(interpreter))
+    staged = []
+    monkeypatch.setattr(desktop_install, 'stage_macos', lambda *args: staged.append(args))
+    name = f'LearnGraph-0.8.0-macos-{arch}.dmg'
     image = b'dmg-fixture'
     row = release('0.8.0')
     row['assets'].append({'name': name, 'size': len(image), 'digest': 'sha256:' + hashlib.sha256(image).hexdigest(),
@@ -145,10 +171,14 @@ def test_dmg_download_verify_and_open(native, monkeypatch, tmp_path):
     assert updates.status(context, settings, check=True)['native_download']
     updates._prepare(tmp_path, '0.8.0', 'stable', '0.7.0', 'dmg')
     assert updates._transfer['state'] == 'ready'
+    assert staged[0][2:] == (app, '0.8.0')
     opened = []
-    monkeypatch.setattr(updates.subprocess, 'run', lambda args, check: opened.append(args))
+    monkeypatch.setattr(updates.subprocess, 'Popen', lambda args, **kwargs: opened.append((args, kwargs)))
     updates.action(context, settings, '0.8.0', 'install')
-    assert opened == [['/usr/bin/open', str(updates._ready[2])]]
+    assert opened[0][0][0] == updates._ready[2].parent / 'runtime/bin/python3'
+    assert opened[0][1]['start_new_session'] is True
+    assert opened[0][0][4] == app
+    assert updates._transfer['state'] == 'installing'
     assert updates._ready[2].read_bytes() == image
 
 

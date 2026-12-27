@@ -12,6 +12,7 @@ import threading
 import time
 from types import SimpleNamespace as NS
 import re
+import struct
 
 import httpx
 from packaging.version import InvalidVersion, Version
@@ -71,13 +72,21 @@ def _package():
     return 'portable' if os.environ.get('LEARNGRAPH_DESKTOP_PACKAGE') == 'portable' else 'setup'
 
 
+def _architecture():
+    # platform.machine() reports AMD64 for a 32-bit process on 64-bit Windows.
+    if desktop_platform.runtime() == desktop_platform.MACOS:
+        return {'aarch64': 'arm64', 'amd64': 'x86_64'}.get(platform.machine().lower(), platform.machine().lower())
+    return 'x86' if struct.calcsize('P') == 4 else 'x64'
+
+
 def _matches(tag, name, url, package=None):
     if not isinstance(tag, str) or not re.fullmatch(r'[vV]?\d[0-9a-zA-Z.+-]{0,126}', tag):
         return False
+    arch = r'(?:x86|ia32|win32)' if _architecture() == 'x86' else r'(?:x64|amd64)'
     suffix = {
-        'setup': r'(?:Setup|Installer)-v?{}-(?:x64|amd64)\.exe',
-        'portable': r'Portable-v?{}-(?:x64|amd64)\.zip',
-        'dmg': r'{}-macos-' + re.escape(platform.machine()) + r'\.dmg',
+        'setup': r'(?:Setup|Installer)-v?{}-' + arch + r'\.exe',
+        'portable': r'Portable-v?{}-' + arch + r'\.zip',
+        'dmg': r'{}-macos-' + re.escape(_architecture()) + r'\.dmg',
     }[package or _package()]
     pattern = 'LearnGraph-' + suffix.format(re.escape(tag.lstrip('vV')))
     return bool(isinstance(name, str) and re.fullmatch(pattern, name, re.I | re.ASCII)
@@ -119,21 +128,27 @@ def choose_release(releases, current, channel):
                 break
         if not download:
             continue
-        # Only a digest obtained from the official release API authorizes installation.
+        # Resolve missing API metadata from published checksum sidecars in-process.
+        # Never turn an unavailable digest into an unchecked browser download.
         packages = {}
         for item in assets:
             if not isinstance(item, dict) or item.get('state', 'uploaded') != 'uploaded':
                 continue
             digest = item.get('digest')
             size = item.get('size')
-            if (not isinstance(digest, str) or not re.fullmatch('sha256:[0-9a-f]{64}', digest)
-                    or type(size) is not int or not 0 < size <= 2**31):
-                continue
             for kind in (['portable', 'setup'] if _package() == 'setup' else [_package()]):
                 if _matches(tag, item.get('name'), item.get('browser_download_url'), kind):
                     packages[kind] = {'name': item['name'], 'url': item['browser_download_url'],
-                                      'size': size, 'sha256': digest[7:]}
-        choices.append((version, {'packages': packages,'version': str(version), 'tag': tag, 'url': page, 'download_url': download, 'name': name,
+                                      'size': size if type(size) is int and 0 < size <= 2**31 else None,
+                                      'sha256': digest[7:] if isinstance(digest, str) and re.fullmatch('sha256:[0-9a-fA-F]{64}', digest) else None}
+        checksum_names = {item['name'] + '.sha256' for item in packages.values()} | {'SHA256SUMS'}
+        checksums = [{'name': item['name'], 'browser_download_url': item['browser_download_url']}
+                     for item in assets if isinstance(item, dict) and
+                     isinstance(item.get('name'), str) and
+                     item['name'] in checksum_names and
+                     item.get('browser_download_url') == f"{BASE}/download/{tag}/{item['name']}" and
+                     re.fullmatch(r'[a-zA-Z0-9_.+-]+', item['name'])]
+        choices.append((version, {'packages': packages, 'checksums': checksums, 'version': str(version), 'tag': tag, 'url': page, 'download_url': download, 'name': name,
             'notes': str(release.get('body') or '')[:4000], 'published_at': release.get('published_at'),
             'prerelease': prerelease}))
     return max(choices, key=lambda item: item[0])[1] if choices else None
@@ -152,7 +167,7 @@ def _view(data, settings):
     latest = latest if valid else None
     return {'enabled': True, 'runtime_mode': 'desktop', 'current': {'version': settings.app_version},
             'repository': REPOSITORY, 'channel': data['channel'], 'auto_check': data['auto_check'],
-            'package': _package(), 'manual_download': True, 'native_download': bool(latest and latest.get('packages')),
+            'package': _package(), 'architecture': _architecture(), 'manual_download': False, 'native_download': bool(latest and latest.get('packages')),
             'transfer': dict(_transfer), 'auto_install': False, 'has_update': bool(latest),
             'latest': latest, 'checked_at': data.get('checked_at'), 'check_error': data.get('check_error'),
             'message': '下载并校验后，由你确认安装。', 'jobs': []}
@@ -164,15 +179,17 @@ def status(context, settings, *, check=False):
         return _view(_read(path), settings)
     try:
         data = _read(path)
+        if not _transfer:
+            _resume(path.parent, settings.app_version)
         if _transfer.get('state') in ('downloading', 'ready', 'installing'):
             return _view(data, settings)
         try:
-            due = (data.get('package') != _package() or data.get('installed') != settings.app_version
+            due = (data.get('package') != _package() or data.get('architecture') != _architecture() or data.get('installed') != settings.app_version
                    or not 0 <= time.time() - float(data.get('last_attempt', 0)) < CHECK_INTERVAL)
         except (ValueError, TypeError):
             due = True
         if check or data['auto_check'] and due:
-            data.update(last_attempt=time.time(), package=_package(), installed=settings.app_version)
+            data.update(last_attempt=time.time(), package=_package(), architecture=_architecture(), installed=settings.app_version)
             try:
                 rows = fetch_releases()
                 if rows and rows[0].get('fallback') and data['channel'] == 'prerelease':
@@ -211,49 +228,133 @@ def set_policy(context, settings, channel, auto_check):
 
 _transfer = {}
 _ready = None
+_cancel = threading.Event()
+
+
+def _forget_job(profile):
+    try:
+        (profile / 'desktop-update-job.json').unlink(missing_ok=True)
+    except OSError:
+        # A read-only or quarantined journal must not keep cancellation busy.
+        pass
+
+
+def _resume(profile, installed):
+    """Retain a verified ready download across restarts; clean completed jobs."""
+    global _ready
+    journal = profile / 'desktop-update-job.json'
+    try:
+        if not journal.is_file() or journal.resolve() != journal or journal.stat().st_size > 32768:
+            return
+        saved = json.loads(journal.read_text(encoding='utf-8'))
+        root = _program_root()
+        folder = root if _package() == 'portable' else root.parent
+        job = folder / saved['job']
+        package = job / saved['name']
+        if (not re.fullmatch(r'\.learngraph-update-[a-zA-Z0-9_-]+', saved['job']) or
+                job.resolve() != job or str(root) != saved['root'] or saved['package'] != _package() or
+                not re.fullmatch(r'[0-9a-f]{64}', saved['sha256']) or
+                not _matches(saved['tag'], saved['name'], saved['url'], saved['kind'])):
+            return
+        if (job / 'completed').is_file():
+            shutil.rmtree(job, ignore_errors=True)
+            if not job.exists():
+                journal.unlink(missing_ok=True)
+        elif (job / 'error.log').is_file():
+            _transfer.update(state='failed', version=saved['version'],
+                             error='上次更新未完成。请查看安装目录中的更新错误日志，然后在应用内重试。')
+        elif package.is_file() and Version(saved['version']) > Version(installed.lstrip('vV')):
+            _ready = (root, profile, package, saved['sha256'], saved['version'])
+            _transfer.update(state='ready', version=saved['version'], kind=saved['kind'])
+    except (OSError, ValueError, TypeError, KeyError):
+        return
+
+
+def _program_root():
+    executable = Path(sys.executable).resolve()
+    if _package() == 'dmg':
+        for parent in executable.parents:
+            if parent.suffix == '.app':
+                return parent
+        raise ValueError('The update must run from an installed app bundle')
+    return executable.parents[2]
 
 
 def _prepare(profile, version, channel, installed, package):
-    from app.services.desktop_download import download
+    from app.services.desktop_download import download, resolve_asset
     global _ready
     job = None
     try:
         latest = choose_release(fetch_releases(), installed, channel)
         if not latest or latest['version'] != version or not latest['packages']:
             raise ValueError('Release changed')
-        root = Path(sys.executable).resolve().parents[2]
+        root = _program_root()
         kind = package
         if package == 'setup' and root.name == 'program' and 'portable' in latest['packages']:
             kind = 'portable'
         asset = latest['packages'][kind]
         if package == 'portable' and profile != root / 'LearnGraphData':
             raise ValueError('Unexpected portable profile')
-        folder = root.parent if package == 'setup' and kind == 'portable' else profile
+        # Program swaps must stay on the destination volume, including custom
+        # installation directories and portable installations on removable drives.
+        folder = root if package == 'portable' else root.parent
+        if not os.access(folder, os.W_OK):
+            raise PermissionError('Application folder is not writable')
         job = Path(tempfile.mkdtemp(prefix='.learngraph-update-', dir=folder))
         path = job / asset['name']
 
         def report(mode, received, total):
+            if _cancel.is_set():
+                raise InterruptedError('Download cancelled')
             _transfer.update(mode=mode, received=received, total=total, size=asset['size'])
 
         with httpx.Client(follow_redirects=True, timeout=30) as client:
+            asset = resolve_asset(client, asset, latest.get('checksums', []))
             mode, total = download(client, asset, path, root if kind == 'portable' else None, report)
-        if package != 'dmg':
-            runtime = Path(sys.executable).parent
-            # The currently running Python locks its own DLLs until the host exits.
-            shutil.copytree(runtime, job / 'runtime', ignore=shutil.ignore_patterns(
-                'site-packages', 'Scripts', '__pycache__', 'test', 'tests'))
-            shutil.copyfile(Path(__file__).with_name('desktop_install.py'), job / 'install.py')
-            if kind == 'portable':
-                from app.services.desktop_install import extract
-                stage = job / 'staged'
-                stage.mkdir()
-                extract(path, stage, version, package == 'portable')
+        runtime = Path(sys.executable).parent
+        if package == 'dmg':
+            runtime = runtime.parent
+        # A detached interpreter survives replacement of the complete app bundle.
+        shutil.copytree(runtime, job / 'runtime', symlinks=True, ignore=shutil.ignore_patterns(
+            'site-packages', 'Scripts', '__pycache__', 'test', 'tests', 'include'))
+        shutil.copyfile(Path(__file__).with_name('desktop_install.py'), job / 'install.py')
+        if kind == 'portable':
+            from app.services.desktop_install import extract
+            stage = job / 'staged'
+            stage.mkdir()
+            extract(path, stage, version, package == 'portable')
+        elif kind == 'dmg':
+            from app.services.desktop_install import stage_macos
+            stage_macos(path, job / 'staged.app', root, version)
+        if package == 'dmg':
+            progress = job / 'staged.app/Contents/Helpers/LearnGraphSetup'
+            if progress.is_file():
+                shutil.copy2(progress, job / 'LearnGraphProgress')
+        else:
+            progress = (job / 'staged/desktop-host/update-progress.exe' if kind == 'portable' else
+                        root / 'desktop-host/update-progress.exe')
+            if progress.is_file():
+                shutil.copyfile(progress, job / 'update-progress.exe')
+        if _cancel.is_set():
+            raise InterruptedError('Download cancelled')
         _ready = (root, profile, path, asset['sha256'], version)
-        _transfer.update(state='ready', mode=mode, received=total, total=total, kind=kind)
+        _save(profile / 'desktop-update-job.json', {
+            'job': job.name, 'root': str(root), 'name': path.name, 'version': version,
+            'sha256': asset['sha256'], 'tag': latest['tag'], 'url': asset['url'], 'package': package, 'kind': kind})
+        if _cancel.is_set():
+            raise InterruptedError('Download cancelled')
+        _transfer.update(state='ready', version=version, mode=mode, received=total, total=total, kind=kind)
+    except InterruptedError:
+        if job:
+            shutil.rmtree(job, ignore_errors=True)
+        _ready = None
+        _forget_job(profile)
+        _transfer.clear()
     except Exception:
         if job:
             shutil.rmtree(job, ignore_errors=True)
-        _transfer.update(state='failed', error='下载或校验失败，请重新检查更新，或下载完整包。')
+        _ready = None
+        _transfer.update(state='failed', error='更新准备失败：请检查网络、安装目录写入权限及发布包校验信息，然后在应用内重试。')
 
 
 def action(context, settings, version, operation):
@@ -261,6 +362,16 @@ def action(context, settings, version, operation):
     path = _path(context, settings)
     with _lock:
         data = _read(path)
+        if operation == 'cancel' and _transfer.get('version') == version:
+            if _transfer.get('state') == 'downloading':
+                _cancel.set()
+            elif _transfer.get('state') != 'installing':
+                if _ready:
+                    shutil.rmtree(_ready[2].parent, ignore_errors=True)
+                _forget_job(path.parent)
+                _ready = None
+                _transfer.clear()
+            return _view(data, settings)
         latest = _view(data, settings)['latest']
         if not latest or latest['version'] != version:
             raise AppError(409, 'update_changed', '版本已变化，请重新检查更新')
@@ -268,6 +379,8 @@ def action(context, settings, version, operation):
             if _transfer.get('state') in ('downloading', 'ready', 'installing'):
                 return _view(data, settings)
             _transfer.clear()
+            _cancel.clear()
+            _ready = None
             _transfer.update(state='downloading', version=version)
             threading.Thread(target=_prepare, args=(path.parent, version, data['channel'], settings.app_version,
                                                    _package()), daemon=True).start()
@@ -279,19 +392,25 @@ def action(context, settings, version, operation):
                 _transfer.clear()
             else:
                 from app.services.desktop_download import sha256
-                if sha256(package) != digest:
+                try:
+                    verified = sha256(package) == digest
+                except OSError:
+                    verified = False
+                if not verified:
                     raise AppError(409, 'invalid_download', '更新文件已变化，请取消后重新下载')
-                if _package() == 'dmg':
-                    subprocess.run(['/usr/bin/open', str(package)], check=True)
-                    _transfer.update(state='opened')
-                else:
-                    job = package.parent
-                    subprocess.Popen([job / 'runtime/python.exe', '-I', '-B', job / 'install.py', root, profile,
+                job = package.parent
+                mac = _package() == 'dmg'
+                python = job / ('runtime/bin/python3' if mac else 'runtime/python.exe')
+                options = {'start_new_session': True} if mac else {'creationflags': subprocess.CREATE_NO_WINDOW}
+                try:
+                    subprocess.Popen([python, '-I', '-B', job / 'install.py', root, profile,
                                       package, digest, version, str(os.getppid()), str(os.getpid())],
                                      cwd=job, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-                    _transfer.update(state='installing')
-                    print('{"event":"quit-for-update"}', flush=True)
+                                     stderr=subprocess.DEVNULL, **options)
+                except OSError:
+                    raise AppError(503, 'update_start_failed', '无法启动原生更新器，请检查程序目录权限或安全软件拦截，然后在应用内重试。') from None
+                _transfer.update(state='installing')
+                print('{"event":"quit-for-update"}', flush=True)
         else:
             raise AppError(409, 'update_not_ready', '请先下载更新')
         return _view(data, settings)

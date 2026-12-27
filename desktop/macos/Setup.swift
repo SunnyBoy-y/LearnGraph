@@ -18,9 +18,9 @@ private func alert(_ title: String, _ detail: String, _ buttons: String...) -> N
   return dialog
 }
 
-private func choose(_ prompt: String, directory: Bool) -> URL? {
+private func choose(_ prompt: String, directory: Bool, initial: URL? = nil) -> URL? {
   let panel = NSOpenPanel()
-  panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+  panel.directoryURL = initial ?? URL(fileURLWithPath: "/Applications", isDirectory: true)
   panel.canChooseDirectories = directory
   panel.canCreateDirectories = directory
   panel.canChooseFiles = !directory
@@ -43,10 +43,54 @@ private func validateTarget(_ url: URL) throws {
         !files.fileExists(atPath: url.path) || isLearnGraph(url) else {
     throw SetupError("请选择独立的 LearnGraph 应用位置。")
   }
-  let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-  guard !running.contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) else {
-    throw SetupError("请先退出所有正在运行的 LearnGraph，再重试。")
+}
+
+private func installedApplication(excluding source: URL) -> URL? {
+  let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).compactMap { $0.bundleURL } +
+    [NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier),
+     URL(fileURLWithPath: "/Applications/LearnGraph.app"),
+     files.homeDirectoryForCurrentUser.appendingPathComponent("Applications/LearnGraph.app")].compactMap { $0 }
+  return candidates.first {
+    isLearnGraph($0) && $0.resolvingSymlinksInPath() != source.resolvingSymlinksInPath() &&
+      !$0.path.hasPrefix("/Volumes/") && !$0.path.contains("/AppTranslocation/")
   }
+}
+
+private func stopApplications() throws {
+  let running = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).filter {
+    $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+  }
+  for app in running { app.terminate() }
+  let gracefulDeadline = Date().addingTimeInterval(15)
+  while running.contains(where: { !$0.isTerminated }) && Date() < gracefulDeadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+  }
+  for app in running where !app.isTerminated { app.forceTerminate() }
+  let forceDeadline = Date().addingTimeInterval(10)
+  while running.contains(where: { !$0.isTerminated }) && Date() < forceDeadline {
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+  }
+  guard running.allSatisfy({ $0.isTerminated }) else {
+    throw SetupError("无法关闭正在运行的 LearnGraph，请结束应用后重试。用户数据未改动。")
+  }
+}
+
+private func lockProfile() throws -> Int32 {
+  if !files.fileExists(atPath: profile.path) { return -1 }
+  guard try profile.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+    throw SetupError("数据目录是链接，请检查后重试。")
+  }
+  let descriptor = open(profile.appendingPathComponent("desktop.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+  guard descriptor >= 0 else { throw SetupError("无法访问工作区锁。") }
+  let deadline = Date().addingTimeInterval(30)
+  while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
+    if Date() >= deadline {
+      close(descriptor)
+      throw SetupError("本地服务尚未退出，已取消安装以保留工作区数据。请稍后重试。")
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+  }
+  return descriptor
 }
 
 private func copyApplication(from source: URL, to staged: URL) throws {
@@ -125,7 +169,9 @@ private func install() throws {
     source = picked
   }
   guard isLearnGraph(source) else { throw SetupError("安装镜像中的应用不完整。") }
-  guard let folder = choose("选择 LearnGraph 的安装目录，可选择其他磁盘。", directory: true) else { return }
+  let installed = installedApplication(excluding: source)
+  guard let folder = choose("选择 LearnGraph 的安装目录，可选择其他磁盘。检测到旧版时默认选择原目录。",
+                            directory: true, initial: installed?.deletingLastPathComponent()) else { return }
   let target = folder.appendingPathComponent("LearnGraph.app", isDirectory: true)
   try validateTarget(target)
   let original = source.resolvingSymlinksInPath().path + "/"
@@ -134,20 +180,26 @@ private func install() throws {
     throw SetupError("请选择安装镜像以外的目录。")
   }
   let replacing = files.fileExists(atPath: target.path)
-  let confirmation = alert(replacing ? "更新 LearnGraph？" : "安装 LearnGraph？",
-    "程序\n\(target.path)\n\n用户数据\n\(profile.path)", "取消", replacing ? "更新" : "安装")
+  let oldVersion = Bundle(url: target)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+  let detail = (replacing ? "检测到旧版本 \(oldVersion)，将替换旧版程序。\n" : "") +
+    "程序\n\(target.path)\n\n对话、附件、设置和工作区数据将保留在原位置，不会删除。\n\(profile.path)\n\n正在运行的 LearnGraph 将先自动退出。"
+  let confirmation = alert(replacing ? "更新 LearnGraph？" : "安装 LearnGraph？", detail, "取消", replacing ? "更新" : "安装")
   guard confirmation.runModal() == .alertSecondButtonReturn else { return }
 
   // Stage on the destination volume so even an external drive needs only one copy.
   let staged = folder.appendingPathComponent(".LearnGraph-\(UUID().uuidString).app")
   defer { try? files.removeItem(at: staged) }
   try copyApplication(from: source, to: staged)
+  try stopApplications()
+  var profileLock = try lockProfile()
+  defer { if profileLock >= 0 { close(profileLock) } }
   try validateTarget(target)
   if replacing {
     _ = try files.replaceItemAt(target, withItemAt: staged, options: .usingNewMetadataOnly)
   } else {
     try files.moveItem(at: staged, to: target)
   }
+  if profileLock >= 0 { close(profileLock); profileLock = -1 }
   finishInstallation(target)
 }
 
@@ -165,6 +217,7 @@ private func uninstall(_ target: URL) throws {
     guard confirm.runModal() == .alertSecondButtonReturn else { return }
   }
   try validateTarget(target)
+  try stopApplications()
   var lock: Int32 = -1
   defer { if lock >= 0 { close(lock) } }
   if purge && files.fileExists(atPath: profile.path) {
@@ -200,7 +253,21 @@ let application = NSApplication.shared
 application.setActivationPolicy(.regular)
 application.activate(ignoringOtherApps: true)
 do {
-  if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--uninstall" {
+  if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--progress" {
+    guard let parent = Int32(CommandLine.arguments[2]), parent > 0 else { throw SetupError("无效的更新进程。") }
+    let done = CommandLine.arguments[3]
+    let dialog = alert("LearnGraph 正在更新", "正在校验并安装更新，工作区数据将保留。完成后会自动重新启动，请稍候。")
+    let progress = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 320, height: 16))
+    progress.isIndeterminate = true
+    progress.startAnimation(nil)
+    dialog.accessoryView = progress
+    dialog.addButton(withTitle: "更新中").isEnabled = false
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+      if kill(parent, 0) != 0 || files.fileExists(atPath: done) { NSApp.stopModal() }
+    }
+    dialog.runModal()
+    timer.invalidate()
+  } else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--uninstall" {
     try uninstall(URL(fileURLWithPath: CommandLine.arguments[2]))
   } else {
     let action = alert("LearnGraph", "安装或更新应用，也可以卸载已安装的版本。", "安装或更新…", "卸载…", "取消")

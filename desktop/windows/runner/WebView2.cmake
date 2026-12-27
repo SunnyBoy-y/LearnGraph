@@ -5,10 +5,12 @@ set(LEARNGRAPH_WEBVIEW2_SDK "" CACHE PATH
 if(NOT LEARNGRAPH_WEBVIEW2_SDK)
   set(LEARNGRAPH_WEBVIEW2_SDK "$ENV{LEARNGRAPH_WEBVIEW2_SDK}")
 endif()
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
-   (CMAKE_VS_PLATFORM_NAME AND NOT CMAKE_VS_PLATFORM_NAME STREQUAL "x64") OR
-   (MSVC_CXX_ARCHITECTURE_ID AND NOT MSVC_CXX_ARCHITECTURE_ID STREQUAL "x64"))
-  message(FATAL_ERROR "The LearnGraph Windows runner requires an x64 toolchain.")
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  set(webview2_arch x86)
+elseif(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_VS_PLATFORM_NAME STREQUAL "ARM64")
+  set(webview2_arch x64)
+else()
+  message(FATAL_ERROR "The LearnGraph Windows runner requires an x86 or x64 toolchain.")
 endif()
 
 if(LEARNGRAPH_WEBVIEW2_SDK)
@@ -40,12 +42,22 @@ function(verify_webview2_file path expected)
 endfunction()
 verify_webview2_file("${webview2_native}/include/WebView2.h"
   "8d298691104964129bd6bd8fc3119608607d794135752dc02217f72f7bddedb1")
-verify_webview2_file("${webview2_native}/x64/WebView2LoaderStatic.lib"
-  "e738055f2838022230fb0056c09ecff6395cb0138924fcd4f091748b41d12c73")
+if(webview2_arch STREQUAL "x86")
+  verify_webview2_file("${webview2_native}/x86/WebView2LoaderStatic.lib"
+    "5ef21c8187368b921b04e50e874f7816e8cc6533a35d151ee87461fd1e5ffa58")
+else()
+  verify_webview2_file("${webview2_native}/x64/WebView2LoaderStatic.lib"
+    "e738055f2838022230fb0056c09ecff6395cb0138924fcd4f091748b41d12c73")
+endif()
 add_library(webview2_loader STATIC IMPORTED)
 set_target_properties(webview2_loader PROPERTIES
-  IMPORTED_LOCATION "${webview2_native}/x64/WebView2LoaderStatic.lib"
+  IMPORTED_LOCATION "${webview2_native}/${webview2_arch}/WebView2LoaderStatic.lib"
   INTERFACE_INCLUDE_DIRECTORIES "${webview2_native}/include")
 
+if(LEARNGRAPH_NATIVE_SHELL)
+  set(webview2_license_destination "licenses/WebView2")
+else()
+  set(webview2_license_destination "$<TARGET_FILE_DIR:${BINARY_NAME}>/licenses/WebView2")
+endif()
 install(FILES "${webview2_sdk}/LICENSE.txt" "${webview2_sdk}/NOTICE.txt"
-  DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>/licenses/WebView2" COMPONENT Runtime)
+  DESTINATION "${webview2_license_destination}" COMPONENT Runtime)

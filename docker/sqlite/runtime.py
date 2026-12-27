@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import struct
 import tarfile
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -65,7 +66,7 @@ def build(work: Path) -> None:
     if sys.platform == 'win32':
         subprocess.run([
             'cl.exe', '/nologo', '/O2', '/MT', '/LD', '/DSQLITE_API=__declspec(dllexport)',
-            *flags, 'sqlite3.c', '/link', '/MACHINE:X64', '/OUT:sqlite3.dll',
+            *flags, 'sqlite3.c', '/link', '/MACHINE:' + ('X86' if struct.calcsize('P') == 4 else 'X64'), '/OUT:sqlite3.dll',
         ], cwd=work, check=True)
         shutil.copyfile(work / 'sqlite3.dll', Path(sys.prefix) / 'DLLs' / 'sqlite3.dll')
     elif sys.platform == 'darwin':

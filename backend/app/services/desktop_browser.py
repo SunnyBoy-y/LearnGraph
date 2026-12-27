@@ -225,6 +225,10 @@ def _browser(binary: Path, deadline: float):
     finally:
         try:
             if process is not None:
+                # CDP close can fail before the inner cleanup reaches kill().
+                # Always reap our own process before removing its profile.
+                if process.poll() is None:
+                    process.kill()
                 process.wait(timeout=2)
         finally:
             _remove_profile(profile)

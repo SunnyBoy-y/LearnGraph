@@ -191,7 +191,7 @@ shasum -a 256 -c LearnGraph-*.dmg.sha256
 
 `.sha256` 里只写 DMG 文件名，下载到同一目录后可以直接校验。
 
-打开 DMG 中的「LearnGraph 安装与卸载」，选择「安装或更新」并选取目标文件夹。安装完成页可分别勾选「创建桌面快捷方式（替身）」和「立即启动 LearnGraph」，两项默认勾选。也可以拖入「应用程序」。首次启动确认：
+打开 DMG 中的「LearnGraph 安装与卸载」，选择「安装或更新」并选取目标文件夹。工具会通过正在运行的应用、Launch Services 和常见安装目录识别旧版，默认定位原目录，提示替换程序并保留数据；确认后先暂存新版，再正常退出运行中的应用，必要时强制退出，并等待工作区锁释放后替换。安装完成页可分别勾选「创建桌面快捷方式（替身）」和「立即启动 LearnGraph」，两项默认勾选。后续更新直接在 LearnGraph 内下载、校验并点击「重启并更新」。首次启动确认：
 
 - 不出现“无法验证开发者”；
 - 工作区能打开，模型配置页可用；
@@ -266,7 +266,7 @@ Intel Mac 和 x86_64 虚拟机选 `LearnGraph-<version>-macos-x86_64.dmg`，Appl
 
 - **不能上架 Mac App Store**：上架要求 App Sandbox，而本项目为了原生 shell、项目目录和文件能力明确关闭了沙盒。只能走 Developer ID 直接分发。
 - **没有 Mac 就没有 GUI 验收**：CI 能构建和公证，但真实窗口、目录选择、终端仍需要一台 Mac 或测试者。
-- **没有应用内更新**：macOS 版不提供 Windows 那样的更新通道；发新版本时用户需要下载新的 DMG 覆盖安装，数据目录保留。
+- **应用内更新**：Intel 与 Apple Silicon 分别使用匹配架构的 DMG。发布时同时上传 `.dmg` 与同名 `.dmg.sha256`。更新器校验下载、Bundle ID、版本与既有签名团队，在同卷暂存后由独立进程替换和重启，保留数据目录；更新失败留在应用内重试，不回退浏览器。两个架构均需单独构建、签名校验和启动验收，Windows 上的模拟测试不能替代 Mac 原生结果。
 - **Bundle ID** 当前是 `com.learngraph.desktop`。公开分发前确认它是团队自己的、不会与别的应用冲突；修改它不需要重新设计数据目录（数据路径由桌面壳固定）。
 - **版本号**：根目录 `VERSION`（例如 `v0.8.2`）决定 DMG 文件名和 release tag；`desktop/pubspec.yaml` 的 `version`（例如 `0.8.2+1`）决定 app 内显示的版本。两者要一起更新。
 - **费用**：Apple Developer Program 年费；GitHub Actions macOS runner 按账号套餐计费（公开仓库通常免费，私有仓库按分钟计）。

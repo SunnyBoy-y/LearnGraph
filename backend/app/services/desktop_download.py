@@ -1,5 +1,6 @@
 """Rebuild the original release ZIP using local files and HTTP byte ranges."""
 import hashlib
+import re
 import zipfile
 import zlib
 
@@ -10,6 +11,43 @@ from app.services.desktop_install import relative_name
 
 class InvalidPackage(ValueError):
     pass
+
+
+def resolve_asset(client, asset, checksums):
+    """Use the API digest, or an actually published same-release checksum file."""
+    asset = dict(asset)
+    if not asset.get('sha256'):
+        candidates = [row for row in checksums if row['name'] in (asset['name'] + '.sha256', 'SHA256SUMS')]
+        for row in candidates:
+            with client.stream('GET', row['browser_download_url'], headers={'Accept-Encoding': 'identity'}) as response:
+                response.raise_for_status()
+                if response.url.scheme != 'https':
+                    raise InvalidPackage('HTTPS required')
+                content = bytearray()
+                for block in response.iter_bytes():
+                    content.extend(block)
+                    if len(content) > 128 * 1024:
+                        raise InvalidPackage('Checksum file too large')
+            matches = []
+            for line in content.decode('ascii').splitlines():
+                match = re.fullmatch(r'([0-9a-fA-F]{64})[ \t]+\*?(.+)', line)
+                if match and match[2] == asset['name']:
+                    matches.append(match[1].lower())
+            if len(matches) == 1:
+                asset['sha256'] = matches[0]
+                break
+        if not asset.get('sha256'):
+            raise InvalidPackage('Release has no published SHA-256 checksum')
+    asset['sha256'] = asset['sha256'].lower()
+    if not asset.get('size'):
+        with client.stream('GET', asset['url'], headers={'Accept-Encoding': 'identity'}) as response:
+            response.raise_for_status()
+            if response.url.scheme != 'https':
+                raise InvalidPackage('HTTPS required')
+            asset['size'] = int(response.headers.get('Content-Length', '0'))
+    if type(asset['size']) is not int or not 0 < asset['size'] <= 2**31:
+        raise InvalidPackage('Invalid release size')
+    return asset
 
 
 def sha256(path):

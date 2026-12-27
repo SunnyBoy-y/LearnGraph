@@ -107,7 +107,7 @@ def test_host(bundle: Path) -> None:
                     updates = json.loads(get("/api/v1/updates/status", headers={
                         "Authorization": "Bearer " + session["learngraph.access_token"],
                         "X-Workspace-ID": "admin-workspace"}))
-                    assert updates["runtime_mode"] == "desktop" and updates["manual_download"]
+                    assert updates["runtime_mode"] == "desktop" and not updates["manual_download"]
                     assert not updates["auto_install"] and updates["auto_check"] and updates["jobs"] == []
                     assert updates['package'] == 'setup' and updates['channel'] == 'stable'
                     assert (profile / "learngraph.db").exists()
@@ -143,7 +143,7 @@ def test_host(bundle: Path) -> None:
             with socket.socket() as probe:
                 assert probe.connect_ex(("127.0.0.1", urlsplit(preview_origin).port)) != 0, "Native preview server survived host shutdown"
     print("PASS: two launches, stable profile origin, real SQLite, built UI, permanent local owner, "
-          "localhost/origin checks, native capabilities/manual updater, disabled registration/sandbox, clean shutdown")
+          "localhost/origin checks, native capabilities/in-app updater, disabled registration/sandbox, clean shutdown")
 
 
 if __name__ == "__main__":

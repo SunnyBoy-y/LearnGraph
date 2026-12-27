@@ -8,6 +8,11 @@ Unicode true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "x64.nsh"
+!include "WinVer.nsh"
+!include "FileFunc.nsh"
+!ifndef PRODUCT_ARCH
+  !define PRODUCT_ARCH "x64"
+!endif
 !ifndef PRODUCT_NAME
   !define PRODUCT_NAME "LearnGraph"
 !endif
@@ -18,25 +23,31 @@ Unicode true
 
 VIProductVersion "${PRODUCT_VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT_NAME}"
-VIAddVersionKey /LANG=1033 "FileDescription" "LearnGraph Windows x64 Installer"
+VIAddVersionKey /LANG=1033 "FileDescription" "LearnGraph Windows ${PRODUCT_ARCH} Installer"
 VIAddVersionKey /LANG=1033 "FileVersion" "${PRODUCT_VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "LearnGraph contributors"
 Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT_EXE}"
 RequestExecutionLevel user
+ManifestLongPathAware true
 XPStyle on
 !define MUI_ICON "${__FILEDIR__}\windows\runner\resources\app_icon.ico"
 !define MUI_UNICON "${__FILEDIR__}\windows\runner\resources\app_icon.ico"
-SetCompressor zlib
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
 InstallDir "$LOCALAPPDATA\Programs\${INSTALL_KEY}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 Var CurrentInstall
 Var RemoveData
 Var DataCheckbox
-BrandingText "${PRODUCT_NAME} Windows x64"
+Var UpdateMode
+Var PreviousVersion
+BrandingText "${PRODUCT_NAME} Windows ${PRODUCT_ARCH}"
 !define MUI_ABORTWARNING
+!define MUI_PAGE_CUSTOMFUNCTION_PRE UpdateSkipPage
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE UpdateSkipPage
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckFolder
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$(ChooseLocation)"
 !insertmacro MUI_PAGE_DIRECTORY
@@ -46,6 +57,7 @@ BrandingText "${PRODUCT_NAME} Windows x64"
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(Shortcut)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateDesktopShortcut
+!define MUI_PAGE_CUSTOMFUNCTION_PRE UpdateFinish
 !insertmacro MUI_PAGE_FINISH
 UninstPage custom un.Confirm un.ConfirmLeave
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -70,6 +82,20 @@ LangString Unpacking ${LANG_SIMPCHINESE} "正在安装程序文件…"
 LangString Unpacking ${LANG_ENGLISH} "Installing application files…"
 LangString Cleaning ${LANG_SIMPCHINESE} "正在清理程序文件…"
 LangString Cleaning ${LANG_ENGLISH} "Removing application files…"
+LangString ReplaceOld ${LANG_SIMPCHINESE} "检测到已安装版本 $PreviousVersion。将替换旧版程序并保留对话、附件、设置和本地工作区数据。$\r$\n$\r$\n如果 LearnGraph 正在运行，安装程序会先关闭它。是否继续？"
+LangString ReplaceOld ${LANG_ENGLISH} "Installed version $PreviousVersion was found. Setup will replace it and keep your conversations, attachments, settings and workspaces.$\r$\n$\r$\nIf LearnGraph is running, Setup will close it first. Continue?"
+
+Function UpdateSkipPage
+  ${If} $UpdateMode == "1"
+    Abort
+  ${EndIf}
+FunctionEnd
+Function UpdateFinish
+  ${If} $UpdateMode == "1"
+    SetAutoClose true
+    Abort
+  ${EndIf}
+FunctionEnd
 
 !macro RunHelper ACTION FAILURE
   InitPluginsDir
@@ -119,9 +145,31 @@ Function CheckFolder
 FunctionEnd
 
 Function .onInit
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "LearnGraph requires Windows 10 or later." /SD IDOK
+    Abort
+  ${EndIf}
+!if "${PRODUCT_ARCH}" == "x64"
   ${IfNot} ${RunningX64}
     MessageBox MB_OK|MB_ICONSTOP "This package requires 64-bit Windows." /SD IDOK
     Abort
+  ${EndIf}
+!endif
+  !insertmacro LockSetup
+  StrCpy $UpdateMode ""
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode "1"
+    SetAutoClose true
+  ${EndIf}
+  ${If} $CurrentInstall != ""
+    ReadRegStr $PreviousVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+    ${If} $UpdateMode != "1"
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(ReplaceOld)" /SD IDOK IDOK +2
+      Abort
+    ${EndIf}
   ${EndIf}
   ; Evergreen registers in the 32-bit EdgeUpdate view. A missing registration
   ; is advisory only: offline or managed installs may supply a runtime directly.
@@ -133,11 +181,26 @@ Function .onInit
     ReadRegStr $0 HKCU "${WEBVIEW_CLIENT}" "pv"
     ${If} $0 == ""
     ${OrIf} $0 == "0.0.0.0"
-      MessageBox MB_YESNO|MB_ICONINFORMATION "未检测到 Microsoft Edge WebView2 运行时。LearnGraph 需要该组件才能打开工作区。是否打开微软下载页面？安装仍会继续。" /SD IDNO IDNO +2
-      ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/"
+      MessageBox MB_OKCANCEL|MB_ICONINFORMATION "首次安装需要 Microsoft Edge WebView2 组件。安装程序将自动下载、验证微软签名并安装，无需打开浏览器。$\r$\nMicrosoft Edge WebView2 will be downloaded, verified and installed automatically." /SD IDOK IDOK runtime_retry
+      SetErrorLevel 2
+      Abort
+runtime_retry:
+      IfSilent runtime_fetch
+      Banner::show /NOUNLOAD "正在准备 Microsoft Edge WebView2，请稍候…"
+runtime_fetch:
+      !insertmacro RunHelper Runtime runtime_failed
+      IfSilent +2
+      Banner::destroy
+      Goto runtime_ready
+runtime_failed:
+      IfSilent +2
+      Banner::destroy
+      MessageBox MB_RETRYCANCEL|MB_ICONSTOP "无法安装 Microsoft Edge WebView2 运行时。请检查网络后重试。$\r$\nCould not install the Microsoft Edge WebView2 runtime. Check your connection and retry." /SD IDCANCEL IDRETRY runtime_retry
+      SetErrorLevel 2
+      Abort
+runtime_ready:
     ${EndIf}
   ${EndIf}
-  !insertmacro LockSetup
 FunctionEnd
 
 Section "LearnGraph"

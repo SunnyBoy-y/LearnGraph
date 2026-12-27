@@ -146,6 +146,7 @@ codesign --verify --strict --verbose=2 "$SETUP"
 echo "Signing nested Mach-O code..."
 while IFS= read -r -d '' file; do
   if file -b "$file" | grep -q 'Mach-O'; then
+    xcrun lipo "$file" -verify_arch "$ARCH"
     sign "$file"
   fi
 done < <(find "$APP/Contents" -type f -print0)
@@ -207,7 +208,7 @@ fi
 echo "Creating DMG..."
 ditto "$APP" "$STAGE/$(basename "$APP")"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "LearnGraph $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "LearnGraph $VERSION" -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$DMG" >/dev/null
 
 if [[ "$ad_hoc" -eq 1 ]]; then
   codesign --force --sign - "$DMG"

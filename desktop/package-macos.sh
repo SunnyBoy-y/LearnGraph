@@ -18,6 +18,12 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "desktop/package-macos.sh builds the macOS app and only runs on macOS." >&2
   exit 1
 fi
+case "$(uname -m)" in
+  arm64) PY_ARCH=aarch64 ;;
+  x86_64) PY_ARCH=x86_64 ;;
+  *) echo "Unsupported macOS architecture" >&2; exit 1 ;;
+esac
+PY_REQUEST="cpython-$PY_VERSION-macos-$PY_ARCH-none"
 
 reuse_frontend=0
 if [[ "${1:-}" == "--reuse-frontend" ]]; then
@@ -60,8 +66,8 @@ HOST="$APP/Contents/Resources/desktop-host"
 rm -rf "$HOST"
 mkdir -p "$HOST"
 
-uv python install "$PY_VERSION"
-PYTHON="$(uv python find --managed-python "$PY_VERSION" | tail -1)"
+uv python install "$PY_REQUEST"
+PYTHON="$(uv python find --managed-python "$PY_REQUEST" | tail -1)"
 [[ -n "$PYTHON" ]] || { echo "Managed CPython not found" >&2; exit 1; }
 cp -R "$(dirname "$(dirname "$PYTHON")")" "$HOST/python"
 PY="$HOST/python/bin/python3"
@@ -98,6 +104,8 @@ cp -R "$UI" "$HOST/ui"
 "$PY" -I -B -c 'from lark_oapi.ws import Client'
 cp -R "$ROOT/runtime-libs" "$HOST/runtime-libs"
 rm -rf "$HOST/runtime-libs/node_modules" "$HOST/runtime-libs/.git"
+node "$DESKTOP/compact_runtime.mjs" "$HOST"
+"$PY" -I -B "$DESKTOP/host/smoke_payload.py" 64
 "$PY" -I -B "$DESKTOP/host/smoke_skills.py" "$HOST"
 "$PY" -I -B "$DESKTOP/host/smoke_mcp.py" "$HOST"
 cp "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/"
