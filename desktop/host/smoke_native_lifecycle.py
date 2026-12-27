@@ -86,11 +86,14 @@ def test_backend_exit_order(executable: Path, runtime: Path, *, close_while_wait
             else:
                 (profile / 'exit-host').touch()
                 deadline = time.monotonic() + 5
-                while not user.IsWindowVisible(retry) and time.monotonic() < deadline:
+                log = profile / 'startup.log'
+                while time.monotonic() < deadline:
+                    if user.IsWindowVisible(retry) and '[native] workspace failed' in log.read_text(encoding='utf-8'):
+                        break
                     time.sleep(0.01)
                 assert process.poll() is None, 'Backend failure must retain the shell'
                 assert user.IsWindowVisible(retry), 'Backend exit after stdout EOF must reveal retry UI'
-                assert '[native] workspace failed' in (profile / 'startup.log').read_text(encoding='utf-8')
+                assert '[native] workspace failed' in log.read_text(encoding='utf-8'), 'Failure transition must be recorded'
                 print('PASS: native shell waits for backend exit after stdout EOF and reveals retry UI', flush=True)
         except Exception:
             log = profile / 'startup.log'
