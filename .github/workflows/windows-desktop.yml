@@ -142,13 +142,24 @@ jobs:
         if: matrix.arch == 'x86'
         shell: pwsh
         run: |
+          $originalPath = $env:PATH
+          $exportExtras = @('--extra', 'test', '--extra', 'feishu', '--extra', 'desktop-skills')
+          if ('${{ inputs.shell_diagnostics_only }}' -eq 'true') {
+            $exportExtras = @('--extra', 'test')
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (!$vs) { throw 'The x86 diagnostic environment requires the native C++ toolchain.' }
+            Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x86 -host_arch=x64' | Out-Host
+          }
           $python = if ('${{ inputs.shell_diagnostics_only }}' -eq 'true') { 'cpython-3.12.15-windows-x86-none' } else { "$env:DESKTOP_PAYLOAD/desktop-host/python/python.exe" }
           uv venv desktop/build/ci-x86-env --python $python
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv export --project backend --quiet --frozen --no-dev --extra test --extra feishu --extra desktop-skills --no-emit-project --no-editable --output-file desktop/build/ci-x86-requirements.txt
+          uv export --project backend --quiet --frozen --no-dev @exportExtras --no-emit-project --no-editable --output-file desktop/build/ci-x86-requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv pip install --python desktop/build/ci-x86-env/Scripts/python.exe --require-hashes -r desktop/build/ci-x86-requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = $originalPath
           Push-Location backend
           try {
             & ../desktop/build/ci-x86-env/Scripts/python.exe -m pytest tests/unit/test_desktop_shell_actions.py -vv -s --tb=short --junitxml=test-results/desktop-x86-shell.xml
