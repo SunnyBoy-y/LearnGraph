@@ -5,6 +5,7 @@ from io import BytesIO
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 from starlette.datastructures import UploadFile
 
 from app.core.config import Settings
@@ -19,7 +20,10 @@ from app.services.task_part_projection import project_task_terminal, hydrate_tas
 
 @pytest.fixture
 def context(tmp_path):
-    engine = create_engine("sqlite:///:memory:")
+    # Upload hands DB work to a worker thread. Keep one shared in-memory DB
+    # across those sequential handoffs, as the other async file fixtures do.
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool,
+                           connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         db.add(Workspace(id="w", owner_user_id="u", name="workspace"))
