@@ -1,5 +1,6 @@
 """Exercise smoke cleanup with real, disposable POSIX process groups."""
 import importlib.util
+import itertools
 import os
 from pathlib import Path
 import signal
@@ -40,6 +41,42 @@ class LaunchTests(unittest.TestCase):
                 smoke.smoke(Path('test-app'))
             self.assertTrue(launch.call_args.kwargs['start_new_session'])
             stop.assert_called_once_with(process)
+
+
+class DeniedGroupTests(unittest.TestCase):
+    def setUp(self):
+        self.process = MagicMock(pid=812345)
+        self.enterContext(patch.object(smoke.signal, 'SIGKILL', 9, create=True))
+        self.enterContext(patch.object(smoke.os, 'getpgrp', return_value=123, create=True))
+        self.enterContext(patch.object(smoke.os, 'getpgid', return_value=self.process.pid, create=True))
+        self.enterContext(patch.object(smoke.os, 'killpg', side_effect=PermissionError('denied'), create=True))
+        self.snapshot = self.enterContext(patch.object(smoke.subprocess, 'check_output'))
+        self.enterContext(patch.object(smoke.time, 'sleep'))
+        self.enterContext(patch.object(smoke.time, 'monotonic', side_effect=itertools.count()))
+
+    def test_darwin_zombie_only_group_is_stopped(self):
+        self.snapshot.return_value = '123 S\n812345 Z+\n812345 Z\n'
+        smoke.stop_process_group(self.process, timeout=0)
+        self.snapshot.assert_called_with(['/bin/ps', '-axo', 'pgid=,stat='], text=True, timeout=2)
+        self.process.wait.assert_called_once_with(timeout=2)
+
+    def test_denied_live_group_still_fails(self):
+        self.snapshot.return_value = '812345 S\n812345 Z\n'
+        with self.assertRaisesRegex(RuntimeError, 'process group did not exit'):
+            smoke.stop_process_group(self.process, timeout=0)
+        self.process.wait.assert_not_called()
+
+    def test_denied_group_waits_for_live_descendant_to_exit(self):
+        self.snapshot.side_effect = ['812345 S\n', '812345 Z\n']
+        smoke.stop_process_group(self.process, timeout=0)
+        self.assertEqual(self.snapshot.call_count, 2)
+        self.process.wait.assert_called_once_with(timeout=2)
+
+    def test_failed_membership_check_is_not_treated_as_exit(self):
+        self.snapshot.side_effect = subprocess.CalledProcessError(1, '/bin/ps')
+        with self.assertRaises(subprocess.CalledProcessError):
+            smoke.stop_process_group(self.process, timeout=0)
+        self.process.wait.assert_not_called()
 
 
 @unittest.skipUnless(hasattr(os, 'killpg'), 'POSIX process groups')
