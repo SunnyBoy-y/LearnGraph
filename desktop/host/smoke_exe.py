@@ -80,12 +80,17 @@ def wait_for_page(port: int, launched: subprocess.Popen) -> int:
     from websockets.sync.client import connect
 
     deadline = time.monotonic() + 260
+    diagnostic = {"stage": "waiting_for_debugger"}
+    previous = None
     while time.monotonic() < deadline:
         if launched.poll() is not None:
             raise RuntimeError(f"EXE exited before startup: {launched.returncode}")
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
                 tabs = json.load(response)
+            diagnostic = {"stage": "waiting_for_page", "targets": len(tabs),
+                          "local_pages": sum(tab.get("type") == "page" and
+                              urlsplit(tab.get("url", "")).hostname == "127.0.0.1" for tab in tabs)}
             for tab in tabs:
                 url = urlsplit(tab.get("url", ""))
                 if tab.get("type") != "page" or url.scheme != "http" or url.hostname != "127.0.0.1":
@@ -96,21 +101,35 @@ def wait_for_page(port: int, launched: subprocess.Popen) -> int:
                     ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
                         "expression": """(async () => {
                             const token = sessionStorage.getItem('learngraph.access_token');
-                            if (!token || !document.querySelector('#root')?.children.length) return false;
+                            const mounted = !!document.querySelector('#root')?.children.length;
+                            if (!token || !mounted) return {ready: false, token: !!token, mounted};
                             const result = await fetch('/api/v1/auth/me', {headers:{Authorization:'Bearer '+token}});
-                            const profile = await (await fetch('/api/v1/deployment/profile')).json();
-                            return result.ok && profile.single_user && !profile.sandbox_enabled;
+                            const profileResponse = await fetch('/api/v1/deployment/profile');
+                            const profile = await profileResponse.json();
+                            return {ready: result.ok && profile.single_user && !profile.sandbox_enabled,
+                                token: true, mounted, auth_status: result.status, profile_status: profileResponse.status,
+                                single_user: profile.single_user, sandbox_enabled: profile.sandbox_enabled};
                         })()""", "awaitPromise": True, "returnByValue": True}}))
                     while True:
                         frame = json.loads(ws.recv(timeout=4))
                         if frame.get("id") == 1:
-                            if frame.get("result", {}).get("result", {}).get("value") is True:
+                            result = frame.get("result", {})
+                            value = result.get("result", {}).get("value")
+                            diagnostic = {"stage": "evaluating_workspace",
+                                          "exception": "exceptionDetails" in result,
+                                          "cdp_error": "error" in frame, "state": value}
+                            if isinstance(value, dict) and value.get("ready") is True:
                                 return url.port
                             break
-        except (OSError, TimeoutError, URLError):
-            pass
+        except (OSError, TimeoutError, URLError) as error:
+            diagnostic = {"stage": "debugger_transport", "error": type(error).__name__,
+                          "errno": getattr(error, "errno", None), "status": getattr(error, "code", None)}
+        if diagnostic != previous:
+            print("Desktop workspace probe: " + json.dumps(diagnostic), flush=True)
+            previous = diagnostic
         time.sleep(1)
-    raise RuntimeError("Release EXE did not load an authenticated React workspace before timeout.")
+    raise RuntimeError("Release EXE did not load an authenticated React workspace before timeout: "
+                       + json.dumps(diagnostic))
 
 
 def wait_for_host_exit(log_path: Path) -> None:
