@@ -44,21 +44,30 @@ def stop_process_group(process: subprocess.Popen, timeout: float = 10) -> None:
             os.killpg(group, 0)
         except ProcessLookupError:
             return False
+        except PermissionError:
+            # Darwin can deny a group probe during process teardown. Verify
+            # membership independently; zombies cannot write to the profile.
+            snapshot = subprocess.check_output(['/bin/ps', '-axo', 'pgid=,stat='], text=True, timeout=2)
+            return any(int(pgid) == group and not state.startswith('Z')
+                       for pgid, state in (line.split() for line in snapshot.splitlines() if line.strip()))
         return True
 
+    denied = None
     for stop_signal, grace in ((signal.SIGTERM, timeout), (signal.SIGKILL, 3)):
         try:
             os.killpg(group, stop_signal)
         except ProcessLookupError:
             process.wait(timeout=2)
             return
+        except PermissionError as error:
+            denied = error  # Success still requires proving no live members remain.
         deadline = time.monotonic() + grace
         while running() and time.monotonic() < deadline:
             time.sleep(0.05)
         if not running():
             process.wait(timeout=2)
             return
-    raise RuntimeError('The isolated macOS app process group did not exit')
+    raise RuntimeError('The isolated macOS app process group did not exit') from denied
 
 
 def smoke(app: Path) -> None:

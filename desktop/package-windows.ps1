@@ -132,6 +132,7 @@ $hot = @((Join-Path $hostRoot 'app')) + (@('sqlalchemy','fastapi','uvicorn','sta
 Run (Join-Path $pythonRoot 'python.exe') (@('-I','-m','compileall','-q','-j','4','--invalidation-mode','unchecked-hash','-s',$hostRoot) + $hot)
 Copy-Tree $ui (Join-Path $hostRoot 'ui')
 Copy-Tree (Join-Path $root 'runtime-libs') (Join-Path $hostRoot 'runtime-libs') @('/XD', 'node_modules', '.git')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 Run 'node' @((Join-Path $PSScriptRoot 'compact_runtime.mjs'), $hostRoot)
 if (!$ReuseFrontend) {
     $cleanup = (Resolve-Path -LiteralPath $frontendBuild).Path
@@ -141,7 +142,6 @@ if (!$ReuseFrontend) {
     }
     Remove-Item -LiteralPath $cleanup -Recurse -Force
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'host\desktop_host.py'), (Join-Path $root 'VERSION') -Destination $hostRoot
 $cliWork = Join-Path $stage '.build-tools'
 New-Item -ItemType Directory -Path $cliWork | Out-Null
 Push-Location $cliWork
