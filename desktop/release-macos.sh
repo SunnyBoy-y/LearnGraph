@@ -208,7 +208,7 @@ fi
 echo "Creating DMG..."
 ditto "$APP" "$STAGE/$(basename "$APP")"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "LearnGraph $VERSION" -srcfolder "$STAGE" -ov -format UDZO -imagekey zlib-level=9 "$DMG" >/dev/null
+bash "$DESKTOP/create-dmg.sh" "$STAGE" "$DMG" "LearnGraph $VERSION"
 
 if [[ "$ad_hoc" -eq 1 ]]; then
   codesign --force --sign - "$DMG"
