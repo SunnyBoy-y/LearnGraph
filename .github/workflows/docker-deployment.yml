@@ -214,6 +214,12 @@ jobs:
         run: |
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
           python -m docker.tests.oci_roundtrip --base "$image:$RELEASE_TAG" --updater-base "$image:$RELEASE_TAG-updater"
+      - name: Verify real application in-app updates with the published images
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
+          python -m docker.tests.inapp_roundtrip --base "$image:$RELEASE_TAG" --updater-base "$image:$RELEASE_TAG-updater" --sandboxd-base "$image:$RELEASE_TAG-sandboxd"
       - name: Generate the source-free Compose artifacts
         env:
           RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
