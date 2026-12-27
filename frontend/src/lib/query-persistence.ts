@@ -112,17 +112,46 @@ function isPersistableQuery(
   );
 }
 
+// Avoid allocating JSON for oversized immutable query data. Bound traversal
+// work as well as stored bytes, including cyclic or deeply nested values.
+const measuredSizes = new WeakMap<object, number>();
+function dataSize(value: unknown, work: { remaining: number }, path = new Set<object>(), depth = 0): number {
+  if (--work.remaining < 0 || depth > 64) return Infinity;
+  if (value == null) return 4;
+  if (typeof value === 'string') return value.length + 2;
+  if (typeof value !== 'object') return 24;
+  const cached = measuredSizes.get(value);
+  if (cached !== undefined) return cached;
+  if (path.has(value)) return Infinity;
+  path.add(value);
+  let size = 2;
+  for (const key in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+    size += key.length + 4 + dataSize((value as Record<string, unknown>)[key], work, path, depth + 1);
+    if (size > MAX_QUERY_CHARS || work.remaining < 0) break;
+  }
+  path.delete(value);
+  if (work.remaining >= 0) measuredSizes.set(value, size);
+  return size;
+}
+
 function trimState(state: DehydratedState): DehydratedState {
   const queries = [...state.queries].sort(
     (left, right) => right.state.dataUpdatedAt - left.state.dataUpdatedAt,
   );
   const kept = [] as DehydratedState["queries"];
   let totalChars = 64;
+  const work = { remaining: 20_000 };
+  let serializedChars = 0;
 
   for (const query of queries) {
+    if (work.remaining < 0 || serializedChars >= MAX_CACHE_CHARS * 2) break;
+    const estimate = dataSize(query.state.data, work);
+    if (estimate > MAX_QUERY_CHARS || estimate > MAX_CACHE_CHARS - totalChars) continue;
     let queryChars = 0;
     try {
       queryChars = JSON.stringify(query).length;
+      serializedChars += queryChars;
     } catch {
       continue;
     }
@@ -281,10 +310,12 @@ export function startPersistedQueryCache(queryClient: QueryClient): () => void {
   };
 
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
-    if (event.query.queryKey[2] === "paper-search-ui") return;
+    const scope = activeScope();
+    if (!scope || !isPersistableQuery(event.query, scope)) return;
+    if (event.type === "updated" && event.action.type !== "success" && event.action.type !== "setState") return;
     if (
       event.type === "added" ||
-      event.type === "updated"
+      event.type === "updated" || event.type === "removed"
     ) {
       schedule();
     }

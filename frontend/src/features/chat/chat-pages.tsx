@@ -114,6 +114,7 @@ import { adaptivePollInterval, useNetworkQuality } from '@/lib/network-quality';
 import { ComposerFeedback, useComposerFeedback } from '@/components/chat/composer-feedback';
 import { useCopyFeedback } from '@/components/shared/copy-feedback';
 import { createStreamRenderQueue } from "@/features/chat/stream-render-queue";
+import { trackConversationQuestions } from "./conversation-question-tracker";
 import {
   ApiError,
   autoTitleSession,
@@ -2661,36 +2662,17 @@ export function ChatCanvasPage() {
         active: message.id === activeConversationQuestionId,
       }));
   }, [activeConversationQuestionId, messages, sessionId, sessions.data, uiLocale()]);
+  const conversationQuestionIdsKey = conversationJumpItems.map(item => item.id).join(",");
   useEffect(() => {
-    if (!conversationJumpItems.length) {
+    const questionItems = conversationQuestionIdsKey ? conversationQuestionIdsKey.split(",").map(id => ({ id })) : [];
+    if (!questionItems.length) {
       setActiveConversationQuestionId(null);
       return;
     }
-    const updateActiveQuestion = () => {
-      const anchor = Math.min(window.innerHeight * 0.42, 320);
-      let closest = conversationJumpItems[0]!;
-      let closestDistance = Number.POSITIVE_INFINITY;
-      for (const item of conversationJumpItems) {
-        const element = document.getElementById(`conversation-jump-${item.id}`);
-        if (!element) continue;
-        const distance = Math.abs(element.getBoundingClientRect().top - anchor);
-        if (distance < closestDistance) {
-          closest = item;
-          closestDistance = distance;
-        }
-      }
-      setActiveConversationQuestionId((current) =>
-        current === closest.id ? current : closest.id,
-      );
-    };
-    updateActiveQuestion();
-    window.addEventListener("scroll", updateActiveQuestion, true);
-    window.addEventListener("resize", updateActiveQuestion);
-    return () => {
-      window.removeEventListener("scroll", updateActiveQuestion, true);
-      window.removeEventListener("resize", updateActiveQuestion);
-    };
-  }, [conversationJumpItems]);
+    return trackConversationQuestions(questionItems.map(item => item.id), id => {
+      setActiveConversationQuestionId(current => current === id ? current : id);
+    });
+  }, [conversationQuestionIdsKey]);
 
   useEffect(() => {
     // Promote sandbox_auth_required status parts into an authorization dialog.

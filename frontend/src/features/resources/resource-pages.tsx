@@ -16,7 +16,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { createPortal } from "react-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArrowDownWideNarrow,
@@ -52,7 +52,8 @@ import {
   getFileDeleteImpact,
   getSourceDeleteImpact,
   listFileParserCapabilities,
-  listFiles,
+  getFile,
+  listFilePage,
   listSourceRecords,
   parseFile,
   pollParseJob,
@@ -71,6 +72,7 @@ import {
   toAbsoluteApiUrl,
 } from "@/lib/native-download";
 import { workspaceQueryKey } from "@/lib/query-keys";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
 import { ErrorState, LoadingState, PageFrame, StatePill, Surface } from "@/components/shared/page-elements";
 import { Pagination } from "@/components/shared/pagination";
@@ -118,8 +120,6 @@ import {
   type IndexStatus,
   fileStatus,
   fileOrigin,
-  fileCategory,
-  compareFiles,
   parserCapabilityForFile,
   isAttachmentOnlyFile,
   bytes,
@@ -189,6 +189,7 @@ function SourcesPageContent() {
   const originFilter = readOption("origin", originFilters.map(({ value }) => value), "all");
   const fileSort = readOption("sort", fileSorts.map(([value]) => value), "recent");
   const fileSearch = params.get("q") ?? "";
+  const debouncedFileSearch = useDebouncedValue(fileSearch);
   // Keep in-progress IME text in the input until the composition commits.
   const [fileSearchDraft, setFileSearchDraft] = useState<string | null>(null);
   const fileSearchComposing = useRef(false);
@@ -249,6 +250,7 @@ function SourcesPageContent() {
   const [sessionPickerFiles, setSessionPickerFiles] = useState<string[]>([]);
   const [addChatFilesOpen, setAddChatFilesOpen] = useState(false);
   const [addChatFileQuery, setAddChatFileQuery] = useState("");
+  const debouncedPickerSearch = useDebouncedValue(addChatFileQuery);
   const [uploadingChatFile, setUploadingChatFile] = useState(false);
   const addChatFileInputRef = useRef<HTMLInputElement>(null);
   const [listCollapsed, setListCollapsed] = useState(false);
@@ -321,11 +323,16 @@ function SourcesPageContent() {
   );
   const fileAnchorRef = useRef<string | null>(null);
   const fileShiftRef = useRef(false);
-  const exitFileMultiSelect = useCallback(() => {
-    setMultiSelect(false);
+  const selectionAbort = useRef<AbortController | null>(null);
+  const clearFileSelection = useCallback(() => {
+    selectionAbort.current?.abort();
     setSelectedFileIds(new Set());
     fileAnchorRef.current = null;
   }, []);
+  const exitFileMultiSelect = useCallback(() => {
+    clearFileSelection();
+    setMultiSelect(false);
+  }, [clearFileSelection]);
   useEscapeKey(multiSelect, exitFileMultiSelect);
   const [deleteTarget, setDeleteTarget] = useState<FileRecord | null>(null);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -337,7 +344,51 @@ function SourcesPageContent() {
     useState<SourceRecord | null>(null);
   // 全局拖入检测：鼠标松开前显示整页“拖入文件”遮罩
   const [dropActive, setDropActive] = useState(false);
-  const files = useQuery({ queryKey: workspaceQueryKey(workspaceId, "files"), queryFn: () => listFiles() });
+  const directory = params.get("directory") ?? "";
+  const pageOptions = { page: filePage, page_size: pageSize, q: debouncedFileSearch, status: fileFilter,
+    category: typeFilter, origin: originFilter, sort: fileSort, directory };
+  const pageQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "page", pageOptions),
+    queryFn: ({ signal }) => listFilePage(pageOptions, { signal }),
+    placeholderData: (previous, previousQuery) => previousQuery?.queryKey[1] === workspaceId ? keepPreviousData(previous) : undefined,
+    gcTime: 30_000,
+    enabled: debouncedFileSearch === fileSearch,
+  });
+  const retainedFiles = useRef(new Map<string, FileRecord>());
+  const retainedWorkspace = useRef(workspaceId);
+  if (retainedWorkspace.current !== workspaceId) {
+    retainedWorkspace.current = workspaceId;
+    retainedFiles.current.clear();
+  }
+  const extraIds = [...new Set([inspectedId, infoId, ...chatFileIds, ...sessionPickerFiles])]
+    .filter((id): id is string => Boolean(id) && !retainedFiles.current.has(id!));
+  const extraFiles = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "details", extraIds),
+    queryFn: ({ signal }) => Promise.all(extraIds.map(id => getFile(id, { signal }))),
+    enabled: extraIds.length > 0,
+    gcTime: 30_000,
+  });
+  const fileRecords = useMemo(() => {
+    for (const file of [...(extraFiles.data ?? []), ...(pageQuery.data?.items ?? [])]) retainedFiles.current.set(file.id, file);
+    const retainedIds = new Set([...selectedFileIds, inspectedId, infoId, ...chatFileIds, ...sessionPickerFiles,
+      ...(pageQuery.data?.items ?? []).map(file => file.id)]);
+    for (const id of retainedFiles.current.keys()) if (!retainedIds.has(id)) retainedFiles.current.delete(id);
+    return pageQuery.data ? [...retainedFiles.current.values()] : [];
+  }, [pageQuery.data, extraFiles.data, selectedFileIds, inspectedId, infoId, chatFileIds, sessionPickerFiles, workspaceId]);
+  const files = { ...pageQuery, data: fileRecords };
+  const pickerFiles = useInfiniteQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "picker", debouncedPickerSearch),
+    initialPageParam: 1,
+    queryFn: ({ signal, pageParam }) => listFilePage({ q: debouncedPickerSearch, page: pageParam, page_size: 50 }, { signal }),
+    getNextPageParam: last => last.page * last.page_size < last.total_count ? last.page + 1 : undefined,
+    enabled: addChatFilesOpen && debouncedPickerSearch === addChatFileQuery,
+  });
+  const [selectingAll, setSelectingAll] = useState(false);
+  useEffect(() => () => { selectionAbort.current?.abort(); }, [workspaceId]);
+  const [selectedAllScope, setSelectedAllScope] = useState("");
+  const selectionScope = JSON.stringify([workspaceId, { ...pageOptions, q: fileSearch, page: 1 }]);
+  const currentSelectionScope = useRef(selectionScope);
+  currentSelectionScope.current = selectionScope;
   const parserCapabilities = useQuery({
     queryKey: ["file-parser-capabilities"],
     queryFn: listFileParserCapabilities,
@@ -788,38 +839,13 @@ function SourcesPageContent() {
     if (item?.phase === "queued") return "pending";
     return fileStatus(file, activeFileIds.has(file.id));
   }, [activeFileIds, batchParse.isPending, currentIndexItems]);
-  const directory = params.get("directory") ?? "";
-  const libraryRecords = useMemo(() => directory
-    ? files.data?.filter(file => file.directories?.some(item => directory === "default" ? item.kind === "session" : item.id === directory))
-    : files.data, [directory, files.data]);
+  const libraryRecords = pageQuery.data?.items;
   const fileById = useMemo(() => new Map(files.data?.map((file) => [file.id, file])), [files.data]);
-  const originCounts = useMemo(() => {
-    const result: Record<string, number> = { all: 0, learning: 0, conversation: 0, generated: 0 };
-    for (const file of libraryRecords ?? []) {
-      result.all++;
-      const origin = fileOrigin(file);
-      result[origin] = (result[origin] ?? 0) + 1;
-    }
-    return result;
-  }, [libraryRecords]);
-  const { counts, filteredFiles } = useMemo(() => {
-    const counts: Record<FileFilter, number> = { all: 0, indexed: 0, attachment: 0, pending: 0, processing: 0, failed: 0, unavailable: 0 };
-    const search = fileSearch.trim().toLocaleLowerCase();
-    const matches: FileRecord[] = [];
-    for (const file of libraryRecords ?? []) {
-      if (originFilter !== "all" && fileOrigin(file) !== originFilter) continue;
-      const status = indexStatus(file);
-      counts.all++;
-      counts[status]++;
-      if (fileFilter !== "all" && status !== fileFilter) continue;
-      if (typeFilter !== "all" && fileCategory(file) !== typeFilter) continue;
-      if (search && !file.original_name.toLocaleLowerCase().includes(search)) continue;
-      matches.push(file);
-    }
-    return { counts, filteredFiles: matches.sort((a, b) => compareFiles(a, b, fileSort)) };
-  }, [libraryRecords, originFilter, fileSearch, fileFilter, typeFilter, fileSort, indexStatus]);
-  const selectedFiles = useMemo(() => (libraryRecords ?? []).filter((file) => selectedFileIds.has(file.id)), [libraryRecords, selectedFileIds]);
-  const storageBytes = useMemo(() => (libraryRecords ?? []).reduce((sum, file) => sum + file.size_bytes, 0), [libraryRecords]);
+  const originCounts = pageQuery.data?.origin_counts ?? {};
+  const counts = pageQuery.data?.counts ?? {};
+  const filteredFiles = libraryRecords ?? [];
+  const selectedFiles = [...selectedFileIds].flatMap(id => fileById.get(id) ?? []);
+  const storageBytes = pageQuery.data?.total_bytes ?? 0;
 
   if (files.isPending)
     return (
@@ -827,7 +853,7 @@ function SourcesPageContent() {
         <LoadingState />
       </PageFrame>
     );
-  if (files.isError && !files.data)
+  if (files.isError && !pageQuery.data)
     return (
       <PageFrame>
         <ErrorState message={files.error.message} />
@@ -840,14 +866,13 @@ function SourcesPageContent() {
     Boolean(fileSearch.trim());
   const resetLibraryFilters = () =>
     updateParams({ status: "", type: "", origin: "", q: "", page: "1" });
-  const totalEntries = filteredFiles.length;
+  const totalEntries = pageQuery.data?.total_count ?? 0;
   const totalPages = Math.max(
     1,
     Math.ceil(totalEntries / pageSize),
   );
-  const safePage = Math.min(filePage, totalPages);
-  const pageStart = (safePage - 1) * pageSize;
-  const pagedFiles = filteredFiles.slice(pageStart, pageStart + pageSize);
+  const safePage = pageQuery.data?.page ?? Math.min(filePage, totalPages);
+  const pagedFiles = filteredFiles;
   const pageFileIds = pagedFiles.map((file) => file.id);
   const selectedOnPageCount = pageFileIds.filter((id) =>
     selectedFileIds.has(id),
@@ -898,13 +923,13 @@ function SourcesPageContent() {
     actions: () => {
       window.clearTimeout(previewTimer.current);
       if (!preview && selectedFileIds.has(file.id) && selectedFiles.length > 1) return [
-        { id: "ask", label: "联合提问", icon: <Sparkles />, run: () => openFileChat(selectedFiles) },
-        { id: "attach", label: "添加到会话", icon: <Paperclip />, run: () => pickSession(selectedFiles) },
-        { id: "download", label: "批量下载", icon: <Download />, disabled: download.isPending || batchDownload.isPending, run: () => openBatchDownload(selectedFiles) },
-        { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex) },
+        { id: "ask", label: "联合提问", icon: <Sparkles />, disabled: selectingAll, run: () => openFileChat(selectedFiles) },
+        { id: "attach", label: "添加到会话", icon: <Paperclip />, disabled: selectingAll, run: () => pickSession(selectedFiles) },
+        { id: "download", label: "批量下载", icon: <Download />, disabled: selectingAll || download.isPending || batchDownload.isPending, run: () => openBatchDownload(selectedFiles) },
+        { id: "index", label: "批量建索引", icon: <RefreshCcw />, disabled: selectingAll || indexBusy || !selectedToIndex.length, run: () => batchParse.mutate(selectedToIndex) },
         { id: "retry", label: "批量重新解析", icon: <RefreshCcw />, disabled: indexBusy || !selectedToRetry.length, run: () => batchParse.mutate(selectedToRetry) },
         { id: "delete", label: translateUi("批量删除", "Delete selected"), icon: <Trash2 />, destructive: true,
-          disabled: removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
+          disabled: selectingAll || removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some(item => activeFileIds.has(item.id)), run: () => setBatchDeleteOpen(true) },
       ];
       return [
         { id: "preview", label: preview ? translateUi("完整阅读", "Read full document") : translateUi("预览", "Preview"), icon: <Maximize2 />, run: () => preview ? openDocument(file.id) : (setWorkspaceView("preview"), updateParams({ preview: file.id }, true)) },
@@ -988,11 +1013,12 @@ function SourcesPageContent() {
   };
   const chooseFiles = () => inputRef.current?.click();
   const toggleMultiSelect = () => {
-    setMultiSelect(!multiSelect);
     if (multiSelect) {
-      setSelectedFileIds(new Set());
-      fileAnchorRef.current = null;
-    } else updateParams({ preview: "" }, true);
+      exitFileMultiSelect();
+      return;
+    }
+    setMultiSelect(true);
+    updateParams({ preview: "" }, true);
   };
   const toggleFileSelected = (fileId: string, checked: boolean, shiftKey?: boolean) => {
     const useShift = shiftKey ?? fileShiftRef.current;
@@ -1039,19 +1065,40 @@ function SourcesPageContent() {
       return next;
     });
   };
-  const allFilteredIds = filteredFiles.map((file) => file.id);
   const allFilteredSelected =
-    allFilteredIds.length > 0 && allFilteredIds.every((id) => selectedFileIds.has(id));
+    selectedAllScope === selectionScope && totalEntries > 0 && selectedFileIds.size === totalEntries;
   const otherPageSelectedCount = Math.max(0, selectedFiles.length - selectedOnPageCount);
-  const selectAllFiltered = () => {
-    setSelectedFileIds(new Set(allFilteredIds));
+  const selectAllFiltered = async () => {
+    const scope = selectionScope;
+    selectionAbort.current?.abort();
+    const controller = new AbortController();
+    selectionAbort.current = controller;
+    setSelectingAll(true);
+    try {
+      const selected: FileRecord[] = [];
+      let targetCount = 0;
+      for (let page = 1; ; page++) {
+        const result = await listFilePage({ ...pageOptions, page, page_size: 200 }, { signal: controller.signal });
+        if (controller.signal.aborted || scope !== currentSelectionScope.current) return;
+        if (page === 1) targetCount = result.total_count;
+        selected.push(...result.items);
+        if (page * 200 >= Math.min(targetCount, result.total_count)) break;
+      }
+      for (const file of selected) retainedFiles.current.set(file.id, file);
+      setSelectedFileIds(new Set(selected.map(file => file.id)));
+      setSelectedAllScope(scope);
+    } catch (error) {
+      if (!controller.signal.aborted) toast.error(error instanceof Error ? error : String(error));
+    } finally {
+      if (selectionAbort.current === controller) setSelectingAll(false);
+    }
   };
   const workspaceActive = Boolean(inspectedFile || (chatOpen && chatFiles.length > 0));
   const activeFilterCount = (fileFilter !== "all" ? 1 : 0) + (typeFilter !== "all" ? 1 : 0);
   const workspacePrimaryFile = inspectedFile ?? chatFiles[0];
   const normalizedAddQuery = addChatFileQuery.trim().toLocaleLowerCase();
   const addableFiles = addChatFilesOpen
-    ? files.data.filter(
+    ? [...new Map((pickerFiles.data?.pages.flatMap(page => page.items) ?? []).map(file => [file.id, file])).values()].filter(
         (item) => !normalizedAddQuery || item.original_name.toLocaleLowerCase().includes(normalizedAddQuery),
       )
     : [];
@@ -1247,10 +1294,10 @@ function SourcesPageContent() {
 
             {/* 数量、排序、视图切换合并在同一行 */}
             <div className="file-library-controls">
-              <span aria-label={`共 ${filteredFiles.length} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats min-w-0 truncate">
+              <span aria-label={`共 ${totalEntries} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats min-w-0 truncate">
                 <HardDrive aria-hidden="true" className="size-3.5 shrink-0" />
                 <span className="truncate">
-                  {filteredFiles.length} {translateUi("个文件", " files")}
+                  {totalEntries} {translateUi("个文件", " files")}
                   <span className="file-library-stats-size hidden sm:inline"> · {bytes(storageBytes)}</span>
                 </span>
               </span>
@@ -1363,15 +1410,16 @@ function SourcesPageContent() {
                       {translateUi("已选", "Selected ")} {selectedFiles.length} {translateUi("项", " items")}
                       {otherPageSelectedCount > 0 ? `（本页 ${selectedOnPageCount} 项，其他页 ${otherPageSelectedCount} 项）` : ""}
                     </span>
-                    {filteredFiles.length > pageFileIds.length ? (
+                    {totalEntries > pageFileIds.length ? (
                       <Button
                         className="h-auto p-0 text-xs"
-                        onClick={() => (allFilteredSelected ? setSelectedFileIds(new Set()) : selectAllFiltered())}
+                        disabled={selectingAll || pageQuery.isPlaceholderData || debouncedFileSearch !== fileSearch}
+                        onClick={() => (allFilteredSelected ? setSelectedFileIds(new Set()) : void selectAllFiltered())}
                         size="xs"
                         type="button"
                         variant="link"
                       >
-                        {allFilteredSelected ? "取消全选筛选结果" : `选择全部 ${filteredFiles.length} 个筛选结果`}
+                        {allFilteredSelected ? "取消全选筛选结果" : `选择全部 ${totalEntries} 个筛选结果`}
                       </Button>
                     ) : null}
                   </div>
@@ -1381,22 +1429,22 @@ function SourcesPageContent() {
                 </div>
                 {selectedFiles.length > 0 ? (
                   <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
-                    <Button onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles className="size-3.5" /> 联合提问</Button>
-                    <Button onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip className="size-3.5" /> 添加到会话</Button>
-                    <Button disabled={download.isPending || batchDownload.isPending} onClick={() => openBatchDownload(selectedFiles)} size="xs" variant="outline">
+                    <Button disabled={selectingAll} onClick={() => openFileChat(selectedFiles)} size="xs"><Sparkles className="size-3.5" /> 联合提问</Button>
+                    <Button disabled={selectingAll} onClick={() => pickSession(selectedFiles)} size="xs" variant="outline"><Paperclip className="size-3.5" /> 添加到会话</Button>
+                    <Button disabled={selectingAll || download.isPending || batchDownload.isPending} onClick={() => openBatchDownload(selectedFiles)} size="xs" variant="outline">
                       {batchDownload.isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Download className="size-3.5" />} 批量下载
                     </Button>
-                    <Button disabled={indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex)} size="xs" variant="outline">
+                    <Button disabled={selectingAll || indexBusy || !selectedToIndex.length} onClick={() => batchParse.mutate(selectedToIndex)} size="xs" variant="outline">
                       <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量建索引{selectedToIndex.length ? ` (${selectedToIndex.length})` : ""}
                     </Button>
-                    <Button disabled={indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry)} size="xs" variant="outline">
+                    <Button disabled={selectingAll || indexBusy || !selectedToRetry.length} onClick={() => batchParse.mutate(selectedToRetry)} size="xs" variant="outline">
                       <RefreshCcw className={batchParse.isPending ? "size-3.5 animate-spin" : "size-3.5"} /> 批量重新解析{selectedToRetry.length ? ` (${selectedToRetry.length})` : ""}
                     </Button>
-                    <Button disabled={removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
+                    <Button disabled={selectingAll || removeBatch.isPending || batchFileIds.length > MAX_BATCH_DELETE_FILES || selectedFiles.some((file) => activeFileIds.has(file.id))} onClick={() => setBatchDeleteOpen(true)} size="xs" variant="destructive">
                       <Trash2 className="size-3.5" /> {translateUi("批量删除", "Delete selected")}
                     </Button>
                     {batchFileIds.length > MAX_BATCH_DELETE_FILES ? <span className="text-xs text-muted-foreground">每次最多删除 {MAX_BATCH_DELETE_FILES} {translateUi("个文件", " files")}</span> : null}
-                    <Button onClick={() => setSelectedFileIds(new Set())} size="xs" variant="ghost">{translateUi("取消选择", "Deselect")}</Button>
+                      <Button onClick={clearFileSelection} size="xs" variant="ghost">{translateUi("取消选择", "Deselect")}</Button>
                   </div>
                 ) : null}
               </div>
@@ -1405,7 +1453,7 @@ function SourcesPageContent() {
             <LibraryBatchProgress title="上传" items={uploadItems} onDismiss={() => setUploadItems([])} />
             <LibraryBatchProgress title="批量索引" items={indexItems} onDismiss={() => setIndexItems([])} />
             <div ref={listTop} className="scroll-mt-3">
-              <LibraryDirectories files={files.data} search={fileSearch} view={viewMode} current={directory} navigate={id => {
+              <LibraryDirectories files={files.data} directories={pageQuery.data?.directories} search={fileSearch} view={viewMode} current={directory} navigate={id => {
                   setSelectedFileIds(new Set());
                   updateParams({ directory: id, origin: "", status: "", type: "", q: "", page: "1" });
                 }} />
@@ -1492,7 +1540,7 @@ function SourcesPageContent() {
                   </table>
                 </div>
               ))}
-              {!totalEntries && !files.data.length ? (
+              {!totalEntries && !hasActiveFilters && !directory && !originCounts.all ? (
                 <div className="grid min-h-48 place-items-center p-6 text-center">
                   <div>
                     <Archive className="mx-auto size-7 text-muted-foreground" />
@@ -1677,6 +1725,7 @@ function SourcesPageContent() {
                       aria-label={`引用 ${item.original_name}`}
                       checked={included}
                       onCheckedChange={(checked) => {
+                        retainedFiles.current.set(item.id, item);
                         setChatFileIds((current) => {
                           if (checked === true) return [...new Set([...current, item.id])];
                           if (current.length <= 1) return current;
@@ -1695,8 +1744,11 @@ function SourcesPageContent() {
                 );
               })
             ) : (
-              <p className="py-6 text-center text-sm text-muted-foreground">没有匹配的资料</p>
+              <p className="py-6 text-center text-sm text-muted-foreground">{pickerFiles.isError ? translateUi("资料加载失败，请重试", "Could not load files. Try again.") : pickerFiles.isPending ? translateUi("正在加载资料…", "Loading files…") : translateUi("没有匹配的资料", "No matching files")}</p>
             )}
+            {pickerFiles.isError && !pickerFiles.hasNextPage ? <Button variant="ghost" size="sm" onClick={() => void pickerFiles.refetch()}>{translateUi("重试", "Retry")}</Button> : null}
+            {pickerFiles.hasNextPage ? <Button variant="ghost" size="sm" disabled={pickerFiles.isFetchingNextPage}
+              onClick={() => void pickerFiles.fetchNextPage()}>{pickerFiles.isFetchingNextPage ? translateUi("正在加载…", "Loading…") : pickerFiles.isFetchNextPageError ? translateUi("重试加载更多资料", "Retry loading more files") : translateUi("加载更多资料", "Load more files")}</Button> : null}
           </div>
           <div className="flex items-center justify-between gap-2">
             <input

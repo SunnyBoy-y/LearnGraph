@@ -42,6 +42,23 @@ export function listFiles(options?: {
   return apiClient.get<FileRecord[]>(query ? `/files?${query}` : "/files");
 }
 
+export type FilePageOptions = {
+  page?: number; page_size?: number; q?: string; status?: string;
+  origin?: string; category?: string; sort?: string; directory?: string;
+};
+export type FilePage = {
+  items: FileRecord[]; total_count: number; page: number; page_size: number;
+  counts: Record<string, number>; origin_counts: Record<string, number>; total_bytes: number;
+  directories: Array<{ id: string; title: string; kind: 'project' | 'session'; count: number }>;
+};
+export function listFilePage(options: FilePageOptions = {}, request: ApiRequestOptions = {}): Promise<FilePage> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined && value !== '') params.set(key, String(value));
+  }
+  return apiClient.get<FilePage>('/files/library/page?' + params.toString(), request);
+}
+
 export function renameFile(fileId: string, name: string): Promise<FileRecord> {
   return apiClient.patch<FileRecord>(`/files/${encodeURIComponent(fileId)}`, { name });
 }

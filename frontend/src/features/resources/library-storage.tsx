@@ -9,8 +9,9 @@ import type { FileRecord } from '@/types/files';
 
 type Directory = NonNullable<FileRecord['directories']>[number];
 
-export function LibraryDirectories({ files, current, navigate, search, view }: {
+export function LibraryDirectories({ files, directories, current, navigate, search, view }: {
   files: FileRecord[]; current: string; navigate: (id: string) => void;
+  directories?: Array<Directory & { count: number }>;
   search: string; view: 'list' | 'grid';
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -21,6 +22,10 @@ export function LibraryDirectories({ files, current, navigate, search, view }: {
       const count = (locations.get(dir.id)?.count ?? 0) + 1;
       locations.set(dir.id, { ...dir, count });
     }
+  }
+  if (directories) {
+    locations.clear();
+    for (const directory of directories) locations.set(directory.id, directory);
   }
   if (!locations.size && !current) return null;
   const active = locations.get(current);

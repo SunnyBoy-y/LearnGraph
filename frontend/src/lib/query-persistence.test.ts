@@ -137,4 +137,38 @@ describe("query persistence", () => {
       restored.getQueryData(["workspace", "workspace-cache", "messages", "s1"]),
     ).toBeUndefined();
   });
+
+  it("does not stringify oversized query payloads just to discard them", () => {
+    const client = new QueryClient();
+    const stop = startPersistedQueryCache(client);
+    const large = { content: 'x'.repeat(2_000_000) };
+    for (let i = 0; i < 30; i++) client.setQueryData(['workspace', 'workspace-cache', 'large', i], large);
+    client.setQueryData(['workspace', 'workspace-cache', 'small'], ['retained']);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    vi.advanceTimersByTime(700);
+    expect(stringify.mock.calls.some(([value]) => value?.state?.data === large)).toBe(false);
+    stringify.mockRestore();
+    stop();
+    const restored = new QueryClient();
+    hydratePersistedQueryCache(restored);
+    expect(restored.getQueryData(['workspace', 'workspace-cache', 'small'])).toEqual(['retained']);
+    expect(restored.getQueryData(['workspace', 'workspace-cache', 'large', 0])).toBeUndefined();
+  });
+
+  it("does not let live tokens schedule or postpone durable cache writes", () => {
+    const client = new QueryClient();
+    const stop = startPersistedQueryCache(client);
+    const write = vi.spyOn(Storage.prototype, 'setItem');
+    client.setQueryData(['workspace', 'workspace-cache', 'files'], ['saved']);
+    for (let i = 0; i < 8; i++) {
+      client.setQueryData(['workspace', 'workspace-cache', 'live-chat-messages'], [i]);
+      vi.advanceTimersByTime(100);
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+    client.setQueryData(['workspace', 'workspace-cache', 'live-chat-messages'], ['later']);
+    vi.advanceTimersByTime(700);
+    expect(write).toHaveBeenCalledTimes(1);
+    stop();
+    write.mockRestore();
+  });
 });
