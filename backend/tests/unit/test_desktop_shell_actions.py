@@ -96,9 +96,12 @@ def test_request_dispatch_real_powershell_and_cmd_fallback(desktop, monkeypatch,
     cwd.mkdir(exist_ok=True)
     (cwd / "sample.txt").write_text("synthetic")
     result = dispatch(desktop, {"action": "list_names"})
-    assert result.get("output") == "sample.txt" and result.get("shell") == "powershell.exe", {
+    diagnostics = {
         'result': result, 'commands': command_results,
         'workers': [{'helper': Path(process.args[-1]).name, 'exit_code': process.returncode} for process in workers]}
+    if result.get("output") != "sample.txt" or result.get("shell") != "powershell.exe":
+        print('Native shell diagnostics: ' + json.dumps(diagnostics, ensure_ascii=True, default=str), flush=True)
+    assert result.get("output") == "sample.txt" and result.get("shell") == "powershell.exe", diagnostics
     assert approvals[0][1] == cwd and "Get-ChildItem" in approvals[0][2]
     orig = shell._run
     def fail_powershell_start(binary, args, directory, **kwargs):
