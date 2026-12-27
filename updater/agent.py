@@ -391,9 +391,9 @@ class Agent:
             }
 
     def submit(self, target: str | None = None, rollback_id: str | None = None,
-               request_id: str | None = None, *, backup_before_update: bool = True,
+               request_id: str | None = None, *, backup_before_update: bool = False,
                source_revision: str | None = None) -> dict:
-        if type(backup_before_update) is not bool or (rollback_id and not backup_before_update):
+        if type(backup_before_update) is not bool:
             raise UpdateError("Invalid backup_before_update", 422)
         with self.lock:
             if request_id:
@@ -781,7 +781,7 @@ finally:
                 self.maintenance(containers["app"]["Id"], "reserve", "--owner", job["id"])
             job.update(previous_images=previous, target_images=images, previous_version=old_version, retained_tags=pins,
                        compose_project=containers["app"]["Config"].get("Labels", {}).get("com.docker.compose.project"))
-            if job.get("backup_before_update", True):
+            if job.get("backup_before_update", False):
                 self.phase(job, "backing_up", "正在创建并验证主数据库一致性备份")
                 self.backup(job, containers["app"]["Id"])
             self.verify_configuration(self.containers())
@@ -914,7 +914,7 @@ def handler(agent: Agent):
                         raise UpdateError("Invalid rollback_id", 422)
                     return 202, agent.submit(target, rollback_id, request_id,
                                              source_revision=body.get('source_revision'),
-                                             backup_before_update=body.get("backup_before_update", True))
+                                             backup_before_update=body.get("backup_before_update", False))
                 raise UpdateError("Not found or invalid payload", 422)
             except UpdateError as exc:
                 return exc.status, {"error": str(exc)}

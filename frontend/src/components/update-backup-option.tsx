@@ -7,8 +7,8 @@ export function UpdateBackupOption({ checked, onChange }: { checked: boolean; on
       <Checkbox checked={checked} onCheckedChange={value => onChange(value === true)} />
       {tx('更新前自动备份主数据库', 'Back up the primary database before updating')}
     </label>
-    {!checked && <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
-      {tx('本次将跳过备份。若需恢复数据，只能使用已有备份。', 'This update will skip backup. Data recovery will require an existing backup.')}
+    {!checked && <p role="status" className="text-sm text-muted-foreground">
+      {tx('默认依靠数据库事务和程序版本回退，不额外保存整库副本。', 'Uses database transactions and application rollback without keeping an extra full database copy.')}
     </p>}
   </div>
 }

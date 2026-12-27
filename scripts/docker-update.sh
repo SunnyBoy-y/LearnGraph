@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# LearnGraph 自托管一键升级：核验新镜像 → 备份 → 替换容器 → 健康检查 → 失败自动回滚。
+# LearnGraph 自托管一键升级：核验新镜像 → 替换容器 → 健康检查 → 失败自动回滚。
 #
 # 用法:
 #   export LEARNGRAPH_EXPECTED_PROJECT=learngraph  # 写操作前填写实际项目名，禁止省略
 #   ./scripts/docker-update.sh              # 按 compose 配置的 LEARNGRAPH_IMAGE 升级（默认 pull 最新 tag）
 #   ./scripts/docker-update.sh ghcr.io/x/learngraph:v1.2.0   # 升级到指定镜像
 #   ./scripts/docker-update.sh --database-only [镜像]      # 仅备份主库后升级；请另行备份数据卷
+#   ./scripts/docker-update.sh --with-backup [镜像]        # 显式备份主库和数据卷后升级
 #   ./scripts/docker-update.sh --check      # 只读检查：当前版本、栈健康状态、数据卷状态
 #   ./scripts/docker-update.sh --backup-only  # 只做数据备份，不升级（可单独用于定时备份）
 #
 # 数据安全保证（本脚本从不使用 `-v`，绝不删除数据卷）:
-#   1. 升级前对当前主库做一致性备份（SQLite 或 PostgreSQL）
-#   2. 默认整体打包数据卷（含 storage/memory/密钥/审计）；--database-only 跳过卷归档
+#   1. 默认复用当前数据库；SQLite 迁移失败由数据库事务回滚
+#   2. 仅 --with-backup、--database-only、--backup-only 显式创建备份
 #   3. 新容器通过健康检查后才算成功；失败自动用旧镜像回滚
 #   4. 备份保留策略：保留最近 N 份（BACKUP_KEEP，默认 10）
 #
@@ -344,7 +345,7 @@ do_check() {
 }
 
 do_update() {
-  local target="${1:-$IMAGE}" scope="${2:-full}" old_id
+  local target="${1:-$IMAGE}" scope="${2:-none}" old_id
   [[ "$UPDATE_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$UPDATE_TIMEOUT" -ge 5 ] || die "UPDATE_TIMEOUT 必须至少为 5 秒的正整数"
   require_compose
   stack_running || die "栈未运行，先执行 docker compose up -d"
@@ -376,18 +377,20 @@ do_update() {
   if printf '%s' "$database_status" | grep -q '"engine": "postgresql"'; then
     [ "$(docker image inspect --format '{{index .Config.Labels "io.learngraph.primary-database"}}' "$target_id")" = "sqlite-postgresql-v1" ] || die "目标镜像不支持 PostgreSQL，禁止回退 SQLite"
   fi
-  if [ "$scope" = database ]; then
+  if [ "$scope" = none ]; then
+    say "使用数据库事务与程序版本回退，不创建整库或数据卷副本"
+  elif [ "$scope" = database ]; then
     say "升级前备份主库；数据卷继续挂载，附件与沙箱状态需另行备份"
   else
     say "升级前备份主库和数据卷..."
   fi
-  do_backup "$scope"
+  if [ "$scope" != none ]; then do_backup "$scope"; fi
 
   say "替换容器（停机窗口开始）..."
   if ! LEARNGRAPH_IMAGE="$target_id" docker compose "${COMPOSE_FILES[@]}" up -d --no-deps --no-build "${BUSINESS_SERVICES[@]}"; then
     warn "容器替换失败，恢复原业务镜像"
     rollback_business "$old_id" "$database_status"
-    die "升级未完成，原服务版本已通过健康检查；备份保留在 ${BACKUP_DIR}"
+    die "升级未完成，原服务版本已通过健康检查；数据库保留在原数据卷"
   fi
 
   say "等待健康检查（最多 ${UPDATE_TIMEOUT}s）..."
@@ -423,7 +426,7 @@ do_update() {
   else
     warn "⚠️ 健康检查未通过，自动回滚到旧镜像 ..."
     rollback_business "$old_id" "$database_status"
-    die "升级失败，原服务版本已通过健康检查；数据库备份保留在 ${BACKUP_DIR}"
+    die "升级失败，原服务版本已通过健康检查；数据库保留在原数据卷"
   fi
 }
 
@@ -457,6 +460,11 @@ main() {
       [ "$#" -le 2 ] || die "用法：$0 --database-only [镜像]"
       case "${2:-}" in -*) die "用法：$0 --database-only [镜像]" ;; esac
       do_update "${2:-}" database
+      ;;
+    --with-backup)
+      [ "$#" -le 2 ] || die "用法：$0 --with-backup [镜像]"
+      case "${2:-}" in -*) die "用法：$0 --with-backup [镜像]" ;; esac
+      do_update "${2:-}" full
       ;;
     -*) die "未知选项 '$1'，请使用 --help" ;;
     *)

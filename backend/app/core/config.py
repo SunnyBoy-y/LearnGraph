@@ -228,12 +228,11 @@ class Settings(BaseSettings):
     # SQLite file for reads, but it must never become a second schema migrator
     # or writer.  The preview compose service enables this explicitly.
     sqlite_read_only: bool = False
-    # 旧库自动迁移安全网（SQLite）：启动只读预检发现"待应用的 schema/数据迁移"时，
-    # 先用 SQLite 在线备份 API（WAL 安全、不停业务）把整库拷到
-    # ``sqlite_migration_backup_dir``，再执行迁移；成功与否都保留快照，
-    # 供"升级后业务不对"时原子回滚。留空 = 默认放在库文件旁的 migration-backups/。
-    # 预检为空（schema 已最新）时既不备份、也不写库——这是稳态启动路径。
-    sqlite_migration_backup_enabled: bool = True
+    # SQLite startup migrations are atomic: DDL, data, metadata validation and
+    # foreign-key checks all finish before commit. Do not duplicate the entire
+    # database for ordinary upgrades. Operators may explicitly opt into a
+    # pre-migration snapshot for maintenance that needs a separate recovery copy.
+    sqlite_migration_backup_enabled: bool = False
     # 默认只保留最新一份迁移前备份；<=0 表示全部保留（不清理）。
     sqlite_migration_backup_keep: int = 1
     sqlite_migration_backup_dir: str = ""
@@ -341,6 +340,16 @@ class Settings(BaseSettings):
     # learning decks and media-heavy PPTX (100-200 MB) indexable.
     max_document_parse_bytes: int = 200 * 1024 * 1024
     max_concurrent_document_jobs: int = 4
+    # Last resort only: used when no image-capable workspace model is available.
+    document_ocr_fallback_enabled: bool = True
+    document_ocr_executable: str = "tesseract"
+    document_ocr_tessdata_dir: str = ""
+    document_ocr_languages: str = Field(default="chi_sim+eng", min_length=1, max_length=160)
+    document_ocr_timeout_seconds: float = Field(default=45, gt=0, le=180)
+    document_ocr_max_concurrent: int = Field(default=1, ge=1, le=8)
+    document_ocr_dpi: int = Field(default=300, ge=72, le=300)
+    document_ocr_max_pixels: int = Field(default=8_000_000, ge=1_000_000, le=16_000_000)
+    document_ocr_min_confidence: float = Field(default=60, ge=0, le=100)
     file_preview_zip_bytes: int = Field(default=100 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
     file_preview_zip_entries: int = Field(default=10_000, ge=1, le=10_000)
     file_preview_zip_member_bytes: int = Field(default=10 * 1024 * 1024, ge=1, le=10 * 1024 * 1024)

@@ -27,7 +27,7 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
   useUiLocale();
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
-  const [backup, setBackup] = useState(true)
+  const [backup, setBackup] = useState(false)
   const [target, setTarget] = useState<ReleaseTarget | null>(null)
   const app = useQuery({ queryKey: ['application-version'], queryFn: getAppVersion, staleTime: 60_000, retry: false })
   const docker = app.data?.runtime_mode === 'docker'
@@ -49,8 +49,6 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
   const ahead = Boolean(release && isAhead(version, release.version))
   const candidate = docker && !ahead ? releaseTarget(data) : undefined
   const available = !ahead && Boolean(candidate || (canCheck && data?.has_update && data.latest))
-  const mac = data?.package === 'dmg'
-  const portable = data?.package === 'portable'
   const job = data?.jobs?.[0]
   const check = useMutation({
     mutationFn: checkUpdates,
@@ -94,9 +92,9 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
     if (checkFailed) return <p role="alert">{translateUi('检查更新失败，请重试', 'Update check failed. Please retry.')}</p>
     if (available && release) return <>
       <p role="status">{failed ? translateUi('更新失败，请重试', 'Update failed. Please retry.') : translateUi('发现新版本', 'New version available') + ' ' + release.version}</p>
-      {desktop && data && release.download_url ? data.native_download ? <DesktopDownload data={data} /> : <a className="sidebar-version-panel__install" href={release.download_url} target="_blank" rel="noreferrer noopener"><ArrowDownToLine size={16} />{mac ? translateUi('下载 macOS DMG','Download macOS DMG') : portable ? translateUi('下载便携版 ZIP','Download portable ZIP') : translateUi('下载 Windows 安装包','Download Windows installer')}</a> : candidate ? (
+      {desktop && data && release.download_url ? <DesktopDownload data={data} /> : candidate ? (
         <button type="button" className="sidebar-version-panel__install" disabled={blocked} onClick={() => {
-          setBackup(true)
+          setBackup(false)
           setTarget(candidate)
           setOpen(false)
         }}>
@@ -142,7 +140,8 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
               </p>)}
             </details>
           )}
-          {release?.url && !ahead && !busy && <a className="sidebar-version-panel__changelog" href={release.url} target="_blank" rel="noopener noreferrer">{translateUi('查看更新日志', 'View changelog')}<ExternalLink size={12} /></a>}
+          {desktop && release?.notes && !ahead && <details className="text-left text-xs"><summary>{translateUi('查看更新日志', 'View changelog')}</summary><p className="whitespace-pre-wrap break-words">{release.notes}</p></details>}
+          {!desktop && release?.url && !ahead && !busy && <a className="sidebar-version-panel__changelog" href={release.url} target="_blank" rel="noopener noreferrer">{translateUi('查看更新日志', 'View changelog')}<ExternalLink size={12} /></a>}
         </div>
       </PopoverContent>
     </Popover>
@@ -152,8 +151,8 @@ export function SidebarVersion({ isSystemAdmin, compact = false }: { isSystemAdm
         {target?.source_revision && <p className="text-sm">{translateUi('Docker 将下载并构建此版本的源码，可能需要较多时间和磁盘空间。构建期间可继续使用。提交', 'Docker will download and build the release. This takes time and disk space. You can keep working during the build. Commit')} <code>{target.source_revision.slice(0, 12)}</code></p>}
         <AlertDialogDescription>{translateUi('更新期间服务会短暂中断，正在进行的对话和语音可能断开。健康检查失败时会尝试恢复原镜像。', 'The restart may interrupt chats and calls. If health checks fail, the updater will try to restore the previous image.')}</AlertDialogDescription>
         {data?.optional_backup ? <UpdateBackupOption checked={backup} onChange={setBackup} />
-          : <p className="text-sm">{translateUi('切换前会自动备份主数据库。', 'The primary database will be backed up before switching.')}</p>}
-        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={blocked || staleTarget} onClick={() => { if (target && !blocked && !staleTarget) install.mutate({ ...target, ...(data?.optional_backup && !backup ? { backup_before_update: false } : {}) }); setTarget(null) }}>{translateUi("确认更新", "Confirm update")}</AlertDialogAction></AlertDialogFooter>
+          : <p className="text-sm">{translateUi('保留当前数据库，健康检查失败时尝试恢复原程序版本。', 'Keeps the current database and attempts to restore the previous application if health checks fail.')}</p>}
+        <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={blocked || staleTarget} onClick={() => { if (target && !blocked && !staleTarget) install.mutate({ ...target, ...(data?.optional_backup ? { backup_before_update: backup } : {}) }); setTarget(null) }}>{translateUi("确认更新", "Confirm update")}</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
   </>

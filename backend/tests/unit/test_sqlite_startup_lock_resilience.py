@@ -9,7 +9,7 @@ app 内嵌的每个 scheduler 正好发出第一轮 sweep（写事务可能跨�
 这里盯住三件事：
 1) 稳态（预检为空）启动是纯读：兄弟进程持写锁也能起来，不取锁、不写库、不备份；
 2) 确实需要 DDL（升级/重建）时按退避重试，而不是让容器退出；
-3) 升级前先落一份在线快照（迁移前状态），给旧库一个原子回滚点。
+3) 默认依靠迁移事务保护；显式开启时才保留迁移前在线快照。
 """
 
 from __future__ import annotations
@@ -216,9 +216,10 @@ def test_precheck_reports_every_kind_of_pending_change():
     assert describe_pending_sqlite_migrations() == []
 
 
-def test_upgrade_takes_a_rollback_snapshot_of_the_pre_migration_state():
+def test_explicit_backup_preserves_the_pre_migration_state(monkeypatch):
     """升级前快照必须存在，且是"迁移前"的状态（这才是能回滚的东西）。"""
 
+    monkeypatch.setattr(get_settings(), "sqlite_migration_backup_enabled", True)
     init_database()
     path = _database_path()
     directory = _backup_dir()
@@ -287,11 +288,14 @@ def test_snapshot_retention_keeps_the_newest(monkeypatch, tmp_path):
     assert remaining == ["learngraph-v1.8.0-20260103-000000.db", "unrelated.db"]
 
 
-def test_snapshot_can_be_disabled(monkeypatch):
-    """关掉安全网后不再落快照（给不想每次升级留副本的运维）。"""
+def test_pending_migration_does_not_copy_database_by_default(monkeypatch):
+    """真实默认值：有迁移也不复制整库，仍能完成结构修复。"""
 
     settings = get_settings()
-    monkeypatch.setattr(settings, "sqlite_migration_backup_enabled", False)
+    monkeypatch.delenv("LEARNGRAPH_SQLITE_MIGRATION_BACKUP_ENABLED", raising=False)
+    default = Settings(_env_file=None).sqlite_migration_backup_enabled
+    assert default is False
+    monkeypatch.setattr(settings, "sqlite_migration_backup_enabled", default)
     init_database()
     path = _database_path()
     with _connect(path) as raw:

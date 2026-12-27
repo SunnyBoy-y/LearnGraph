@@ -56,7 +56,7 @@ function ServerUpdatesPage() {
     refetchIntervalInBackground: true,
     retry: false,
   })
-  const [backup, setBackup] = useState(true)
+  const [backup, setBackup] = useState(false)
   const [confirmation, setConfirmation] = useState<ReleaseTarget | { rollback_id: string; version: string } | null>(null)
   const [enableAuto, setEnableAuto] = useState(false)
   const reportError = (error: Error) => toast.error(error)
@@ -113,7 +113,7 @@ function ServerUpdatesPage() {
       {data?.enabled ? <>
         <SettingsSection title="新版本" description="安装前会验证镜像和数据库兼容性。支持 SQLite 和 PostgreSQL，更新时保留当前数据库。">
           <SettingRow title={data.latest?.version ?? '尚无正式版本'} description={candidate?.source_revision ? '镜像尚未发布，可在本机从正式版源码构建。' : data.image_pending ? 'Docker 镜像尚未就绪，请稍后重新检查更新。' : data.has_update ? '发现可升级版本' : '未发现更高版本'}>
-            <Button disabled={!candidate || busy || status.isError || check.isPending || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => { setBackup(true); if (candidate) setConfirmation(candidate) }}>
+            <Button disabled={!candidate || busy || status.isError || check.isPending || Boolean(data.deployment_error) || Boolean(data.check_error)} size="sm" onClick={() => { setBackup(false); if (candidate) setConfirmation(candidate) }}>
               <ArrowDownToLine className="size-3.5" />{candidate?.source_revision ? translateUi('构建并更新', 'Build and update') : translateUi("立即更新", "Update now")}
             </Button>
           </SettingRow>
@@ -149,16 +149,16 @@ function ServerUpdatesPage() {
         {confirmation && 'source_revision' in confirmation && confirmation.source_revision && <p className="text-sm">Docker 将下载并构建此版本的源码，可能需要较多时间和磁盘空间。构建期间可继续使用。提交 <code>{confirmation.source_revision.slice(0, 12)}</code></p>}
         <AlertDialogDescription>{translateUi('更新期间服务会短暂中断，正在进行的对话和语音可能断开。健康检查失败时会尝试恢复原镜像。', 'The restart may interrupt chats and calls. If health checks fail, the updater will try to restore the previous image.')}</AlertDialogDescription>
         {data?.optional_backup && confirmation && !('rollback_id' in confirmation) ? <UpdateBackupOption checked={backup} onChange={setBackup} />
-          : <p className="text-sm">{translateUi('切换前会自动备份主数据库。', 'The primary database will be backed up before switching.')}</p>}
+          : <p className="text-sm">{translateUi('保留当前数据库，健康检查失败时尝试恢复原程序版本。', 'Keeps the current database and attempts to restore the previous application if health checks fail.')}</p>}
         <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction disabled={busy || check.isPending || status.isError || !data?.enabled || Boolean(data.deployment_error) || Boolean(confirmation && !('rollback_id' in confirmation) && (data.check_error || !matchesRelease(confirmation, candidate)))} onClick={() => {
-          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { ...confirmation, ...(data?.optional_backup && !backup ? { backup_before_update: false } : {}) })
+          if (confirmation) install.mutate('rollback_id' in confirmation ? { rollback_id: confirmation.rollback_id } : { ...confirmation, ...(data?.optional_backup ? { backup_before_update: backup } : {}) })
           setConfirmation(null)
         }}>确认切换</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
     <AlertDialog open={enableAuto} onOpenChange={setEnableAuto}>
       <AlertDialogContent><AlertDialogTitle>启用自动安装？</AlertDialogTitle>
-        <AlertDialogDescription>发现正式新版本后将自动执行备份和更新，可能中断正在进行的对话。失败版本需管理员检查后手动重试。</AlertDialogDescription>
+        <AlertDialogDescription>发现正式新版本后将自动更新，默认不复制主数据库，可能中断正在进行的对话。失败版本需管理员检查后手动重试。</AlertDialogDescription>
         <AlertDialogFooter><AlertDialogCancel>{translateUi("取消", "Cancel")}</AlertDialogCancel><AlertDialogAction onClick={() => { policy.mutate(true); setEnableAuto(false) }}>启用自动安装</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

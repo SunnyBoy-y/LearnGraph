@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
-import { checkUpdates, getAppVersion, getUpdateStatus, startUpdate, type UpdateStatus } from '@/api/updates'
+import { checkUpdates, desktopAction, getAppVersion, getUpdateStatus, startUpdate, type UpdateStatus } from '@/api/updates'
 import { SidebarVersion } from './sidebar-version'
 
 vi.mock('@/api/updates', async original => ({
   ...await original<typeof import('@/api/updates')>(),
-  getAppVersion: vi.fn(), getUpdateStatus: vi.fn(), checkUpdates: vi.fn(), startUpdate: vi.fn(),
+  getAppVersion: vi.fn(), getUpdateStatus: vi.fn(), checkUpdates: vi.fn(), startUpdate: vi.fn(), desktopAction: vi.fn(),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 const status: UpdateStatus = {
@@ -63,14 +63,17 @@ it('keeps the app version available when the updater is offline', async () => {
   expect(await screen.findByText('检查更新失败，请重试')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '立即更新' })).toBeNull()
 })
-it.each(['setup','portable'] as const)('opens the matching %s link without submitting Docker jobs', async mode => {
-  const name = mode === 'setup' ? 'LearnGraph-Setup-0.6-x64.exe' : 'LearnGraph-Portable-0.6-x64.zip'
+it.each(['setup','portable','dmg'] as const)('downloads %s natively even when metadata is incomplete', async mode => {
+  const name = mode === 'setup' ? 'LearnGraph-Setup-0.6-x64.exe' : mode === 'portable' ? 'LearnGraph-Portable-0.6-x64.zip' : 'LearnGraph-0.6-macos-arm64.dmg'
   const url = `https://github.com/SunnyBoy-y/LearnGraph/releases/download/v0.6/${name}`
   vi.mocked(getAppVersion).mockResolvedValue({version:'v0.5',runtime_mode:'desktop'})
   vi.mocked(getUpdateStatus).mockResolvedValue({...status,package:mode,latest:{...status.latest!,download_url:url}})
+  vi.mocked(desktopAction).mockResolvedValue({...status,package:mode,latest:{...status.latest!,download_url:url},transfer:{state:'downloading',version:'v0.6'}})
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
-  expect(screen.getByRole('link', {name:mode === 'setup' ? '下载 Windows 安装包' : '下载便携版 ZIP'})).toHaveAttribute('href',url)
+  fireEvent.click(screen.getByRole('button', {name:'下载更新'}))
+  await waitFor(() => expect(desktopAction).toHaveBeenCalledWith('v0.6', 'download'))
+  expect(screen.queryByRole('link')).toBeNull()
   expect(screen.queryByRole('button',{name:'立即更新'})).toBeNull()
   expect(startUpdate).not.toHaveBeenCalled()
 })
@@ -102,17 +105,17 @@ it('prevents duplicate updates during an active job', async () => {
   expect(screen.getByRole('status')).toHaveTextContent('正在更新，请稍候')
 })
 
-it('defaults to backup and allows skipping it for one manual update', async () => {
+it.each([false, true])('defaults to transaction protection and allows an explicit backup: %s', async (saveBackup) => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, optional_backup: true })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: /有新版本可用/ }))
   fireEvent.click(await screen.findByRole('button', { name: '立即更新' }))
   const backup = screen.getByRole('checkbox', { name: '更新前自动备份主数据库' })
-  expect(backup).toBeChecked()
-  fireEvent.click(backup)
-  expect(screen.getByText(/本次将跳过备份/)).toBeInTheDocument()
+  expect(backup).not.toBeChecked()
+  expect(screen.getByText(/默认依靠数据库事务/)).toBeInTheDocument()
+  if (saveBackup) fireEvent.click(backup)
   fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
-  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: false }, expect.anything()))
+  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: saveBackup }, expect.anything()))
 })
 
 it('keeps older releases and historical failures out of the current result', async () => {

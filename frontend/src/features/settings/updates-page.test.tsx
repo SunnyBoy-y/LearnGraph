@@ -138,14 +138,14 @@ it('shows the native DMG updater on macOS', async () => {
   expect(screen.queryByText(/Windows/)).toBeNull()
 })
 
-it('defaults to backup and allows skipping it for one manual update', async () => {
+it.each([false, true])('defaults to transaction protection and allows an explicit backup: %s', async (saveBackup) => {
   vi.mocked(getUpdateStatus).mockResolvedValue({ ...status, optional_backup: true })
   mount()
   fireEvent.click(await screen.findByRole('button', { name: '立即更新' }))
   const backup = screen.getByRole('checkbox', { name: '更新前自动备份主数据库' })
-  expect(backup).toBeChecked()
-  fireEvent.click(backup)
-  expect(screen.getByText(/本次将跳过备份/)).toBeInTheDocument()
+  expect(backup).not.toBeChecked()
+  expect(screen.getByText(/默认依靠数据库事务/)).toBeInTheDocument()
+  if (saveBackup) fireEvent.click(backup)
   fireEvent.click(screen.getByRole('button', { name: '确认切换' }))
-  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: false }, expect.anything()))
+  await waitFor(() => expect(startUpdate).toHaveBeenCalledWith({ version: status.latest!.version, backup_before_update: saveBackup }, expect.anything()))
 })

@@ -116,8 +116,8 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 version(value)
 
-    def test_success_keeps_pins_backup_and_managed_compose_selection(self):
-        job = self.submit_sync(target="v1.1.0")
+    def test_explicit_backup_keeps_pins_backup_and_managed_compose_selection(self):
+        job = self.submit_sync(target="v1.1.0", backup_before_update=True)
         self.assertEqual(job["status"], "succeeded")
         self.assertEqual(job["previous_images"], dict.fromkeys(SERVICES, "old"))
         operations = self.agent.operations
@@ -132,6 +132,15 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(job["status"], "rolled_back")
         self.assertEqual(self.agent.running, "old")
         self.assertIn("v1.1.0", self.agent.state["failed_versions"])
+        self.assertNotIn(["backup"], self.agent.operations)
+
+    def test_default_update_keeps_rollback_images_without_copying_database(self):
+        self.agent.break_backup = True
+        job = self.submit_sync(target="v1.1.0")
+        self.assertEqual(job["status"], "succeeded")
+        self.assertFalse(job["backup_before_update"])
+        self.assertEqual(job["previous_images"], dict.fromkeys(SERVICES, "old"))
+        self.assertNotIn(["backup"], self.agent.operations)
 
     def test_image_selection_synchronizes_version_on_upgrade_and_rollback(self):
         (self.agent.root / "VERSION").write_text("v0.8.5\n", encoding="utf-8")
@@ -329,8 +338,12 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn(["backup"], self.agent.operations)
         self.assertIn(["replace", "new"], self.agent.operations)
         self.assertIn("previous_images", job)
-        with self.assertRaises(UpdateError):
-            self.agent.submit(rollback_id=job["id"], backup_before_update=False)
+        with patch("updater.agent.threading.Thread"):
+            rollback = self.agent.submit(rollback_id=job["id"], request_id="rollback-request-12", backup_before_update=False)
+        self.agent.execute(rollback["id"])
+        self.assertEqual(self.agent.state["jobs"][-1]["status"], "succeeded")
+        self.assertEqual(self.agent.running, "old")
+        self.assertNotIn(["backup"], self.agent.operations)
 
     def test_sidecar_init_only_bootstraps_without_docker(self):
         root = Path(self.tmp.name) / "bootstrap"
@@ -384,7 +397,7 @@ class AgentTests(unittest.TestCase):
 
     def test_failed_backup_never_replaces_containers(self):
         self.agent.break_backup = True
-        job = self.submit_sync(target="v1.1.0")
+        job = self.submit_sync(target="v1.1.0", backup_before_update=True)
         self.assertEqual(job["status"], "failed")
         self.assertEqual(self.agent.running, "old")
         self.assertFalse(self.agent.override.exists())
@@ -450,7 +463,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(self.agent.running, "old")
         self.assertFalse(self.agent.state["auto_install"])
-        self.assertEqual([op[0] for op in self.agent.operations].count("backup"), 1)
+        self.assertEqual([op[0] for op in self.agent.operations].count("backup"), 0)
         self.assertFalse(any(op[0] == "pull" for op in self.agent.operations))
 
     def test_postgresql_rejects_a_target_without_database_capability(self):
@@ -481,7 +494,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(job["status"], "rolled_back")
         self.assertEqual(self.agent.running, "old")
         self.assertFalse(job["maintenance_reserved"])
-        self.assertEqual([op[0] for op in self.agent.operations].count("backup"), 1)
+        self.assertEqual([op[0] for op in self.agent.operations].count("backup"), 0)
 
     def test_native_sqlite_route_change_is_not_reported_as_success(self):
         database = {"engine": "sqlite", "activation_id": None, "identity": "original-sqlite", "capability": DATABASE_CAPABILITY}
@@ -589,7 +602,7 @@ class AgentTests(unittest.TestCase):
         build = next(c.args[0] for c in command.call_args_list if c.args[0][0] == 'build')
         self.assertEqual(build[-1], 'https://github.com/SunnyBoy-y/LearnGraph.git#' + revision)
         self.assertIn('APP_VERSION=v1.1.0', build)
-        self.assertIn(['backup'], self.agent.operations)
+        self.assertNotIn(['backup'], self.agent.operations)
 
     def test_changed_release_tag_stops_before_build_or_backup(self):
         self.agent.state.update(pending_image='v1.1.0', source_revision='a' * 40)

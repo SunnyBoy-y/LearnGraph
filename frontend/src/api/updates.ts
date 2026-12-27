@@ -31,6 +31,7 @@ export interface UpdateStatus {
     error?: string
   }
   package?: 'setup' | 'portable' | 'dmg'
+  architecture?: 'x64' | 'x86' | 'arm64' | 'x86_64'
   check_only?: boolean
   enabled: boolean
   service_enabled?: boolean

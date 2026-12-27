@@ -15,14 +15,16 @@ LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh --backup-only
 
 `LEARNGRAPH_EXPECTED_PROJECT` 要与实际 Compose 项目名一致。备份包含敏感恢复材料，应妥善保存。应用内全站备份与恢复说明见 [全站备份与恢复](../backend/SITE_BACKUP.md)。数据库迁移与容器拓扑见 [容器拓扑迁移](container-topology.md)。
 
-已有独立数据卷备份时，日常兼容版本升级可使用快速模式：
+日常兼容版本升级默认不复制主库或数据卷：
 
 ```bash
-LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh --database-only
-# 使用指定镜像时，在 --database-only 后加上镜像名和版本标签。
+LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh
+# 使用指定镜像时，在命令后加上镜像名和版本标签。
 ```
 
-快速模式与网页更新一样，仍会创建并校验完整的主库备份；附件、记忆文件和沙箱状态留在原数据卷，不在本次升级中归档。普通命令行升级和 `--backup-only` 仍备份主库与数据卷，两种模式分别保留最近 `BACKUP_KEEP` 份备份。命令行升级在备份前拉取并核验目标镜像；目标镜像已健康运行时直接结束。
+网页更新、自动安装和命令行更新默认都复用原数据库。SQLite 启动迁移把结构变更、数据修改、结构校验和外键校验放在同一事务，失败或提交前进程退出时回滚；健康检查失败时更新器恢复上一版本程序，不覆盖已提交的业务数据。兼容标记不同的版本禁止自动切换。事务不能修复磁盘损坏或已提交的业务逻辑错误。
+
+需要独立恢复副本时，可在网页勾选备份，或使用 `--database-only` 显式备份主库后升级、`--with-backup` 备份主库和数据卷后升级、`--backup-only` 仅备份。显式备份分别保留最近 `BACKUP_KEEP` 份。启动迁移前整库快照默认关闭，可通过 `LEARNGRAPH_SQLITE_MIGRATION_BACKUP_ENABLED=true` 显式开启。历史快照不会因关闭开关自动删除。目标镜像已经健康运行时，命令行更新直接结束。
 
 日常源码构建可使用 `docker compose build app`，复用上一次的依赖和运行时镜像层。只修改版本号不会重新安装系统依赖或重新打包前端。拉取发布镜像时，与本机已有镜像内容相同的层可直接复用。
 

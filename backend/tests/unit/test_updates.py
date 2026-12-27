@@ -106,6 +106,17 @@ def test_two_component_release_tag_is_forwarded_verbatim(api):
         response = client.post("/api/v1/updates/jobs", json={"request_id": "a" * 16, "version": "v0.5"})
     assert response.status_code == 202
     assert proxy.call_args.args[-1]["version"] == "v0.5"
+    assert proxy.call_args.args[-1]["backup_before_update"] is False
+
+
+@pytest.mark.parametrize("backup", [False, True])
+def test_image_rollback_does_not_require_a_database_copy(api, backup):
+    client, _, _ = api
+    payload = {"request_id": "a" * 16, "rollback_id": "b" * 24, "backup_before_update": backup}
+    with patch.object(updates, "call_agent", new_callable=AsyncMock) as proxy:
+        proxy.return_value = {"id": "job", "status": "queued"}
+        assert client.post("/api/v1/updates/jobs", json=payload).status_code == 202
+    assert proxy.call_args.args[-1] == payload
 
 
 def test_proxy_keeps_credential_server_side_and_preserves_acceptance(api):

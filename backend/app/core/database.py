@@ -1296,6 +1296,9 @@ def _init_database_under_route_lease() -> None:
                     for table in Base.metadata.sorted_tables:
                         for index in table.indexes:
                             index.create(bind=connection, checkfirst=True)
+                    # Validate using this transaction's uncommitted schema. A
+                    # failed validation must roll back DDL and data together.
+                    _verify_sqlite_metadata_shape(connection)
                     violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
                     if violations:
                         raise RuntimeError(f"Database migration foreign key validation failed: {violations[:5]}")
@@ -1306,7 +1309,6 @@ def _init_database_under_route_lease() -> None:
                 finally:
                     connection.exec_driver_sql("PRAGMA foreign_keys=ON")
                     connection.commit()
-            _verify_sqlite_metadata_shape()
         else:
             with engine.begin() as connection:
                 if connection.dialect.name == "postgresql":
@@ -2434,11 +2436,11 @@ def _apply_sqlite_additive_migrations(connection: Any = None) -> None:
         ensure_sqlite_session_search_projection(connection)
 
 
-def _verify_sqlite_metadata_shape() -> None:
+def _verify_sqlite_metadata_shape(connection: Any | None = None) -> None:
     """Fail startup when ORM columns are absent from a persisted SQLite schema."""
 
     missing: list[str] = []
-    with engine.connect() as connection:
+    with nullcontext(connection) if connection is not None else engine.connect() as connection:
         for table in Base.metadata.sorted_tables:
             actual = {
                 str(row[1])

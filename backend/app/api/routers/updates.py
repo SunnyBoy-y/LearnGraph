@@ -42,15 +42,13 @@ class UpdateJobRequest(BaseModel):
     request_id: str = Field(pattern=r"^[A-Za-z0-9-]{16,64}$")
     version: str | None = Field(default=None, pattern=r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$")
     source_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
-    backup_before_update: StrictBool = True
+    backup_before_update: StrictBool = False
     rollback_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{24}$")
 
     @model_validator(mode="after")
     def one_target(self):
         if bool(self.version) == bool(self.rollback_id):
             raise ValueError("Choose one version or rollback_id")
-        if self.rollback_id and not self.backup_before_update:
-            raise ValueError("Rollback requires a backup")
         if self.rollback_id and self.source_revision is not None:
             raise ValueError("Rollback requires a retained image")
         return self
@@ -147,7 +145,11 @@ async def create_job(payload: UpdateJobRequest, context: SystemAdminContext, set
         raise AppError(409, 'desktop_update_manual', '请下载本机安装包，桌面端不会执行容器更新任务')
     lease = _update_lease(settings)
     try:
-        return await call_agent(settings, "POST", "/v1/jobs", payload.model_dump(exclude_defaults=True))
+        body = payload.model_dump(exclude_defaults=True)
+        # Older agents default to a full backup. Always forward the chosen
+        # boolean, including the new false default, across version boundaries.
+        body["backup_before_update"] = payload.backup_before_update
+        return await call_agent(settings, "POST", "/v1/jobs", body)
     finally:
         lease.close()
 
