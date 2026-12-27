@@ -116,7 +116,7 @@ class NativeWindow {
     if (!started) { CloseHandle(read); Fail(); return; }
     host = process.hProcess; CloseHandle(process.hThread);
     const HWND owner = hwnd;
-    output = std::thread([owner, read, epoch = generation] {
+    output = std::thread([owner, read, process_handle = host, epoch = generation] {
       std::string pending; char block[4096]; DWORD size;
       const std::regex launch(R"json(^\{\s*"url"\s*:\s*"(http://127\.0\.0\.1:[0-9]{1,5}/__desktop/start/[A-Za-z0-9_-]{43})"\s*\}$)json");
       while (ReadFile(read, block, sizeof(block), &size, nullptr) && size) {
@@ -134,7 +134,11 @@ class NativeWindow {
           }
         }
       }
-      CloseHandle(read); PostMessageW(owner, kHostStopped, epoch, 0);
+      CloseHandle(read);
+      // Pipe EOF can precede the process becoming signaled. Notify only after
+      // exit so the UI cannot consume and discard its sole stop notification.
+      if (WaitForSingleObject(process_handle, INFINITE) == WAIT_OBJECT_0)
+        PostMessageW(owner, kHostStopped, epoch, 0);
     });
     view = std::make_shared<WorkspaceView>(hwnd, generation); view->Start();
     SetTimer(hwnd, 1, 260000, nullptr);
@@ -145,9 +149,10 @@ class NativeWindow {
     if (input) { CloseHandle(input); input = nullptr; }
     if (host) {
       if (WaitForSingleObject(host, 20000) == WAIT_TIMEOUT) TerminateProcess(host, 1);
-      WaitForSingleObject(host, 5000); CloseHandle(host); host = nullptr;
+      WaitForSingleObject(host, 5000);
     }
     if (output.joinable()) output.join();
+    if (host) { CloseHandle(host); host = nullptr; }
   }
   void Fail() {
     KillTimer(hwnd, 1);

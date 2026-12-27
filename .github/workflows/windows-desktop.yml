@@ -134,6 +134,10 @@ jobs:
         if: ${{ !inputs.shell_diagnostics_only }}
         shell: pwsh
         run: |
+          if ('${{ matrix.arch }}' -eq 'x86') {
+            uv run --project backend --locked --extra test python desktop/host/standard_user.py desktop/host/smoke_native_lifecycle.py "$env:DESKTOP_PAYLOAD/learngraph.exe" "$env:DESKTOP_PAYLOAD/desktop-host/python"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           uv run --project backend --locked --extra test python desktop/host/smoke_windows.py "$env:DESKTOP_PAYLOAD/desktop-host"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --project backend --locked --extra test python desktop/host/standard_user.py desktop/host/smoke_exe.py $env:DESKTOP_PAYLOAD
