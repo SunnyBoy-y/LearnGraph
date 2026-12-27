@@ -149,7 +149,7 @@ def test_worker_factory_does_not_touch_request_context_after_construction(monkey
     context = Context()
     for name in ("AuthorizationService", "MemoryService", "ContextBuilder", "MemoryRouter", "MemoryHybridRetriever",
                  "memory_provider_for_workspace", "search_provider_for_workspace", "vision_provider_for_workspace",
-                 "build_agent_tool_runtime"):
+                 "build_agent_tool_runtime", "bind_workspace_writer_scope"):
         monkeypatch.setattr(factory, name, MagicMock())
     monkeypatch.setattr(factory, "model_provider_for_workspace", lambda *a, **kw: SimpleNamespace(search_route="auto", provider_type="test"))
     constructor = MagicMock()

@@ -33,7 +33,10 @@ def native(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop_shell, "_login", None)
     desktop_shell.register_login("native-session", tmp_path)
     engine = create_engine(f"sqlite:///{(tmp_path / 'native.db').as_posix()}")
-    Base.metadata.create_all(engine, tables=[model.__table__ for model in (Tenant, User, Workspace, AuthSession)])
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection, tables=[model.__table__ for model in (Tenant, User, Workspace, AuthSession)])
     with Session(engine, expire_on_commit=False) as db:
         db.add(Tenant(id="local-tenant", name="Local", status="active"))
         owner = User(

@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.engine.base import OptionEngine
+from sqlalchemy.orm import Session
 
 from app.core.security import SecretCipher
 from app.core.secret_store import secret_store_from_settings
@@ -540,8 +541,45 @@ class RoutingOptionEngine(OptionEngine):
         return RoutingOptionEngine(self._proxied, {**self._execution_options, **options})
 
 
+_WRITER_SCOPE = 'learngraph_writer_scope'
+_HELD_WRITER_SCOPE = '_lg_pg_writer_scope_held'
+
+
+def bind_workspace_writer_scope(db: Session, workspace_id: str) -> None:
+    """Bind an authorized, single-workspace unit of work without opening a transaction.
+
+    Unscoped writers retain the exclusive global barrier. A transaction that
+    already wrote for one workspace must finish before it can change scopes.
+    """
+    if not workspace_id:
+        raise ValueError('A writer scope requires a workspace ID')
+    if db.in_transaction():
+        connection = db.connection()
+        held = connection.info.get(_HELD_WRITER_SCOPE)
+        if held is not None and held != workspace_id:
+            raise RuntimeError('Finish the current writer transaction before changing workspaces')
+        connection.execution_options(**{_WRITER_SCOPE: workspace_id})
+    db.info[_WRITER_SCOPE] = workspace_id
+
+
+@event.listens_for(Session, 'after_begin')
+def _restore_workspace_writer_scope(db, _transaction, connection):
+    # A commit/idle release can replace the checked-out connection. Session
+    # scope follows that unit of work; it never becomes a pooled default.
+    scope = db.info.get(_WRITER_SCOPE)
+    if scope:
+        connection.execution_options(**{_WRITER_SCOPE: scope})
+
+
+def _workspace_writer_key(scope: str) -> int:
+    # Global migration/barrier keys are positive; scoped keys occupy only the
+    # negative half. A hash collision merely serializes extra workspaces.
+    digest = hashlib.sha256(('learngraph:workspace:' + scope).encode('utf-8')).digest()
+    return -1 - (int.from_bytes(digest[:8], 'big') & ((1 << 63) - 1))
+
+
 def install_postgres_writer_order(engine: Engine) -> None:
-    """Preserve SQLite's write ordering for event positions and durable leases."""
+    """Order workspace writers and coordinate them with global jobs/migrations."""
     if getattr(engine, "_lg_writer_order_installed", False):
         return
     engine._lg_writer_order_installed = True
@@ -553,7 +591,16 @@ def install_postgres_writer_order(engine: Engine) -> None:
             import re
             write = bool(re.search(r"\b(?:INSERT|UPDATE|DELETE)\b", statement, re.I))
         if write and not connection.info.get("_lg_pg_writer"):
-            connection.exec_driver_sql("SELECT pg_advisory_xact_lock(684728190123)")
+            scope = connection.get_execution_options().get(_WRITER_SCOPE)
+            if scope:
+                # All scoped writers share the global barrier. An unscoped
+                # job or schema operation takes it exclusively, as before.
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock_shared(684728190123)")
+                connection.execute(text('SELECT pg_advisory_xact_lock(:scope)'),
+                                   {'scope': _workspace_writer_key(scope)})
+                connection.info[_HELD_WRITER_SCOPE] = scope
+            else:
+                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(684728190123)")
             connection.info["_lg_pg_writer"] = True
 
     def clear(connection, *_args):
@@ -562,6 +609,11 @@ def install_postgres_writer_order(engine: Engine) -> None:
         if connection.closed or connection.invalidated:
             return
         connection.info.pop("_lg_pg_writer", None)
+        # Savepoint rollback can release a lock, but does not change the
+        # workspace of the outer unit of work. Never permit a lock-order
+        # inversion by switching workspaces halfway through that transaction.
+        if not _args:
+            connection.info.pop(_HELD_WRITER_SCOPE, None)
     event.listen(engine, "commit", clear)
     event.listen(engine, "rollback", clear)
     # PostgreSQL releases locks acquired after a savepoint when it rolls back.

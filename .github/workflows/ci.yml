@@ -57,6 +57,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s updater/tests -v
+      - run: bash -n scripts/docker-update.sh
 
   secrets:
     name: Current source secret scan (including tests)
@@ -166,8 +167,16 @@ jobs:
           if-no-files-found: warn
 
   macos-desktop:
-    name: macOS native desktop
-    runs-on: macos-15
+    name: macOS native desktop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       NLTK_DATA: ${{ github.workspace }}/docker/nltk_data
@@ -209,7 +218,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-macos-test-results
+          name: desktop-macos-${{ matrix.arch }}-test-results
           path: backend/test-results/desktop-macos.xml
           if-no-files-found: warn
       - uses: subosito/flutter-action@44ac965b96f18d999802d4b807e3256d5a3f9fa1 # v2.16.0
@@ -220,6 +229,8 @@ jobs:
       - name: Compile and test the macOS native window
         working-directory: desktop
         run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          xcrun swiftc -O macos/Setup.swift -o "$RUNNER_TEMP/LearnGraphSetup"
           flutter pub get --enforce-lockfile
           flutter analyze --no-pub
           flutter test --no-pub
@@ -242,6 +253,8 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - name: Desktop offline resource compaction contracts
+        run: node --test ../desktop/compact_runtime.test.mjs
       - run: npm run lint
       - name: TypeScript typecheck
         run: npm run typecheck
@@ -313,6 +326,8 @@ jobs:
           python-version: "3.12"
       - name: Install test and voice dependencies
         run: uv sync --locked --extra test --extra voice
+      - name: Install last-resort document OCR runtime
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -348,4 +363,36 @@ jobs:
         with:
           name: backend-test-results
           path: backend/test-results/
+          if-no-files-found: warn
+
+  postgres-writer-scopes:
+    name: PostgreSQL workspace writer ordering
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      LEARNGRAPH_TEST_CHAT_GOAL_POSTGRES: '1'
+      NLTK_DATA: ${{ github.workspace }}/docker/nltk_data
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked --extra test --extra voice --extra database-migration
+      - name: Prepare the owned PostgreSQL test image
+        run: docker pull postgres:18-alpine
+      - name: Verify scoped concurrency and global ordering
+        run: uv run --locked --extra test --extra voice --extra database-migration pytest tests/integration/test_postgresql_writer_scopes.py -q --junitxml=test-results/postgres-writer-scopes.xml
+      - name: Upload writer ordering results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postgres-writer-scope-results
+          path: backend/test-results/postgres-writer-scopes.xml
           if-no-files-found: warn

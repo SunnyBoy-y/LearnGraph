@@ -44,7 +44,10 @@ def native(tmp_path, monkeypatch):
                         storage_root=tmp_path/'storage', memory_root=tmp_path/'memory',
                         secret_provider='environment',master_key='test-native-mcp-master-key', sandbox_enabled=False)
     engine = create_engine(f"sqlite:///{(tmp_path/'native.db').as_posix()}")
-    Base.metadata.create_all(engine)
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection)
     monkeypatch.setattr(shell, '_login', None)
     monkeypatch.setattr(shell, '_prompted', shell.deque(maxlen=256))
     monkeypatch.setattr('app.services.mcp_skills.DockerStdioMCPRunner',

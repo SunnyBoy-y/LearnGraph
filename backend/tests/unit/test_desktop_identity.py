@@ -13,7 +13,10 @@ from app.services.desktop_identity import ensure_desktop_owner
 @pytest.fixture
 def db(tmp_path):
     engine = create_engine(f"sqlite:///{(tmp_path / 'identity.db').as_posix()}")
-    Base.metadata.create_all(engine, tables=[model.__table__ for model in (Tenant, User, Workspace, AdminSetupClaim)])
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection, tables=[model.__table__ for model in (Tenant, User, Workspace, AdminSetupClaim)])
     try:
         with Session(engine) as session:
             yield session

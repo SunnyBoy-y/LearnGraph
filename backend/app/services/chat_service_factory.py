@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
+from app.core.database_routing import bind_workspace_writer_scope
 from app.core.security import Principal
 from app.domain.models import User, Workspace
 from app.providers.factory import (
@@ -44,6 +45,7 @@ def build_agent_tool_runtime(
     (which pass a fresh SessionLocal so concurrent tools never share a
     SQLAlchemy Session/transaction).
     """
+    bind_workspace_writer_scope(db, context.workspace_id)
     authorization = AuthorizationService(db, context.principal)
     sandbox_authorized = "workspace.manage" in authorization.workspace_permissions(
         context.workspace
@@ -327,6 +329,7 @@ def build_chat_service(
     AgentToolRuntime, no isolated worker factory).
     """
     context = workspace_context
+    bind_workspace_writer_scope(db, context.workspace_id)
     authorization = AuthorizationService(db, context.principal)
     memory_service = MemoryService(
         db,

@@ -43,6 +43,8 @@ def test_upgrade_and_rollback_recover_from_inherited_version(monkeypatch, caplog
 
 def test_restored_old_version_does_not_block_startup_or_rewrite_operator_files(monkeypatch, tmp_path):
     monkeypatch.delenv("LEARNGRAPH_APP_VERSION", raising=False)
+    # This case checks operator files, independently of a developer/SDK env.
+    monkeypatch.delenv("LEARNGRAPH_MAX_UPLOAD_BYTES", raising=False)
     env_file = tmp_path / ".env"
     restored = tmp_path / "restored.env"
     env_file.write_text("LEARNGRAPH_APP_VERSION=v0.8.4\n", encoding="utf-8")

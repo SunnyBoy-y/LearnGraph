@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db, sqlite_write_gate_busy
+from app.core.database_routing import bind_workspace_writer_scope
 from app.core.errors import AppError
 from app.core.security import Principal, hash_session_token
 from app.domain.models import AuthSession, User, Workspace, utc_now
@@ -218,6 +219,11 @@ def workspace_context(
         ):
             raise AppError(404, "not_found", "Resource not found in this workspace")
         verified_resource = (resource_type, resource_id, resource_permission)
+    if verified_resource is not None:
+        # Only ACL-verified resource operations are known to be workspace-
+        # local. Instance administration and other unscoped writes retain
+        # the global barrier instead of inferring scope from a request header.
+        bind_workspace_writer_scope(db, workspace.id)
     return WorkspaceContext(
         principal=principal,
         workspace=workspace,

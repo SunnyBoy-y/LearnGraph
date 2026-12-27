@@ -7,6 +7,13 @@ import {
 } from "@/components/ai-elements/lazy-streamdown";
 
 describe("LazyStreamdown codeHighlight mode", () => {
+  it("keeps an explicitly plaintext fence readable without starting Shiki", async () => {
+    const spy = vi.spyOn(shikiCodePlugin, "highlight");
+    const view = render(<LazyStreamdown>{'~~~text\nplain output without syntax tokens\n~~~'}</LazyStreamdown>);
+    await waitFor(() => expect(view.container.querySelector('[data-streamdown="code-block-body"]')).toHaveTextContent('plain output without syntax tokens'));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("uses the no-op plain highlighter for plain mode and shiki for shiki mode", () => {
     const plainPlugins = resolveStreamdownPlugins("plain");
     const shikiPlugins = resolveStreamdownPlugins("shiki");

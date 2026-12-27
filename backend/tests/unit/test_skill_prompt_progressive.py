@@ -601,11 +601,11 @@ def test_direct_workflows_are_resident_and_searchable(
     direct_names = {
         "im_channel_status", "send_im_message", "search_stickers", "send_sticker",
         "sandbox_validate_web_app", "sandbox_validate_interaction_contract",
-        "sandbox_publish_web_app", "artifact_publish_card",
+        "sandbox_publish_web_app",
     }
     assert direct_names <= resident_names
     deferred = {'feishu_doc_manage', 'feishu_drive_wiki', 'feishu_bitable_sheets',
-                'feishu_calendar_manage', 'feishu_task_manage', 'feishu_ecosystem_api'}
+                'feishu_calendar_manage', 'feishu_task_manage', 'feishu_ecosystem_api', 'artifact_publish_card'}
     assert deferred.isdisjoint(resident_names)
     for name in deferred:
         descriptor = catalog_runtime.extensions.search_capabilities(name)['results'][0]['descriptor']
@@ -613,6 +613,9 @@ def test_direct_workflows_are_resident_and_searchable(
     activated = catalog_runtime.definitions(agent_mode_enabled=True, web_search_enabled=True,
         capability_families=set(), activated_capabilities={'runtime:feishu_doc_manage'})
     assert {tool['function']['name'] for tool in activated} & deferred == {'feishu_doc_manage'}
+    card_tools = catalog_runtime.definitions(agent_mode_enabled=True, web_search_enabled=True,
+        capability_families=set(), activated_capabilities={'runtime:artifact_publish_card'})
+    assert {tool['function']['name'] for tool in card_tools} & deferred == {'artifact_publish_card'}
     for name in direct_names:
         result = catalog_runtime.extensions.search_capabilities(name)
         descriptor = result["results"][0]["descriptor"]

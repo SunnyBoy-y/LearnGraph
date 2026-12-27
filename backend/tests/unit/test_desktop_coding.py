@@ -31,7 +31,10 @@ def native(tmp_path, monkeypatch):
     settings = Settings(_env_file=None, deployment_profile='personal_desktop',
         storage_root=tmp_path / 'storage', sandbox_enabled=False)
     engine = create_engine('sqlite:///:memory:')
-    Base.metadata.create_all(engine)
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection)
     with Session(engine, expire_on_commit=False) as db:
         db.add_all([
             Workspace(id='admin-workspace', name='Desktop', owner_user_id='bootstrap-admin'),

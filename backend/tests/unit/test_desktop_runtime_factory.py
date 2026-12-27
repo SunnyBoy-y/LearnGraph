@@ -6,6 +6,13 @@ import pytest
 from app.services import chat_service_factory as factory
 
 
+@pytest.fixture(autouse=True)
+def writer_scope_boundary(monkeypatch):
+    # This suite owns runtime selection; ORM ordering has independent real-DB
+    # coverage and is a collaborator at this factory boundary.
+    monkeypatch.setattr(factory, 'bind_workspace_writer_scope', MagicMock())
+
+
 @pytest.mark.parametrize(('profile','native'), [('personal_desktop',True),('personal_desktop',False),('self_hosted_team',False)])
 def test_native_factory_never_constructs_a_container(monkeypatch, profile, native):
     monkeypatch.setattr('app.services.desktop_shell.is_native_host',lambda _:native)

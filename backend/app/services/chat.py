@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from io import BytesIO
 from itertools import count
 from queue import Empty, Queue
@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import WritePriority, retry_sqlite_locked, session_holds_write_gate, sqlite_write_priority
+from app.services.tool_completion import apply_tool_completion
 from app.services.stream_buffer import coalesce_deltas, pending_cursors
 from app.services.tool_scheduler import submit_tool
 from app.core.resource_capacity import capacity
@@ -12695,27 +12696,9 @@ class ChatService:
                                     injected_image_parts.extend(
                                         self._pop_injected_image_parts(result_meta)
                                     )
-                                def _apply_tool_completion_fields() -> None:
-                                    tool_record.status = (
-                                        "completed"
-                                        if result_meta.get("status") == "completed"
-                                        else "failed"
-                                    )
-                                    tool_record.content = (
-                                        "工具调用完成"
-                                        if tool_record.status == "completed"
-                                        else "工具调用未完成"
-                                    )
-                                    tool_record.data = {
-                                        **tool_record.data,
-                                        "output": result_meta,
-                                    }
-                                    # A stop between tools must retain every
-                                    # result already returned by this batch.
-                                    step_record.data = {
-                                        **step_record.data,
-                                        "tool_results": list(tool_results),
-                                    }
+                                _apply_tool_completion_fields = partial(
+                                    apply_tool_completion, tool_record, step_record, result_meta, tool_results,
+                                )
 
                                 tool_results.append(
                                     {
@@ -16584,27 +16567,9 @@ class ChatService:
                                     injected_image_parts.extend(
                                         self._pop_injected_image_parts(result_meta)
                                     )
-                                def _apply_tool_completion_fields() -> None:
-                                    tool_record.status = (
-                                        "completed"
-                                        if result_meta.get("status") == "completed"
-                                        else "failed"
-                                    )
-                                    tool_record.content = (
-                                        "工具调用完成"
-                                        if tool_record.status == "completed"
-                                        else "工具调用未完成"
-                                    )
-                                    tool_record.data = {
-                                        **tool_record.data,
-                                        "output": result_meta,
-                                    }
-                                    # Persist the completed prefix even when
-                                    # cancellation interrupts the next tool.
-                                    step_record.data = {
-                                        **step_record.data,
-                                        "tool_results": list(tool_results),
-                                    }
+                                _apply_tool_completion_fields = partial(
+                                    apply_tool_completion, tool_record, step_record, result_meta, tool_results,
+                                )
 
                                 tool_results.append(
                                     {

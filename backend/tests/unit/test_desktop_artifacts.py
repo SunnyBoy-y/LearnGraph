@@ -31,7 +31,10 @@ def native_store(tmp_path_factory):
     settings=Settings(_env_file=None,deployment_profile='personal_desktop',sandbox_enabled=False,
                       storage_root=root/'storage',memory_root=root/'memory')
     engine=create_engine(f"sqlite:///{(root/'native.db').as_posix()}")
-    Base.metadata.create_all(engine)
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection)
     with Session(engine) as db:
         ensure_desktop_owner(db,settings)
         db.commit()

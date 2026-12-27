@@ -116,6 +116,8 @@ describe("message links", () => {
     expect(screen.getAllByRole("button", { name: /^预览链接/ })).toHaveLength(3);
   });
 
+  // This exercises the real Markdown renderer, not a five-second performance
+  // budget. Keep all output assertions while allowing shared-runner contention.
   it("preserves procedural and nested lists, tasks, code, and ordinary linked prose", async () => {
     render(<MessageResponse components={components}>{`1. 打开 [文档](https://example.com/docs) 并完成配置
 2. 运行测试
@@ -135,7 +137,7 @@ describe("message links", () => {
     expect(screen.getByText("保留嵌套项")).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox")).toHaveLength(2);
     expect(screen.getByText(/代码中的链接/)).toBeInTheDocument();
-  });
+  }, 10_000);
 
   it("uses the same cards and previews during incremental streaming", async () => {
     render(<IncrementalMarkdown text={`${resources}\n\n后续正文。\n\n更多正文。`} components={components} codeHighlight="plain" />);

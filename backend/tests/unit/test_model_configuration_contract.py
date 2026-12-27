@@ -138,10 +138,11 @@ def test_shared_service_forwards_explicit_search_disabled_and_auxiliary_policy(m
         captured.update(kwargs)
         return NS()
     monkeypatch.setattr(assembly, "model_provider_for_workspace", create_model)
-    for name in ("AuthorizationService", "MemoryService", "search_provider_for_workspace", "memory_provider_for_workspace", "vision_provider_for_workspace", "ChatService"):
+    for name in ("AuthorizationService", "MemoryService", "search_provider_for_workspace", "memory_provider_for_workspace", "vision_provider_for_workspace", "ChatService", "bind_workspace_writer_scope"):
         monkeypatch.setattr(assembly, name, Mock())
     assembly.build_chat_service(None, workspace_context=context, settings=settings,
                                 thinking_mode="off", search_route="disabled", agent_mode=False, prefer_fast=True)
+    assembly.bind_workspace_writer_scope.assert_called_once_with(None, context.workspace_id)
     assert captured == {"thinking_mode": "off", "search_route": "disabled", "prefer_fast": True}
 
 

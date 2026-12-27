@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
@@ -36,6 +36,27 @@ from app.services.acp.transport import ACPTransportError
 from app.services.authorization import AuthorizationService
 
 router = APIRouter(prefix="/acp", tags=["acp"])
+
+
+def _session_mcp_builder(
+    session_factory, settings, context, session_id, permissions, agent, internal_mcp_url,
+) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    def build(agent_caps: dict[str, Any]) -> list[dict[str, Any]]:
+        with session_factory() as short_db:
+            servers, _tok = build_mcp_servers_for_session(
+                short_db,
+                settings,
+                workspace_id=context.workspace_id,
+                chat_session_id=session_id,
+                actor_id=context.principal.user_id,
+                tenant_id=context.principal.tenant_id,
+                permissions=permissions,
+                agent=agent,
+                agent_capabilities=agent_caps,
+                internal_mcp_url=internal_mcp_url,
+            )
+            return servers
+    return build
 
 
 def _registry(db: DB, context: CurrentWorkspace, settings: AppSettings) -> ACPAgentRegistryService:
@@ -390,21 +411,9 @@ async def stream_acp_prompt(
     session_factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     db.close()
 
-    def _build_mcp_servers(agent_caps: dict[str, Any]) -> list[dict[str, Any]]:
-        with session_factory() as short_db:
-            servers, _tok = build_mcp_servers_for_session(
-                short_db,
-                settings,
-                workspace_id=context.workspace_id,
-                chat_session_id=session_id,
-                actor_id=context.principal.user_id,
-                tenant_id=context.principal.tenant_id,
-                permissions=permissions,
-                agent=agent,
-                agent_capabilities=agent_caps,
-                internal_mcp_url=internal_mcp_url,
-            )
-            return servers
+    _build_mcp_servers = _session_mcp_builder(
+        session_factory, settings, context, session_id, permissions, agent, internal_mcp_url,
+    )
 
     async def event_stream() -> AsyncIterator[str]:
         yield ": learngraph-acp-ready\n\n"
@@ -478,21 +487,9 @@ async def update_acp_session_config(
     internal_mcp_url = _internal_mcp_url_from_request(request)
     session_factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
 
-    def _build_mcp_servers(agent_caps: dict[str, Any]) -> list[dict[str, Any]]:
-        with session_factory() as short_db:
-            servers, _tok = build_mcp_servers_for_session(
-                short_db,
-                settings,
-                workspace_id=context.workspace_id,
-                chat_session_id=session_id,
-                actor_id=context.principal.user_id,
-                tenant_id=context.principal.tenant_id,
-                permissions=permissions,
-                agent=agent,
-                agent_capabilities=agent_caps,
-                internal_mcp_url=internal_mcp_url,
-            )
-            return servers
+    _build_mcp_servers = _session_mcp_builder(
+        session_factory, settings, context, session_id, permissions, agent, internal_mcp_url,
+    )
 
     try:
         updated = await acp_supervisor().update_session_config(

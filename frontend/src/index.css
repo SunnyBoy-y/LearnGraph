@@ -2022,6 +2022,7 @@ html.is-native-app .width-handle { display: none; }
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
+.chat-send-queue__action:disabled { opacity: .45; cursor: default; }
 
 /* Full-duplex voice surface.
    2026-09-14: the absolutely-positioned caption card was removed. Live transcript
@@ -3626,60 +3627,10 @@ html.is-native-app .width-handle { display: none; }
 .message-acknowledgement { display: flex; align-items: flex-start; gap: 8px; margin: 7px 0; background: #f5f5f5; padding: 8px 10px; color: #6c6c6c; font-size: 12px; line-height: 1.6; }
 .message-acknowledgement svg { flex: none; margin-top: 3px; color: #222; }
 .message-graph-context, .message-quiz, .message-chart, .message-component, .sandbox-artifact, .graph-proposal, .magic-card { margin: 12px 0; border: 1px solid #e0e0e0; border-radius: 14px; background: #fff; padding: 14px; }
-.learning-package-canvas { width: 100%; min-width: 0; }
-.learning-canvas-content { display: grid; gap: 2.25rem; }
-.learning-canvas-header { display: grid; gap: 8px; }
-.learning-canvas-header__topline { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
-.learning-canvas-toggle { flex: none; margin-inline-start: auto; color: var(--muted-foreground); }
-.learning-canvas-toggle svg { transition: transform .18s ease; }
-.learning-package-canvas.is-collapsed .learning-canvas-toggle svg { transform: rotate(-90deg); }
-.learning-canvas-collapsed-note { margin: 0; border: 1px dashed var(--border); border-radius: 10px; background: color-mix(in srgb, var(--muted) 38%, transparent); padding: 10px 12px; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
-.learning-canvas-body { display: grid; gap: 2.25rem; min-width: 0; animation: learning-package-reveal .2s ease-out both; }
-.learning-canvas-body.is-hidden { display: none; }
-.learning-canvas-eyebrow { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); font-size: 12px; font-weight: 650; }
-.learning-canvas-header h1 { margin: 0; font-size: clamp(1.35rem, 2vw, 1.9rem); font-weight: 650; line-height: 1.35; }
-.learning-canvas-header > p { margin: 0; color: var(--muted-foreground); line-height: 1.8; }
-.learning-canvas-objectives { display: grid; gap: 6px; margin-top: 6px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--muted) 50%, transparent); padding: 12px 14px; font-size: 13px; }
-.learning-canvas-objectives ul { margin: 0; padding-left: 1.2rem; list-style: disc; line-height: 1.7; }
-.learning-canvas-objectives > span { color: var(--muted-foreground); font-size: var(--lg-font-meta); }
-.learning-canvas-placeholder { display: flex; align-items: center; gap: 8px; min-height: 52px; border: 1px dashed var(--border); border-radius: 12px; padding: 12px 14px; color: var(--muted-foreground); font-size: 13px; }
-.learning-canvas-image { display: block; width: 100%; max-height: 420px; border-radius: 12px; object-fit: contain; }
-.learning-canvas-illustration { margin: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--background); padding: 12px; }
-.learning-canvas-illustration img { display: block; width: 100%; max-height: 420px; object-fit: contain; }
-.learning-canvas-illustration figcaption { margin-top: 8px; color: var(--muted-foreground); font-size: var(--lg-font-meta); }
-.learning-canvas-section { scroll-margin-top: 72px; margin: 0; padding-top: 1.9rem; border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent); }
-.learning-canvas-section:first-of-type { padding-top: 0; border-top: 0; }
-.learning-canvas-section h2 { margin: 0 0 1rem; font-size: 1.1rem; font-weight: 650; }
-.is-assistant [data-message-content] .learning-canvas-section h2 { margin: 0 0 1rem; }
-.learning-package-canvas .learning-prose { min-width: 0; overflow-wrap: anywhere; }
-.learning-package-canvas .learning-prose > :first-child { margin-top: 0; }
-.learning-package-canvas .learning-prose > :last-child { margin-bottom: 0; }
-.learning-package-canvas .learning-prose pre { margin: 1.1rem 0; overflow-x: auto; border: 1px solid color-mix(in srgb, var(--border) 88%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--muted) 62%, transparent); padding: 13px 15px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; line-height: 1.7; }
-.learning-package-canvas .learning-prose pre code { white-space: pre; }
-.learning-package-canvas .learning-prose table { width: 100%; margin: 1.1rem 0; border-collapse: collapse; font-size: .92em; }
-.learning-package-canvas .learning-prose th, .learning-package-canvas .learning-prose td { border: 1px solid var(--border); padding: .55rem .7rem; text-align: left; vertical-align: top; }
-.learning-package-canvas .learning-prose th { background: color-mix(in srgb, var(--muted) 58%, transparent); font-weight: 650; }
 .learning-takeaway { display: grid; gap: 4px; margin: 1.25rem 0 0; border-left: 3px solid color-mix(in srgb, var(--primary) 42%, transparent); background: color-mix(in srgb, var(--muted) 64%, transparent); padding: 11px 14px; }
 .learning-takeaway__label { color: var(--muted-foreground); font-size: var(--lg-font-meta); font-weight: 700; letter-spacing: .04em; }
 .learning-takeaway p { margin: 0; line-height: 1.75; }
 .is-assistant [data-message-content] .learning-takeaway p { margin: 0; }
-.learning-canvas-card { display: grid; gap: 9px; margin: 12px 0; border: 1px solid var(--border); border-radius: 14px; background: var(--background); padding: 14px; }
-.learning-canvas-card > p { margin: 0; line-height: 1.7; }
-.learning-canvas-card__heading { display: flex; align-items: center; gap: 7px; font-size: 13px; }
-.learning-canvas-card__heading .learning-success { margin-left: auto; font-size: var(--lg-font-meta); }
-.learning-canvas-state { display: flex; flex-wrap: wrap; gap: 8px; }
-.learning-canvas-state > div { min-width: 100px; border-radius: 9px; background: var(--muted); padding: 9px 12px; }
-.learning-canvas-state span { display: block; color: var(--muted-foreground); font-size: var(--lg-font-meta); }
-.learning-canvas-state strong { display: block; margin-top: 3px; font-size: 18px; font-weight: 600; }
-.learning-canvas-state small { font-size: var(--lg-font-meta); font-weight: 400; }
-.learning-canvas-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.learning-canvas-feedback { color: var(--muted-foreground); font-size: 12px; }
-@keyframes learning-package-reveal { from { opacity: .35; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
-@media (prefers-reduced-motion: reduce) {
-  .learning-canvas-toggle svg,
-  .learning-canvas-body { transition: none; animation: none; }
-}
-.dark .learning-canvas-illustration, .dark .learning-canvas-card { background: var(--card); }
 .message-graph-context > div:first-child, .message-quiz__heading, .message-chart__heading { display: flex; align-items: center; gap: 7px; font-size: 12px; }
 .message-graph-context__nodes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .message-graph-context > p { margin: 9px 0 0; color: #777; font-size: 12px; }
@@ -7547,7 +7498,7 @@ html[data-drawer-open] [data-slot="sheet-content"] {
 
 
 /* ===========================================================================
-   手机窄屏：消息内消息 ID 中间截断（MiddleEllipsis，长按复制完整 ID）
+   手机窄屏：消息内消息 ID 中间截断（长按复制完整 ID）
    =========================================================================== */
 .chat-message-id {
   display: block;
@@ -8451,20 +8402,6 @@ path.knowledge-plan-edge.is-selected { opacity: .7 !important; }
  * Message rows fill the shared reading column without adding another inset.
  */
 @media (min-width: 1121px) {
-  .workspace-shell--rail-collapsed .workspace-main--chat
-    .chat-canvas-page
-    :is(
-      .is-user,
-      .is-assistant,
-      .chat-follow-up-prompts,
-      .learning-package-canvas,
-      .message-stream-stats,
-      .chat-message-version-row
-    ) {
-    width: 100%;
-    max-width: none;
-    margin-inline: 0;
-  }
 
   .workspace-shell--rail-collapsed .workspace-main--chat
     .chat-canvas-page

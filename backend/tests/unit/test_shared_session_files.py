@@ -162,13 +162,21 @@ def test_shared_work_files_restore_without_overwriting_live_changes(shared):
     sandbox = SandboxAgentWorkspaceService(db, "ws", "actor", settings)
     prefix = sandbox._container_prefix("nested")
     runtime_files = {f"{prefix}/work/live.txt": b"changed by a command"}
+    restored = []
+
+    def write_work_file(_handle, path, data):
+        restored.append(path)
+        runtime_files[path] = data
+
     backend = SimpleNamespace(
         list_files=lambda *_: [
             SimpleNamespace(path=path, size_bytes=len(data))
             for path, data in runtime_files.items()
         ],
         write=lambda _handle, path, data: runtime_files.__setitem__(path, data),
+        write_agent_file=write_work_file,
     )
     sandbox._sync_chat_workspace_inputs(backend, None, "nested", pooled=True)
     assert runtime_files[f"{prefix}/work/missing.txt"] == b"restore me"
     assert runtime_files[f"{prefix}/work/live.txt"] == b"changed by a command"
+    assert restored == [f"{prefix}/work/missing.txt"]

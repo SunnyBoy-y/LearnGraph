@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import re
 import threading
 import time
@@ -37,6 +38,7 @@ from app.services.session_workspace import BlobStore
 MAX_SKILL_FILE_BYTES = 2 * 1024 * 1024
 MAX_SKILL_PACKAGE_BYTES = 20 * 1024 * 1024
 MAX_SKILL_FILES = 200
+_OFFICIAL_SKILLS_ROOT = Path(__file__).resolve().parents[1] / 'skills'
 SKILL_SCRIPT_SUFFIXES = frozenset({'.py', '.js', '.mjs', '.cjs'})
 DISCOVERY_LISTS = ('keywords', 'trigger_phrases', 'negative_phrases')
 PATH_RE = re.compile(r"[\w. -]+(?:/[\w. -]+)*")
@@ -986,29 +988,71 @@ def official_skill_md(spec: OfficialSkillSpec) -> str:
 
 
 def _official_skill_source_dir(spec: OfficialSkillSpec) -> Path | None:
-    candidates = [
-        Path(__file__).resolve().parents[1] / "skills" / spec.dir_name,
-        Path(__file__).resolve().parents[2] / "app" / "skills" / spec.dir_name,
-    ]
-    for path in candidates:
-        try:
-            if path.is_dir():
-                return path
-        except OSError:
-            continue
+    # Both former candidates resolved to this same directory. Resolving this
+    # module's full Windows path twice per package dominated warm refreshes.
+    path = _OFFICIAL_SKILLS_ROOT / spec.dir_name
+    try:
+        if path.is_dir():
+            return path
+    except OSError:
+        pass
     return None
 
 
 @lru_cache(maxsize=512)
-def _read_official_file(path: Path, mtime_ns: int, size: int) -> bytes:
+def _read_official_file(path: Path, mtime_ns: int, size: int,
+                        identity: tuple[int, int] | None = None) -> bytes:
     # Cache individual versions across all packages. A sibling's newer mtime
     # must not mask changes or removals elsewhere in the tree.
     data = path.read_bytes()
-    if len(data) != size or path.stat().st_mtime_ns != mtime_ns:
+    current = path.stat()
+    if (len(data) != size or current.st_mtime_ns != mtime_ns
+            or identity and (current.st_ino, current.st_ctime_ns) != identity):
         raise AppError(409, 'official_skill_changed', 'Official Skill changed while loading. Retry the refresh.')
     if len(data) > MAX_SKILL_FILE_BYTES:
         raise AppError(400, 'official_skill_file_too_large', f'Official skill file {path.name} exceeds the 2 MB limit')
     return data
+
+
+def _official_source_entries(spec: OfficialSkillSpec) -> tuple:
+    root = _official_skill_source_dir(spec)
+    if root is None:
+        return ()
+    files = []
+
+    def visit(directory: Path, prefix: str = '') -> None:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                relative = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    if (entry.name.startswith('.') or entry.name in OFFICIAL_SKILL_EXCLUDED_PARTS
+                            or not prefix and entry.name not in {'references', 'scripts', 'examples'}):
+                        continue
+                    visit(Path(entry.path), relative + '/')
+                elif (is_official_skill_package_path(relative)
+                        and entry.is_file(follow_symlinks=False)):
+                    # On Windows DirEntry's cached stat can omit the file ID;
+                    # use the same complete metadata API as the read check.
+                    version = os.stat(entry.path, follow_symlinks=False)
+                    files.append((relative, Path(entry.path), version.st_mtime_ns,
+                                  version.st_size, (version.st_ino, version.st_ctime_ns)))
+
+    try:
+        visit(root)
+    except OSError as exc:
+        raise AppError(503, 'official_skill_unreadable', f'Could not load official skill {spec.key}') from exc
+    return tuple(sorted(files, key=lambda item: item[0]))
+
+
+def _materialize_official_files(entries: tuple, fallback: bytes) -> dict[str, bytes]:
+    try:
+        files = {relative: _read_official_file(path, mtime, size, identity)
+                 for relative, path, mtime, size, identity in entries}
+    except OSError as exc:
+        raise AppError(503, 'official_skill_unreadable', 'Could not load official skill source') from exc
+    if 'SKILL.md' not in files:
+        files['SKILL.md'] = fallback
+    return files
 
 
 def official_skill_package_files(spec: OfficialSkillSpec) -> dict[str, bytes]:
@@ -1020,27 +1064,13 @@ def official_skill_package_files(spec: OfficialSkillSpec) -> dict[str, bytes]:
     Each file is UTF-8 text and bounded by ``MAX_SKILL_FILE_BYTES``.
     """
 
-    root = _official_skill_source_dir(spec)
-    if root is None:
-        return {"SKILL.md": official_skill_md(spec).encode("utf-8")}
-    files: dict[str, bytes] = {}
-    try:
-        for path in sorted(root.rglob('*')):
-            rel = path.relative_to(root).as_posix()
-            if is_official_skill_package_path(rel) and path.is_file():
-                stat = path.stat()
-                files[rel] = _read_official_file(path, stat.st_mtime_ns, stat.st_size)
-    except OSError as exc:
-        raise AppError(503, 'official_skill_unreadable', f'Could not load official skill {spec.key}') from exc
-    if "SKILL.md" not in files:
-        files["SKILL.md"] = official_skill_md(spec).encode("utf-8")
-    return files
+    return _materialize_official_files(_official_source_entries(spec), official_skill_md(spec).encode('utf-8'))
 
 
 def _official_package_hash(files: dict[str, bytes]) -> str:
     payload = [
         {"path": path, "sha256": hashlib.sha256(data).hexdigest()}
-        for path, data in files.items()
+        for path, data in sorted(files.items())
     ]
     return hashlib.sha256(_canonical_bytes(payload)).hexdigest()
 
@@ -1235,11 +1265,18 @@ def ensure_official_skill_package(
     return skill
 
 
-def _official_source(spec):
-    files = official_skill_package_files(spec)
+@lru_cache(maxsize=32)
+def _versioned_official_source(entries: tuple, fallback: bytes):
+    files = _materialize_official_files(entries, fallback)
     expected = _content_hash([(path, hashlib.sha256(data).hexdigest(), len(data))
                               for path, data in files.items()])
     return files, _official_package_hash(files), expected
+
+
+def _official_source(spec):
+    # File additions, removals and individual version changes invalidate only
+    # that package. Installed rows and live permission grants are never cached.
+    return _versioned_official_source(_official_source_entries(spec), official_skill_md(spec).encode('utf-8'))
 
 
 _source_lock = threading.Lock()

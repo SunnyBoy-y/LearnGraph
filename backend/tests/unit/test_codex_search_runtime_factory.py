@@ -7,6 +7,13 @@ import pytest
 from app.services import chat_service_factory as factory
 
 
+@pytest.fixture(autouse=True)
+def writer_scope_boundary(monkeypatch):
+    # These dependency-selection tests deliberately pass no ORM session.
+    # Real session/lock behavior is covered by the PostgreSQL scope suites.
+    monkeypatch.setattr(factory, 'bind_workspace_writer_scope', MagicMock())
+
+
 def context_and_settings():
     context = SimpleNamespace(
         workspace_id="test-workspace", workspace=object(), permissions=frozenset(),
@@ -36,6 +43,7 @@ def test_service_and_isolated_worker_use_the_models_resolved_route(monkeypatch, 
     monkeypatch.setattr(factory, "ChatService", lambda *args, **kwargs: SimpleNamespace(model=args[3], **kwargs))
     result = factory.build_chat_service(None, workspace_context=context, settings=settings,
                                         search_route="auto", agent_mode=agent)
+    factory.bind_workspace_writer_scope.assert_called_once_with(None, context.workspace_id)
     assert result.model is model
     if route == "model_native":
         search.assert_not_called()

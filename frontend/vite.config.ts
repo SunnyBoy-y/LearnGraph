@@ -2,8 +2,51 @@ import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
-import { loadEnv } from 'vite'
+import { loadEnv, type Plugin } from 'vite'
 import { fluentEmojiAssets } from './scripts/fluent-emoji-assets.js'
+
+function deferredLibraryGuard(): Plugin {
+  return {
+    name: 'deferred-library-guard',
+    apply: 'build',
+    generateBundle(_options, bundle) {
+      const highlighterRoots = new Map<string, string>()
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk') continue
+        for (const moduleId of Object.keys(output.modules)) {
+          const id = moduleId.split(String.fromCharCode(92)).join('/')
+          const marker = '/node_modules/'
+          const relative = id.slice(id.lastIndexOf(marker) + marker.length)
+          const name = relative.startsWith('@shikijs/')
+            ? relative.split('/').slice(0, 2).join('/')
+            : relative.startsWith('shiki/') ? 'shiki' : undefined
+          if (!name || !id.includes(marker)) continue
+          const root = id.slice(0, id.lastIndexOf(marker) + marker.length) + name
+          const previous = highlighterRoots.get(name)
+          if (previous && previous !== root) {
+            this.error(`Duplicate syntax-highlighting package in production: ${name}. Align supported Shiki versions.`)
+          }
+          highlighterRoots.set(name, root)
+        }
+      }
+      const pending = Object.values(bundle)
+        .filter((output) => output.type === 'chunk' && output.isEntry)
+        .map((output) => output.fileName)
+      const visited = new Set<string>()
+      while (pending.length > 0) {
+        const fileName = pending.pop()!
+        if (visited.has(fileName)) continue
+        visited.add(fileName)
+        const output = bundle[fileName]
+        if (!output || output.type !== 'chunk') continue
+        if (Object.keys(output.modules).some((id) => /node_modules[\\/](monaco-editor|pptx-preview)[\\/]/.test(id))) {
+          this.error(`Deferred editor/preview code is in the initial static import graph: ${fileName}`)
+        }
+        pending.push(...output.imports)
+      }
+    },
+  }
+}
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
@@ -28,7 +71,7 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [react(), tailwindcss(), fluentEmojiAssets()],
+    plugins: [react(), tailwindcss(), fluentEmojiAssets(), deferredLibraryGuard()],
     // RNNoise's synchronous loader uses import.meta.url inside AudioWorklet.
     // IIFE worker output rewrites it to self.location.href, but AudioWorklet
     // has no location. ES output also makes Vite's ?worker constructors use
@@ -63,9 +106,9 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
-      // The remaining >500 kB files are isolated Shiki language/WASM payloads
-      // loaded on demand. Application entry and route chunks stay well below
-      // 500 kB after the vendor split, so warn only above that dependency ceiling.
+      // Deferred editor, document, diagram and syntax-highlighting payloads
+      // exceed Vite's default warning threshold. The build guard separately
+      // keeps Monaco and PPT preview code out of the initial static imports.
       chunkSizeWarningLimit: 800,
       // Keep route code separate from large, slow-changing dependencies. Rolldown
       // may split this group further around maxSize while preserving entry-aware
@@ -74,6 +117,17 @@ export default defineConfig(({ mode }) => {
         output: {
           codeSplitting: {
             groups: [
+              {
+                // Shared helpers must not live in a deferred library chunk:
+                // Vite's preload helper pulled Monaco into the app entry, and
+                // tslib pulled the PPT previewer into otherwise small vendors.
+                name: 'shared-helpers',
+                test: /(?:^|[\\/])tslib[\\/]|vite[\\/]preload-helper/,
+                priority: 60,
+                entriesAware: false,
+                minSize: 0,
+                maxSize: Number.POSITIVE_INFINITY,
+              },
               {
                 name: 'monaco',
                 test: /node_modules[\\/]monaco-editor[\\/]/,

@@ -1,5 +1,5 @@
 import type { Edge } from "@xyflow/react";
-import type { KnowledgeNode } from "./knowledge-graph";
+import type { KnowledgeNode } from "@/components/graph/knowledge-graph";
 
 export function graphLayoutFixture(count: number) {
   const labels = ["AI 应用开发综合能力", "RAG 企业知识检索", "后端工程化技术栈", "多智能体工作流", "实时语音链路实验", "AI 辅助开发工作流", "综合能力自检"];

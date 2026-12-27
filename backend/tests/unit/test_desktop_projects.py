@@ -27,7 +27,10 @@ pytestmark = pytest.mark.skipif(os.name != 'nt' and sys.platform != 'darwin', re
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
     engine = create_engine('sqlite:///:memory:')
-    Base.metadata.create_all(engine)
+    with engine.begin() as schema_connection:
+        # Batch fixture DDL; application operations keep their normal durability.
+        schema_connection.exec_driver_sql("BEGIN")
+        Base.metadata.create_all(schema_connection)
     settings = Settings(_env_file=None, deployment_profile='personal_desktop', storage_root=tmp_path / 'storage')
     principal = Principal('bootstrap-admin', 'owner', 'tenant', 'desktop-login')
     monkeypatch.setattr(desktop_shell, '_login', ('desktop-login', tmp_path / 'terminal-workspace'))
