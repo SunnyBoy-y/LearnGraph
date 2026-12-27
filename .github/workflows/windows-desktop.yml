@@ -287,7 +287,7 @@ jobs:
               directory="packages/LearnGraph-Windows-$arch-$GITHUB_SHA"
               test -s "$directory/$asset"
               test -s "$directory/$asset.sha256"
-              (cd "$directory" && sha256sum --check "$asset.sha256")
+              (cd "$directory" && sed 's/\r$//' "$asset.sha256" | sha256sum --check --strict -)
               cp "$directory/$asset" "$directory/$asset.sha256" release/
             done
           done
