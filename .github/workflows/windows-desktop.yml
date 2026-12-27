@@ -52,15 +52,36 @@ jobs:
           version: '0.13.8'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Verify ordinary-user GUI test launcher
+      - name: Prepare and verify ordinary-user GUI fixture
         shell: pwsh
         run: |
-          # The filtered token retains the runner's user SID, not its admin SID.
-          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          foreach ($path in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
-            & icacls.exe $path /grant "*${sid}:(OI)(CI)F" /T /Q | Out-Null
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'GUI fixture requires a disposable hosted runner.' }
+          $guiName = 'lgci' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)) + '!Aa1'
+          $secure = ConvertTo-SecureString $password -AsPlainText -Force
+          $guiUser = New-LocalUser -Name $guiName -Password $secure -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword -Description "LearnGraph GUI acceptance $env:GITHUB_RUN_ID"
+          "LEARNGRAPH_GUI_USERNAME=$guiName" >> $env:GITHUB_ENV
+          "LEARNGRAPH_GUI_SID=$($guiUser.SID.Value)" >> $env:GITHUB_ENV
+          Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $guiName
+          $guiTemp = Join-Path $env:RUNNER_TEMP 'learngraph-gui'
+          New-Item -ItemType Directory -Path $guiTemp -Force | Out-Null
+          New-Item -ItemType Directory -Path $env:UV_PYTHON_INSTALL_DIR -Force | Out-Null
+          foreach ($path in @($env:GITHUB_WORKSPACE, $env:UV_PYTHON_INSTALL_DIR)) {
+            & icacls.exe $path /grant "*$($guiUser.SID.Value):(OI)(CI)RX" /T /Q | Out-Null
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
+          & icacls.exe $guiTemp /grant "*$($guiUser.SID.Value):(OI)(CI)F" /T /Q | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $credentialFile = Join-Path $env:RUNNER_TEMP 'learngraph-gui-credential.xml'
+          [Management.Automation.PSCredential]::new($guiName, $secure) | Export-Clixml -LiteralPath $credentialFile
+          $env:LEARNGRAPH_GUI_CREDENTIAL_FILE = $credentialFile
+          $env:LEARNGRAPH_GUI_SID = $guiUser.SID.Value
+          $env:LEARNGRAPH_GUI_TEMP = $guiTemp
+          $env:TEMP = $env:TMP = $guiTemp
+          "LEARNGRAPH_GUI_CREDENTIAL_FILE=$credentialFile" >> $env:GITHUB_ENV
+          "LEARNGRAPH_GUI_TEMP=$guiTemp" >> $env:GITHUB_ENV
+          "TEMP=$guiTemp" >> $env:GITHUB_ENV
+          "TMP=$guiTemp" >> $env:GITHUB_ENV
           uv run --no-project --python 3.12 python -B -m unittest discover -s desktop/host/tests -p test_standard_user.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -160,3 +181,17 @@ jobs:
             desktop/build/LearnGraph-Portable-*-${{ matrix.arch }}.size.json
           if-no-files-found: error
           retention-days: 30
+      - name: Remove the disposable GUI account
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:LEARNGRAPH_GUI_USERNAME) {
+            $guiUser = Get-LocalUser -Name $env:LEARNGRAPH_GUI_USERNAME -ErrorAction SilentlyContinue
+            if ($guiUser) {
+              if ($guiUser.SID.Value -ne $env:LEARNGRAPH_GUI_SID) { throw 'Refusing to remove a different account.' }
+              Remove-LocalUser -SID $guiUser.SID
+            }
+          }
+          if ($env:LEARNGRAPH_GUI_CREDENTIAL_FILE) {
+            Remove-Item -LiteralPath $env:LEARNGRAPH_GUI_CREDENTIAL_FILE -Force -ErrorAction SilentlyContinue
+          }
