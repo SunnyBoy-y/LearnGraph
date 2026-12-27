@@ -381,6 +381,7 @@ class Settings(BaseSettings):
     durable_queue_poll_seconds: float = 0.25
     durable_queue_lease_seconds: int = 300
     durable_queue_max_attempts: int = 3
+    durable_queue_dispatch_concurrency: int = Field(default=2, ge=1, le=8)
     # 教学包生成：每次生成（含修复）最多几次模型调用、同一阶段内并发几路、
     # 以及被中断的阶段允许自动重放几次（纯生成阶段幂等，但重放会再次计费）。
     learning_generation_attempts: int = 3

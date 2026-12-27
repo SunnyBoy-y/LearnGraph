@@ -31,6 +31,13 @@ def utc_now() -> datetime:
 
 CHAT_GOAL_JOB_KIND = "chat.goal_round"
 QUEUED_CHAT_TURN_JOB_KIND = "queued_chat_turn.dispatch"
+DURABLE_LANE_KINDS = {
+    "dispatch": (QUEUED_CHAT_TURN_JOB_KIND,),
+    "documents": ("document.parse_index", "sticker.index"),
+    "media": ("graph.cover.ai",),
+    "memory": ("memory.extract", "memory.embedding.reindex"),
+}
+ISOLATED_JOB_KINDS = tuple(kind for kinds in DURABLE_LANE_KINDS.values() for kind in kinds)
 
 
 class DurableQueue:
@@ -114,6 +121,7 @@ class DurableQueue:
     def claim_next(
         self, *, now: datetime | None = None, kind: str | None = None,
         exclude_kind: str | None = None, job_id: str | None = None,
+        kinds: tuple[str, ...] | None = None, exclude_kinds: tuple[str, ...] = (),
     ) -> DurableJob | None:
         now = now or utc_now()
         eligible = or_(
@@ -129,6 +137,10 @@ class DurableQueue:
             statement = statement.where(DurableJob.kind == kind)
         if exclude_kind:
             statement = statement.where(DurableJob.kind != exclude_kind)
+        if kinds is not None:
+            statement = statement.where(DurableJob.kind.in_(kinds))
+        if exclude_kinds:
+            statement = statement.where(DurableJob.kind.not_in(exclude_kinds))
         if job_id:
             statement = statement.where(DurableJob.id == job_id)
         if self._last_claimed_workspace is not None:
@@ -334,6 +346,7 @@ def enqueue_memory_extraction(
 
 def run_one_durable_job(
     worker_id: str, *, kind: str | None = None, exclude_kind: str | None = None,
+    kinds: tuple[str, ...] | None = None, exclude_kinds: tuple[str, ...] = (),
     on_poll: Callable[[], None] | None = None, on_heartbeat: Callable[[], None] | None = None,
     fairness: dict[str, str | None] | None = None,
 ) -> bool:
@@ -343,7 +356,7 @@ def run_one_durable_job(
         queue = DurableQueue(db, worker_id=worker_id, lease_seconds=settings.durable_queue_lease_seconds)
         if fairness is not None:
             queue._last_claimed_workspace = fairness.get("workspace")
-        job = queue.claim_next(kind=kind, exclude_kind=exclude_kind)
+        job = queue.claim_next(kind=kind, exclude_kind=exclude_kind, kinds=kinds, exclude_kinds=exclude_kinds)
         if on_poll is not None:
             on_poll()
         if job is None:
@@ -555,40 +568,44 @@ def _prune_attempt_history() -> None:
         db.commit()
 
 
-async def durable_queue_worker(stop: asyncio.Event, worker_id: str, *, goal_lane: bool | None = None) -> None:
+async def durable_queue_worker(stop: asyncio.Event, worker_id: str, *, goal_lane: bool | None = None, lane: str | None = None) -> None:
     """Poll one lane and tolerate transient database outages."""
     from app.services.task_reliability import worker_update
 
     settings = get_settings()
-    lane = "goal" if goal_lane is True else "general"
+    lane = lane or ("goal" if goal_lane is True else "general")
     next_sticker_sweep = next_document_sweep = next_history_sweep = next_turn_sweep = 0.0
     failures = 0
     fairness: dict[str, str | None] = {}
     filters = ({"kind": CHAT_GOAL_JOB_KIND} if goal_lane is True else
                {"exclude_kind": CHAT_GOAL_JOB_KIND} if goal_lane is False else {})
+    if lane in DURABLE_LANE_KINDS:
+        filters = {"kinds": DURABLE_LANE_KINDS[lane]}
+    elif goal_lane is False:
+        filters["exclude_kinds"] = ISOLATED_JOB_KINDS
     while not stop.is_set():
-        if goal_lane is not True and time.monotonic() >= next_turn_sweep:
+        if lane == "general" and time.monotonic() >= next_turn_sweep:
             try:
                 from app.services.queued_turns import reconcile_queued_turns
                 await asyncio.to_thread(reconcile_queued_turns)
             except Exception:
                 logger.exception("Queued turn reconciliation failed")
             next_turn_sweep = time.monotonic() + 30
-        if goal_lane is not True and time.monotonic() >= next_sticker_sweep:
+        if lane == "general" and time.monotonic() >= next_sticker_sweep:
             try:
                 from app.services.stickers import reconcile_sticker_indexes
                 await asyncio.to_thread(reconcile_sticker_indexes)
             except Exception:
                 logger.exception("Sticker index reconciliation failed")
             next_sticker_sweep = time.monotonic() + 15
-        if goal_lane is not True and time.monotonic() >= next_document_sweep:
+        if lane == "general" and time.monotonic() >= next_document_sweep:
             try:
                 from app.services.document_learning import reconcile_document_dispatches
                 await asyncio.to_thread(reconcile_document_dispatches)
             except Exception:
                 logger.exception("Document dispatch reconciliation failed")
             next_document_sweep = time.monotonic() + 30
-        if goal_lane is not True and time.monotonic() >= next_history_sweep:
+        if lane == "general" and time.monotonic() >= next_history_sweep:
             try:
                 await asyncio.to_thread(_prune_attempt_history)
             except Exception:
@@ -614,17 +631,29 @@ async def durable_queue_worker(stop: asyncio.Event, worker_id: str, *, goal_lane
             await _wait_for_poll(stop, settings.durable_queue_poll_seconds)
 
 
-async def supervise_durable_queue(stop: asyncio.Event, *, goal_lane: bool) -> None:
+async def supervise_durable_queue(stop: asyncio.Event, *, goal_lane: bool, lane: str | None = None) -> None:
     from app.services.task_reliability import worker_update
 
-    lane = "goal" if goal_lane else "general"
+    if not goal_lane and lane is None:
+        # Reserve chat dispatch capacity separately from slow background work.
+        # The queued-turn claim still fences and orders each individual session.
+        async with asyncio.TaskGroup() as group:
+            for name in ("general", *DURABLE_LANE_KINDS):
+                count = getattr(get_settings(), "durable_queue_dispatch_concurrency", 2) if name == "dispatch" else 1
+                for _ in range(count):
+                    group.create_task(supervise_durable_queue(stop, goal_lane=False, lane=name))
+        return
+    lane = lane or ("goal" if goal_lane else "general")
     failures = 0
     try:
         while not stop.is_set():
             started = time.monotonic()
             worker_update(lane, status="starting")
             try:
-                await durable_queue_worker(stop, f"{lane}-{uuid4()}", goal_lane=goal_lane)
+                options = {"goal_lane": goal_lane}
+                if not goal_lane:
+                    options["lane"] = lane
+                await durable_queue_worker(stop, f"{lane}-{uuid4()}", **options)
                 if stop.is_set():
                     break
                 raise RuntimeError("Durable queue worker returned before shutdown")

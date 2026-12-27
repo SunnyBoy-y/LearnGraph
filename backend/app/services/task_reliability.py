@@ -37,13 +37,16 @@ def _age(now: datetime, then: datetime | None) -> float | None:
 def durable_worker_health(db, settings) -> dict:
     if not settings.durable_queue_enabled:
         return {"enabled": False}
-    from app.services.durable_queue import CHAT_GOAL_JOB_KIND
+    from app.services.durable_queue import CHAT_GOAL_JOB_KIND, DURABLE_LANE_KINDS, ISOLATED_JOB_KINDS
 
     now = utc_now()
     with _worker_lock:
         states = {name: dict(state) for name, state in _workers.items()}
     lanes = {}
-    for name, scope in (("general", DurableJob.kind != CHAT_GOAL_JOB_KIND), ("goal", DurableJob.kind == CHAT_GOAL_JOB_KIND)):
+    scopes = [("general", DurableJob.kind.not_in((CHAT_GOAL_JOB_KIND, *ISOLATED_JOB_KINDS))),
+              ("goal", DurableJob.kind == CHAT_GOAL_JOB_KIND)]
+    scopes.extend((name, DurableJob.kind.in_(kinds)) for name, kinds in DURABLE_LANE_KINDS.items())
+    for name, scope in scopes:
         state = states.get(name, {"status": "starting", "restarts": 0, "last_successful_poll_at": None})
         progress_age = _age(now, state.get("last_progress_at"))
         oldest = db.scalar(select(func.min(DurableJob.available_at)).where(

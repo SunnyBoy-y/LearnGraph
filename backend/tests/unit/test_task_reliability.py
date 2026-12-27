@@ -109,6 +109,49 @@ def test_supervisor_restarts_an_unexpected_exit(monkeypatch):
     assert len(set(calls)) == 2
 
 
+def test_general_supervisor_isolates_slow_workloads_with_bounded_consumers(monkeypatch):
+    started = set()
+    dispatch_workers = set()
+    async def exercise():
+        stop, document_started, dispatch_ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        async def worker(stop, worker_id, *, goal_lane, lane):
+            assert not goal_lane
+            started.add(lane)
+            if lane == "documents":
+                document_started.set()
+                await stop.wait()
+            elif lane == "dispatch":
+                dispatch_workers.add(worker_id)
+                await document_started.wait()
+                dispatch_ready.set()
+                await stop.wait()
+            else:
+                await stop.wait()
+        monkeypatch.setattr(queue_module, "durable_queue_worker", worker)
+        task = asyncio.create_task(queue_module.supervise_durable_queue(stop, goal_lane=False))
+        try:
+            await asyncio.wait_for(dispatch_ready.wait(), timeout=2)
+            assert started == {"general", "dispatch", "documents", "media", "memory"}
+            assert len(dispatch_workers) == 2
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=2)
+    asyncio.run(exercise())
+
+
+def test_workload_claim_filters_are_disjoint_and_keep_lease_fencing(sessions):
+    with sessions() as db:
+        queue = queue_module.DurableQueue(db, worker_id="one")
+        document = queue.enqueue(workspace_id="ws", kind="document.parse_index", payload={})
+        dispatch = queue.enqueue(workspace_id="ws", kind=queue_module.QUEUED_CHAT_TURN_JOB_KIND, payload={})
+        general = queue.enqueue(workspace_id="ws", kind="probe", payload={})
+        claimed = queue.claim_next(exclude_kind=queue_module.CHAT_GOAL_JOB_KIND, exclude_kinds=queue_module.ISOLATED_JOB_KINDS)
+        assert claimed.id == general.id
+        assert queue.claim_next(kinds=queue_module.DURABLE_LANE_KINDS["dispatch"]).id == dispatch.id
+        assert queue.claim_next(kinds=queue_module.DURABLE_LANE_KINDS["documents"]).id == document.id
+        assert queue.claim_next(kinds=queue_module.DURABLE_LANE_KINDS["documents"]) is None
+
+
 def test_schedule_reconciles_when_all_execution_slots_are_busy(monkeypatch):
     saturated, reconciled = threading.Event(), threading.Event()
     submitted = []
