@@ -140,7 +140,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
         done; \
         return 1; \
     }; \
-    apt_install tini ca-certificates curl ffmpeg chromium fonts-noto-cjk libatomic1; \
+    apt_install tini ca-certificates curl ffmpeg chromium fonts-noto-cjk libatomic1 \
+        tesseract-ocr tesseract-ocr-eng tesseract-ocr-chi-sim tesseract-ocr-chi-tra; \
     install -d /usr/share/postgresql-common/pgdg; \
     pgdg_key_ok=0; \
     for key_url in \

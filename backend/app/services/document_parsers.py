@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
-from app.services.document_visual import VisualReader, VisionReadCancelled, VisionReadError, VisionUnavailable
+from app.services.document_visual import VisualReader, VisualReadResult, VisualRenderSettings, VisionReadCancelled, VisionReadError, VisionUnavailable
 
 
 class DocumentParseError(RuntimeError):
@@ -110,6 +110,8 @@ def parser_capabilities(
     legacy_doc_reason: str | None = None,
     vision_available: bool = False,
     vision_reason: str | None = None,
+    ocr_available: bool = False,
+    ocr_reason: str | None = None,
 ) -> list[ParserCapability]:
     pdf_available = importlib.util.find_spec("pypdf") is not None
     pillow_available = importlib.util.find_spec("PIL") is not None
@@ -153,12 +155,20 @@ def parser_capabilities(
             reason=visual_reason if renderer_available else "PDF visual reading requires PyMuPDF.",
         ),
         ParserCapability(
+            capability_id="pdf_ocr_fallback",
+            mode="optional",
+            extensions=[".pdf"],
+            available=pdf_available and renderer_available and ocr_available,
+            parser_name="pypdf+tesseract" if pdf_available and renderer_available and ocr_available else None,
+            reason=ocr_reason or "Local OCR is a last resort only when no image-capable model is available.",
+        ),
+        ParserCapability(
             capability_id="image_ocr",
             mode="optional",
             extensions=list(IMAGE_EXTENSIONS),
-            available=vision_available and pillow_available,
-            parser_name="multimodal_vision" if vision_available and pillow_available else None,
-            reason=visual_reason if pillow_available else "Image visual reading also requires Pillow.",
+            available=(vision_available or ocr_available) and pillow_available,
+            parser_name=("multimodal_vision" if vision_available else "tesseract_ocr") if pillow_available and (vision_available or ocr_available) else None,
+            reason=(visual_reason if vision_available else ocr_reason or visual_reason) if pillow_available else "Image reading requires Pillow.",
         ),
         ParserCapability(
             capability_id="image_vision",
@@ -204,7 +214,7 @@ def parser_capabilities(
     ]
 
 
-def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualReader | None = None) -> ParsedDocument:
+def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None) -> ParsedDocument:
     extension = Path(original_name).suffix.casefold()
     if extension in LOCAL_TEXT_EXTENSIONS:
         return _parse_text(payload)
@@ -217,9 +227,9 @@ def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualR
     if extension == ".xls":
         return _parse_xls(payload)
     if extension == ".pdf":
-        return _parse_pdf(payload, visual_reader=visual_reader)
+        return _parse_pdf(payload, visual_reader=visual_reader, render_settings=render_settings)
     if extension in IMAGE_EXTENSIONS:
-        return _parse_image_vision(payload, visual_reader=visual_reader)
+        return _parse_image_vision(payload, visual_reader=visual_reader, render_settings=render_settings)
     if extension == ".doc":
         raise ProcessorUnavailable(
             "Legacy Word parsing must run through the isolated antiword sandbox"
@@ -486,7 +496,7 @@ def isolated_text_document(
     )
 
 
-def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: VisualReader | None = None) -> ParsedDocument:
+def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None) -> ParsedDocument:
     try:
         import pypdf
         from pypdf import PdfReader
@@ -531,26 +541,28 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: V
             _walk_outline(raw_outline)
         except Exception:
             pdf_outline = []
-        chunks, visual_metadata = _pdf_chunks(reader, payload, visual_reader)
+        chunks, visual_metadata = _pdf_chunks(reader, payload, visual_reader, render_settings)
     except (DocumentParseError, VisionReadCancelled):
         raise
     except Exception as exc:
         raise DocumentParseError("PDF parser could not extract text") from exc
     return _document(
-        "pypdf+vision" if visual_metadata["vision_pages"] else "pypdf",
+        "pypdf+vision" if visual_metadata["vision_pages"] else "pypdf+tesseract" if visual_metadata["ocr_pages"] else "pypdf",
         chunks,
         parser_version=str(pypdf.__version__),
         metadata={"page_count": page_count, "pdf_outline": pdf_outline, **visual_metadata},
     )
 
 
-def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None) -> tuple[list[ParsedChunk], dict[str, Any]]:
+def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None, render_settings: VisualRenderSettings | None) -> tuple[list[ParsedChunk], dict[str, Any]]:
     import pymupdf
     from app.services.document_visual import additional_visual_text, page_needs_vision, render_pdf_page
 
     chunks: list[ParsedChunk] = []
     vision_pages: list[int] = []
+    ocr_pages: list[int] = []
     warnings: list[str] = []
+    complete = True
     with pymupdf.open(stream=payload, filetype="pdf") as document:
         for number, source_page in enumerate(reader.pages, start=1):
             try:
@@ -565,16 +577,20 @@ def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None)
                 try:
                     if visual_reader is None:
                         raise VisionUnavailable("请配置支持图片输入的多模态模型后重新解析。")
-                    recognized = visual_reader(render_pdf_page(page), f"page:{number}", native_text)
-                    extra = additional_visual_text(native_text, recognized)
+                    recognized = visual_reader(render_pdf_page(page, settings=render_settings, native_text=native_text), f"page:{number}", native_text)
+                    result = recognized if isinstance(recognized, VisualReadResult) else VisualReadResult(recognized)
+                    extra = additional_visual_text(native_text, result.text)
                     text = "\n".join(part for part in (native_text, extra) if part)
-                    vision_pages.append(number)
+                    (ocr_pages if result.method == "ocr" else vision_pages).append(number)
+                    complete = complete and result.complete
+                    warnings.extend(result.warnings)
                 except VisionReadCancelled:
                     raise
                 except VisionUnavailable as exc:
                     if not native_text:
                         raise ProcessorUnavailable(f"PDF page {number}: {exc}") from exc
                     warnings.append(f"PDF page {number}: multimodal visual reading unavailable. {exc}")
+                    complete = False
                 except VisionReadError as exc:
                     raise DocumentParseError(f"PDF page {number}: {exc}") from exc
                 except Exception as exc:
@@ -583,35 +599,44 @@ def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None)
                 chunks.append(ParsedChunk(f"page:{number}", text))
     return chunks, {
         "vision_pages": vision_pages,
+        "ocr_pages": ocr_pages,
         "warnings": warnings,
-        "text_complete": not warnings,
+        "text_complete": complete,
     }
 
 
-def _parse_image_vision(payload: bytes, *, visual_reader: VisualReader | None) -> ParsedDocument:
+def _parse_image_vision(payload: bytes, *, visual_reader: VisualReader | None, render_settings: VisualRenderSettings | None = None) -> ParsedDocument:
     if visual_reader is None:
         raise ProcessorUnavailable("请配置支持图片输入的多模态模型后重新解析。")
     try:
         from PIL import Image, ImageOps, ImageSequence
-        from app.services.document_visual import MAX_VISUAL_PIXELS
     except ImportError as exc:
         raise ProcessorUnavailable("Image visual reading requires Pillow") from exc
     chunks: list[ParsedChunk] = []
+    ocr_images: list[int] = []
+    warnings: list[str] = []
+    complete = True
+    render_settings = render_settings or VisualRenderSettings()
     try:
         with Image.open(io.BytesIO(payload)) as image:
             for number, frame in enumerate(ImageSequence.Iterator(image), start=1):
                 with ImageOps.exif_transpose(frame).convert("RGBA") as rgba:
-                    if rgba.width * rgba.height > MAX_VISUAL_PIXELS:
-                        scale = (MAX_VISUAL_PIXELS / (rgba.width * rgba.height)) ** 0.5
+                    if rgba.width * rgba.height > render_settings.max_pixels:
+                        scale = (render_settings.max_pixels / (rgba.width * rgba.height)) ** 0.5
                         rgba.thumbnail((max(1, int(rgba.width * scale)), max(1, int(rgba.height * scale))))
                     # Composite transparency onto white rather than turning
                     # transparent backgrounds black when converting to RGB.
                     with Image.new("RGB", rgba.size, "white") as rgb:
                         rgb.paste(rgba, mask=rgba.getchannel("A"))
                         buffer = io.BytesIO()
-                        rgb.save(buffer, format="PNG")
-                text = visual_reader(buffer.getvalue(), f"image:{number}", "")
-                chunks.append(ParsedChunk(f"image:{number}", text))
+                        rgb.save(buffer, format="PNG", dpi=(render_settings.dpi, render_settings.dpi))
+                recognized = visual_reader(buffer.getvalue(), f"image:{number}", "")
+                result = recognized if isinstance(recognized, VisualReadResult) else VisualReadResult(recognized)
+                if result.method == "ocr":
+                    ocr_images.append(number)
+                complete = complete and result.complete
+                warnings.extend(result.warnings)
+                chunks.append(ParsedChunk(f"image:{number}", result.text))
     except (DocumentParseError, VisionReadCancelled):
         raise
     except VisionUnavailable as exc:
@@ -621,8 +646,8 @@ def _parse_image_vision(payload: bytes, *, visual_reader: VisualReader | None) -
     except Exception as exc:
         raise DocumentParseError("Image multimodal visual reading failed") from exc
     return _document(
-        "multimodal_vision", chunks, parser_version="1",
-        metadata={"image_count": len(chunks)},
+        "tesseract_ocr" if ocr_images else "multimodal_vision", chunks, parser_version="1",
+        metadata={"image_count": len(chunks), "ocr_images": ocr_images, "text_complete": complete, "warnings": warnings},
     )
 
 

@@ -255,6 +255,7 @@ class FileService:
     def capabilities(self):
         from app.providers.sandbox_registry import get_sandbox_backend_registry
         from app.services.document_vision import MISSING_MODEL, multimodal_provider_for_workspace, supports_visual_reading
+        from app.services.document_ocr import TesseractFallback
 
         sandbox = get_sandbox_backend_registry().default(self.settings).probe()
         legacy_doc_available = (
@@ -262,11 +263,14 @@ class FileService:
         )
         vision = multimodal_provider_for_workspace(self.db, self.workspace_id, self.settings)
         vision_available = supports_visual_reading(vision)
+        ocr = TesseractFallback(self.settings).status
         return parser_capabilities(
             legacy_doc_available=legacy_doc_available,
             legacy_doc_reason=sandbox.reason,
             vision_available=vision_available,
             vision_reason=(f"Rendered pages are read by multimodal model {vision.model_id}." if vision_available else MISSING_MODEL),
+            ocr_available=ocr.available,
+            ocr_reason=ocr.reason,
         )
 
     def list_references(self, file_id: str) -> list[FileReference]:
@@ -806,7 +810,8 @@ class FileService:
         self.db.refresh(reference)
         return reference
 
-    async def upload(self, upload: UploadFile, *, source: str = "upload", commit: bool = True) -> FileRecord:
+    async def upload(self, upload: UploadFile, *, source: str = "upload", commit: bool = True,
+                     deduplicate: bool = True) -> FileRecord:
         original_name = upload.filename or "upload.bin"
 
         # Executables, scripts and disk images are rejected before a single byte
@@ -857,6 +862,7 @@ class FileService:
             stored=stored,
             source=source,
             commit=commit,
+            deduplicate=deduplicate,
         )
 
     def _finalize_stored_upload(
@@ -867,15 +873,17 @@ class FileService:
         stored: Any,
         source: str = "upload",
         commit: bool = True,
+        deduplicate: bool = True,
     ) -> FileRecord:
-        # Published artifacts and renamed uploads share content identity.
+        # Ordinary artifacts and renamed uploads share content identity.
+        # A verified original import can require a separate provenance record.
         existing_same = self.db.scalar(
             select(FileRecord).where(
                 FileRecord.workspace_id == self.workspace_id,
                 FileRecord.sha256 == stored.sha256,
                 FileRecord.lifecycle_status == "active",
             )
-        )
+        ) if deduplicate else None
         if existing_same is not None:
             if stored.object_key != existing_same.object_key:
                 self.storage.delete(stored.object_key)
@@ -904,14 +912,16 @@ class FileService:
             stored.sha256,
         )
         if resolved_name is None:
-            # Race: another writer just inserted the same name+hash.
+            # Reuse an active racing upload only when content deduplication
+            # is permitted. Deleted identities must never be revived here.
             raced = self.db.scalar(
                 select(FileRecord).where(
                     FileRecord.workspace_id == self.workspace_id,
                     FileRecord.sha256 == stored.sha256,
                     FileRecord.original_name == Path(original_name).name[:255],
+                    FileRecord.lifecycle_status == "active",
                 )
-            )
+            ) if deduplicate else None
             if raced is not None:
                 if stored.object_key != raced.object_key:
                     self.storage.delete(stored.object_key)

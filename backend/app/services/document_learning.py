@@ -60,7 +60,7 @@ class _DocumentJobExecutionStopped(Exception):
 
 
 CHUNKER_VERSION = "structure-char-v1"
-VISUAL_PARSER_VERSION = "multimodal-pdf-v2"
+VISUAL_PARSER_VERSION = "multimodal-ocr-fallback-v3"
 CHUNK_TARGET_CHARS = 2_800
 
 
@@ -594,6 +594,7 @@ class DocumentLearningService:
                     DocumentRevision.source_sha256 == record.sha256,
                     DocumentRevision.config_hash == config_hash,
                     DocumentRevision.status == "succeeded",
+                    DocumentRevision.lifecycle_status == "active",
                 )
                 .order_by(DocumentRevision.revision_no.desc())
             )
@@ -768,7 +769,7 @@ class DocumentLearningService:
                     limit_bytes=self.settings.max_document_parse_bytes,
                 )
                 if vision_reader is not None:
-                    parsed = parse_document(record.original_name, payload, visual_reader=vision_reader.read)
+                    parsed = parse_document(record.original_name, payload, visual_reader=vision_reader.read, render_settings=vision_reader.render_settings)
                 else:
                     parsed = parse_document(record.original_name, payload)
             revision.processor_id = parsed.parser_name
@@ -884,6 +885,8 @@ class DocumentLearningService:
                 "outline": outline_entries[:500],
                 "pdf_outline": parsed_meta.get("pdf_outline", [])[:500],
                 "vision_pages": parsed_meta.get("vision_pages", []),
+                "ocr_pages": parsed_meta.get("ocr_pages", []),
+                "ocr_images": parsed_meta.get("ocr_images", []),
                 "visual_reader": vision_reader.provenance if vision_reader else {},
                 "sparse_index": "fts5",
             }

@@ -4,12 +4,29 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 
 RENDER_DPI = 150
 MAX_VISUAL_PIXELS = 4_000_000
-VisualReader = Callable[[bytes, str, str], str]
+
+@dataclass(frozen=True)
+class VisualRenderSettings:
+    dpi: int = RENDER_DPI
+    max_pixels: int = MAX_VISUAL_PIXELS
+    mask_native: bool = False
+
+
+@dataclass(frozen=True)
+class VisualReadResult:
+    text: str
+    method: str = "multimodal"
+    complete: bool = True
+    warnings: tuple[str, ...] = ()
+
+
+VisualReader = Callable[[bytes, str, str], str | VisualReadResult]
 
 
 class VisionUnavailable(RuntimeError):
@@ -40,15 +57,27 @@ def page_needs_vision(page: Any, native_text: str) -> bool:
     return False
 
 
-def render_pdf_page(page: Any) -> bytes:
+def render_pdf_page(page: Any, *, settings: VisualRenderSettings | None = None, native_text: str = "") -> bytes:
     """Match pdf-processing/pdf_to_png: render the complete original page."""
     import pymupdf
 
     area = page.rect.get_area()
     if not math.isfinite(area) or area <= 0:
         raise ValueError("Invalid PDF page dimensions for visual reading")
-    scale = min(RENDER_DPI / 72, math.sqrt(MAX_VISUAL_PIXELS / area))
-    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csRGB, alpha=False)
+    settings = settings or VisualRenderSettings()
+    scale = min(settings.dpi / 72, math.sqrt(settings.max_pixels / area))
+    matrix = pymupdf.Matrix(scale, scale)
+    pixmap = page.get_pixmap(matrix=matrix, colorspace=pymupdf.csRGB, alpha=False)
+    if settings.mask_native:
+        dpi = max(72, round(scale * 72))
+        pixmap.set_dpi(dpi, dpi)
+    if settings.mask_native and native_text:
+        # OCRmyPDF's mixed-page approach: avoid re-recognizing reliable native
+        # words. Multimodal readers still receive the unmodified full page.
+        for word in page.get_text("words"):
+            rect = pymupdf.Rect(word[:4]) * page.rotation_matrix * matrix
+            rect -= (pixmap.x, pixmap.y, pixmap.x, pixmap.y)
+            pixmap.set_rect(rect.irect, (255, 255, 255))
     return pixmap.tobytes("png")
 
 

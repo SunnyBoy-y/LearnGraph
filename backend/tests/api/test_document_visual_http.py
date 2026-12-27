@@ -167,6 +167,8 @@ def test_model_switch_and_legacy_parse_cache_trigger_reparse(client, register_us
 
 
 def test_missing_multimodal_model_has_actionable_failure(client, register_user, auth_headers, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "document_ocr_fallback_enabled", False)
     from app.services import document_vision
     monkeypatch.setattr(document_vision, "multimodal_provider_for_workspace", lambda *_args: SimpleNamespace(available=False))
     token, workspace, _, _ = register_user("visual_missing")
@@ -180,6 +182,8 @@ def test_missing_multimodal_model_has_actionable_failure(client, register_user, 
 
 
 def test_partial_native_result_can_be_reparsed_after_model_is_configured(client, register_user, auth_headers, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "document_ocr_fallback_enabled", False)
     from app.services import document_vision
     monkeypatch.setattr(document_vision, "multimodal_provider_for_workspace", lambda *_args: SimpleNamespace(available=False))
     token, workspace, _, _ = register_user("visual_partial")

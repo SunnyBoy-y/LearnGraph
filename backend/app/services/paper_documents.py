@@ -5,7 +5,7 @@ import hashlib
 import re
 from io import BytesIO
 from typing import Callable
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, uuid5
 
 from pypdf import PdfReader
 from sqlalchemy import select, func
@@ -133,14 +133,8 @@ class PaperDocumentService(PaperService):
         digest = hashlib.sha256(response.data).hexdigest()
         files = FileService(self.db, self.workspace_id, self.actor_id, self.settings)
         filename = self._filename(paper)
-        existing = files.lookup_by_name_and_hash(original_name=filename, sha256=digest)
-        if existing and existing.lifecycle_status != "active":
-            filename = f"{filename[:-4]} ({uuid4().hex[:8]}).pdf"
-            existing = None
-        if existing and (not self._file_allowed(existing, "read") or not self._file_allowed(existing, "write")):
-            raise AppError(404, "paper_document_not_found", "论文 PDF 不存在或当前账号无权关联")
         quota = self.settings.workspace_storage_quota_bytes
-        if existing is None and quota and quota > 0:
+        if quota and quota > 0:
             used = self.db.scalar(select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
                 FileRecord.workspace_id == self.workspace_id, FileRecord.lifecycle_status != "deleted")) or 0
             if used + len(response.data) > quota:
@@ -148,7 +142,10 @@ class PaperDocumentService(PaperService):
         upload = UploadFile(file=BytesIO(response.data), filename=filename,
                             headers=Headers({"content-type": "application/pdf"}))
         try:
-            file = existing or await files.upload(upload, source="library_upload", commit=False)
+            # Trusted native originals were reused by _cached above. Content
+            # equality alone must not adopt an arbitrary upload's identity or
+            # resurrect a deleted original when creating new provenance.
+            file = await files.upload(upload, source="library_upload", commit=False, deduplicate=False)
             if not self._file_allowed(file, "read") or not self._file_allowed(file, "write"):
                 raise AppError(404, "paper_document_not_found", "论文 PDF 不存在或当前账号无权关联")
             source = self.save(PaperSaveRequest(provider=paper.provider, paper_id=paper.paper_id), paper=paper, commit=False)
@@ -161,7 +158,7 @@ class PaperDocumentService(PaperService):
                               resource_id=reference.id, details=proof)
             self.db.commit()
             return PaperImportResponse(**self._view(file, source, proof).model_dump(),
-                source=SourceRecordView.model_validate(source), reused=existing is not None)
+                source=SourceRecordView.model_validate(source), reused=False)
         except Exception:
             self.db.rollback()
             raise

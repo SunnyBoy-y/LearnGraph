@@ -11,7 +11,8 @@ from app.core.app_error import AppError
 from app.providers.factory import model_provider_for_workspace, vision_provider_for_workspace
 from app.providers.ports.model import ProviderChatMessage
 from app.services.billing import BillingService
-from app.services.document_visual import VisionReadCancelled, VisionReadError, VisionUnavailable
+from app.services.document_visual import VisualReadResult, VisualRenderSettings, VisionReadCancelled, VisionReadError, VisionUnavailable
+from app.services.document_ocr import TesseractFallback
 from app.services.token_estimate import estimate_tokens
 
 
@@ -47,28 +48,42 @@ class DocumentVisionReader:
     def __init__(self, db, workspace_id: str, actor_id: str, settings, *,
                  is_current: Callable[[], bool] | None = None):
         self.db = db
+        self.settings = settings
         self.workspace_id = workspace_id
         self.actor_id = actor_id
         self.provider = multimodal_provider_for_workspace(db, workspace_id, settings)
         self.is_current = is_current
         self.request_count = 0
         self._next_check = 0.0
+        self._fallback: TesseractFallback | None = None
+
+    @property
+    def fallback(self) -> TesseractFallback:
+        if self._fallback is None:
+            self._fallback = TesseractFallback(self.settings, check_current=self._check_current)
+        return self._fallback
 
     @property
     def available(self) -> bool:
-        return supports_visual_reading(self.provider)
+        return supports_visual_reading(self.provider) or self.fallback.available
+
+    @property
+    def render_settings(self) -> VisualRenderSettings:
+        if supports_visual_reading(self.provider) or not self.fallback.available:
+            return VisualRenderSettings()
+        return self.fallback.render_settings
 
     @property
     def identity(self) -> str:
-        if not self.available:
-            return "unavailable"
-        return json.dumps([self.provider.provider_id, self.provider.model_id, PROMPT_VERSION])
+        if supports_visual_reading(self.provider):
+            return json.dumps(["multimodal", self.provider.provider_id, self.provider.model_id, PROMPT_VERSION])
+        return self.fallback.identity
 
     @property
     def provenance(self) -> dict[str, Any]:
         if not self.request_count:
-            return {}
-        return {"provider_id": self.provider.provider_id, "model_id": self.provider.model_id,
+            return self._fallback.provenance if self._fallback is not None else {}
+        return {"mode": "multimodal", "provider_id": self.provider.provider_id, "model_id": self.provider.model_id,
                 "prompt_version": PROMPT_VERSION, "request_count": self.request_count}
 
     def _check_current(self, *, force: bool = False) -> None:
@@ -78,10 +93,14 @@ class DocumentVisionReader:
                 raise VisionReadCancelled("Document visual reading was cancelled or superseded")
             self._next_check = now + 1
 
-    def read(self, png: bytes, locator: str, native_text: str) -> str:
-        if not self.available:
-            raise VisionUnavailable(MISSING_MODEL)
+    def read(self, png: bytes, locator: str, native_text: str) -> str | VisualReadResult:
         self._check_current(force=True)
+        if not supports_visual_reading(self.provider):
+            if not self.fallback.available:
+                raise VisionUnavailable(MISSING_MODEL + " " + self.fallback.status.reason)
+            result = self.fallback.read(png, locator, native_text)
+            self._check_current(force=True)
+            return result
         messages = [
             ProviderChatMessage(role="system", content=READING_PROMPT),
             ProviderChatMessage(role="user", content=json.dumps(

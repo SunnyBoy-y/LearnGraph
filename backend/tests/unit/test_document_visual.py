@@ -202,7 +202,7 @@ def reader_runtime(monkeypatch):
             billed.append((quote, kwargs))
     monkeypatch.setattr(document_vision, "multimodal_provider_for_workspace", lambda *_args: provider)
     monkeypatch.setattr(document_vision, "BillingService", Billing)
-    reader = document_vision.DocumentVisionReader(db, "workspace", "actor", None)
+    reader = document_vision.DocumentVisionReader(db, "workspace", "actor", SimpleNamespace(document_ocr_fallback_enabled=False))
     return SimpleNamespace(reader=reader, provider=provider, calls=calls, billed=billed, module=document_vision)
 
 

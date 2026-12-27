@@ -12,6 +12,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from starlette.datastructures import Headers, UploadFile
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -222,6 +223,47 @@ def test_a_deleted_import_is_not_revived_or_overwritten(env):
     assert second.file.id != first.file.id
     assert env.db.get(FileRecord, first.file.id).lifecycle_status == "deleted"
     assert [item.file.id for item in env.service.documents(second.source.id)] == [second.file.id]
+
+
+def test_normal_renamed_uploads_still_deduplicate_but_original_provenance_is_separate(env):
+    files = FileService(env.db, 'paper-tests', 'reader', env.service.settings)
+
+    async def upload(name):
+        value = UploadFile(file=BytesIO(env.payload), filename=name,
+                           headers=Headers({'content-type': 'application/pdf'}))
+        try:
+            return await files.upload(value)
+        finally:
+            await value.close()
+
+    first = asyncio.run(upload('ordinary.pdf'))
+    renamed = asyncio.run(upload('renamed.pdf'))
+    assert first.id == renamed.id
+    assert count(env.db, FileRecord) == 1
+    original = asyncio.run(env.service.import_document(request()))
+    assert original.file.id != first.id
+    assert original.file.source == 'library_upload'
+    assert count(env.db, FileRecord) == 2
+    assert FileService(env.db, 'paper-tests', 'reader', env.service.settings).content(first.id)[1] == env.payload
+
+
+def test_normal_upload_deduplication_does_not_resurrect_a_deleted_identity(env):
+    files = FileService(env.db, 'paper-tests', 'reader', env.service.settings)
+
+    async def upload():
+        value = UploadFile(file=BytesIO(env.payload), filename='ordinary.pdf')
+        try:
+            return await files.upload(value)
+        finally:
+            await value.close()
+
+    first = asyncio.run(upload())
+    first.lifecycle_status = 'deleted'
+    env.db.commit()
+    second = asyncio.run(upload())
+    assert second.id != first.id
+    assert env.db.get(FileRecord, first.id).lifecycle_status == 'deleted'
+    assert files.content(second.id)[1] == env.payload
 
 
 def test_original_document_links_do_not_cross_workspace_boundaries(env):
