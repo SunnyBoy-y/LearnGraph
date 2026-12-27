@@ -44,6 +44,8 @@ jobs:
         run: |
           bash -n desktop/package-macos.sh
           bash -n desktop/release-macos.sh
+      - name: Verify smoke harness process cleanup
+        run: python3 -B -m unittest discover -s desktop/host/tests -v
 
   updater:
     name: Independent updater recovery and authorization

@@ -1,6 +1,7 @@
 """Launch the packaged Flutter runner with a fresh profile and wait for WebKit."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,19 +27,50 @@ def wait_for_workspace(process: subprocess.Popen, log: Path) -> None:
     raise TimeoutError('The macOS app did not finish loading the workspace\n' + details)
 
 
+def stop_process_group(process: subprocess.Popen, timeout: float = 10) -> None:
+    """Stop only the session created for this smoke, including its backend."""
+    group = process.pid
+    if group <= 1 or group == os.getpgrp():
+        raise RuntimeError('Refusing to signal the smoke runner process group')
+    try:
+        if os.getpgid(process.pid) != group:
+            raise RuntimeError('The smoke app must have its own process group')
+    except ProcessLookupError:
+        pass  # Its owned backend can outlive an already reaped app process.
+
+    def running():
+        process.poll()  # Reap the parent even while descendants are stopping.
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    for stop_signal, grace in ((signal.SIGTERM, timeout), (signal.SIGKILL, 3)):
+        try:
+            os.killpg(group, stop_signal)
+        except ProcessLookupError:
+            process.wait(timeout=2)
+            return
+        deadline = time.monotonic() + grace
+        while running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if not running():
+            process.wait(timeout=2)
+            return
+    raise RuntimeError('The isolated macOS app process group did not exit')
+
+
 def smoke(app: Path) -> None:
     executable = app.resolve() / 'Contents/MacOS/LearnGraph'
     with tempfile.TemporaryDirectory(prefix='LearnGraph macOS ') as home:
         log = Path(home) / 'Library/Application Support/LearnGraphDesktop/startup.log'
-        with subprocess.Popen([executable], cwd=home, env=dict(os.environ, HOME=home)) as process:
+        with subprocess.Popen([executable], cwd=home, env=dict(os.environ, HOME=home),
+                              start_new_session=True) as process:
             try:
                 wait_for_workspace(process, log)
             finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                stop_process_group(process)
 
 
 if __name__ == '__main__':

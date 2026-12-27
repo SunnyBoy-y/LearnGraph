@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+import threading
 import time
 from types import SimpleNamespace
 
@@ -217,16 +218,34 @@ def test_wait_delivers_terminal_state_without_holding_write_lock(context, monkey
     job = service.submit_job(workspace_id="ws", owner_user_id="actor", chat_session_id="chat",
         kind="agent_command", payload={})
     monkeypatch.setattr(service, "schedule_once", lambda: None)
+    job_id, job_type = job.id, type(job)
+    waiting = threading.Event()
+    condition = threading.Condition()
+    original_wait = condition.wait
+    waiter_thread = threading.get_ident()
+
+    def observe_wait(timeout=None):
+        if threading.get_ident() == waiter_thread:
+            assert not db.in_transaction(), "Waiting must release its database transaction"
+            waiting.set()
+        return original_wait(timeout=timeout)
+
+    monkeypatch.setattr(condition, "wait", observe_wait)
+    monkeypatch.setattr(scheduler, "_JOB_CHANGED", condition)
+
     def complete():
-        time.sleep(.1)
+        assert waiting.wait(5), "The caller never entered the transaction-free wait"
         with Session(engine) as worker:
-            row = worker.get(type(job), job.id)
+            # Never lazy-load an expired ORM object through the caller's Session
+            # from a worker thread while that Session is refreshing the job.
+            row = worker.get(job_type, job_id)
             scheduler.SandboxSchedulerService(worker, settings)._finish(row, "SUCCEEDED", None)
             scheduler.notify_job_change()
     with ThreadPoolExecutor(1) as executor:
         future = executor.submit(complete)
-        assert service.wait_job(job, 2).status == "SUCCEEDED"
-        future.result()
+        result = service.wait_job(job, 2)
+        future.result(timeout=5)
+        assert result.status == "SUCCEEDED"
 
 
 def test_cancelled_queued_job_is_never_dispatched(context, monkeypatch):

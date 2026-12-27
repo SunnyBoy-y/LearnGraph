@@ -107,6 +107,9 @@ jobs:
           flutter-version: '3.50.1'
           cache: true
 
+      - name: Verify smoke harness process cleanup
+        run: python3 -B -m unittest discover -s desktop/host/tests -v
+
       - name: Import the Developer ID certificate
         if: env.TEST_BUILD != 'true'
         shell: bash

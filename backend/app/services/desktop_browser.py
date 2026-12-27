@@ -212,8 +212,11 @@ def _browser(binary: Path, deadline: float):
                 # A preconnected loopback socket bypasses proxy environment variables on all
                 # supported websockets versions, without enabling a wildcard CDP origin.
                 with socket.create_connection(("127.0.0.1", port), timeout=min(3, _remaining(deadline))) as sock:
+                    # The connect timeout must not become a WebSocket read timeout.
+                    # websockets leaves caller-provided sockets in their current mode.
+                    sock.settimeout(None)
                     connection = connect(f"ws://127.0.0.1:{port}{lines[1]}", sock=sock,
-                        open_timeout=min(3, _remaining(deadline)), close_timeout=0.25,
+                        open_timeout=_remaining(deadline), close_timeout=0.25,
                         compression=None, max_size=4 * 1024 * 1024, max_queue=16)
                     yield _CDP(connection, deadline)
             finally:
