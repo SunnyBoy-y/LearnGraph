@@ -114,6 +114,7 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
             ctypes.sizeof(label) + security.GetLengthSid(sid)))
         startup = StartupInfo()
         startup.cb = ctypes.sizeof(startup)
+        startup.desktop = r'winsta0\default'
         startup.flags = 0x100  # STARTF_USESTDHANDLES; retain CI logs.
         startup.stdin, startup.stdout, startup.stderr = (kernel.GetStdHandle(n) for n in (-10, -11, -12))
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))

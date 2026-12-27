@@ -55,6 +55,12 @@ jobs:
       - name: Verify ordinary-user GUI test launcher
         shell: pwsh
         run: |
+          # The filtered token retains the runner's user SID, not its admin SID.
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          foreach ($path in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            & icacls.exe $path /grant "*${sid}:(OI)(CI)F" /T /Q | Out-Null
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           uv run --no-project --python 3.12 python -B -m unittest discover -s desktop/host/tests -p test_standard_user.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
