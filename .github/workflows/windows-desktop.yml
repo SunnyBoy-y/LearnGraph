@@ -84,6 +84,8 @@ jobs:
           "TMP=$guiTemp" >> $env:GITHUB_ENV
           uv run --no-project --python 3.12 python -B -m unittest discover -s desktop/host/tests -p test_standard_user.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uv run --no-project --python 3.12 python -B -m unittest discover -s desktop/host/tests -p test_smoke_exe.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         if: matrix.arch == 'x64'
         with:
