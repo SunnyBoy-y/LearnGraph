@@ -226,7 +226,7 @@ describe("first message draft promotion", () => {
     </Routes></TooltipProvider>, { initialEntries: ["/w/test-workspace/chat/concurrent-A"] });
     try {
       await screen.findByText("极速");
-      await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+      await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
       for (const label of labels) {
         if (label !== "A") fireEvent.click(screen.getByRole("button", { name: `窗口${label}` }));
         await waitFor(() => expect(view.container.querySelector(".chat-canvas-page")).toHaveAttribute("data-session-id", label === "D" ? "new" : `concurrent-${label}`));
@@ -386,7 +386,7 @@ describe("first message draft promotion", () => {
     );
     await waitFor(() => expect(screen.getByRole("button", { name: question })).toBeEnabled());
     await screen.findByText("极速");
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     const composer = view.container.querySelector("textarea");
     expect(composer).not.toBeNull();
     if (entry === "suggestion") {

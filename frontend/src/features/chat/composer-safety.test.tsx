@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route, Routes, useNavigate } from 'react-router-dom'
 import { apiClient } from '@/api/client'
+import type { QueuedTurnRecord } from '@/api/queued-turns'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { abortSessionStream, getSessionStream } from '@/lib/session-streams'
 import { setSessionComposerPrefs } from '@/lib/session-composer-prefs'
@@ -20,25 +21,35 @@ beforeEach(() => {
 })
 const dispose: Array<() => void> = []
 afterEach(() => { dispose.splice(0).forEach(cleanup => cleanup()) })
-function setup(media?: { name: string; type: string; supportsAudio: boolean }) {
+function setup(media?: { name: string; type: string; supportsAudio: boolean }, serverQueue = false) {
   const prefix = crypto.randomUUID()
   const a = `${prefix}-A`, b = `${prefix}-B`
   const gates = new Map<string, ReturnType<typeof deferred<void>>>()
   const snapshots = new Map<string, Message>()
+  const queuedTurns = new Map<string, QueuedTurnRecord>()
   const records = [a, b].map(id => ({ id, workspace_id: 'test-workspace', title: id, status: 'active', memory_enabled: true, model_snapshot: {}, context_capsule: {} } as Session))
   for (const id of [a, b]) setSessionComposerPrefs(id, { responseMode: 'fast', thinkingMode: 'off', providerId: 'provider-1', modelId: 'model-1' })
   vi.spyOn(apiClient, 'get').mockImplementation(async path => {
     if (path === '/sessions') return records
     if (path === '/settings') return []
+    if (serverQueue && path.endsWith('/queued-turns')) return { items: [...queuedTurns.values()].filter(item => path.includes(item.session_id)) }
     if (path === '/providers') return [{ id: 'provider-1', provider_type: 'openai_compatible_chat', display_name: '测试模型', enabled: true, remote_capability: true, capabilities: { default_model: 'model-1' } }]
     if (path === '/providers/provider-1/models') return { provider_id: 'provider-1', status: 'ok', models: [{ id: 'model-1', roles: ['llm'], enabled: true, remote: true, streaming: true, capabilities: { supports_audio_input: media?.supportsAudio } }] }
-    if (media && path.startsWith('/files/lookup?')) return { id: 'media-id', original_name: media.name, mime_type: media.type }
+    if (media && path.startsWith('/files/lookup?')) return { id: 'media-id', original_name: media.name, mime_type: media.type, parse_status: 'indexed' }
     const message = Array.from(snapshots.values()).find(item => path.endsWith(`/messages/${item.id}`))
     if (message) return message
     if (path.endsWith('/messages')) return { items: [], total_count: 0, has_more_before: false }
     return []
   })
-  const post = vi.spyOn(apiClient, 'post').mockImplementation(async path => {
+  const post = vi.spyOn(apiClient, 'post').mockImplementation(async (path, body) => {
+    if (serverQueue && path.endsWith('/queued-turns')) {
+      const request = body as { content: string; client_request_id: string; payload: Record<string, unknown> }
+      const record: QueuedTurnRecord = { id: crypto.randomUUID(), workspace_id: 'test-workspace', session_id: path.split('/')[2],
+        created_by: 'tester', client_request_id: request.client_request_id, position: queuedTurns.size, status: 'queued',
+        content: request.content, payload: request.payload, dispatched_message_id: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+      queuedTurns.set(record.id, record)
+      return record
+    }
     if (path.endsWith('/cancel')) throw new Error('取消接口离线')
     if (path === `/sessions/${a}/goal`) return {
       id: 'goal-a', objective: '整理研究资料', status: 'queued', rounds_used: 0, max_rounds: 8,
@@ -65,7 +76,7 @@ function setup(media?: { name: string; type: string; supportsAudio: boolean }) {
   dispose.push(() => { for (const id of [a,b]) { gates.get(id)?.resolve(); abortSessionStream(id) } })
   const input = () => screen.getByRole('combobox', { name: '输入消息' }) as HTMLTextAreaElement
   const submit = async (text: string) => { fireEvent.change(input(), { target: { value: text } }); fireEvent.submit(input().closest('form')!) }
-  return { ...view, a, b, input, submit, send, post, gates, snapshots }
+  return { ...view, a, b, input, submit, send, post, gates, snapshots, queuedTurns }
 }
 
 describe('real chat composer safety', () => {
@@ -195,13 +206,127 @@ describe('real chat composer safety', () => {
     await view.submit('旧队列消息')
     const queue = await screen.findByRole('region', { name: '待发送队列' })
     fireEvent.change(view.input(), { target: { value: '当前正在写的新草稿' } })
+    const draftFile = new File(['draft bytes'], 'parked.txt', { type: 'text/plain' })
+    fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [draftFile] } })
+    const originalInput = view.input()
     fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.change(within(dialog).getByRole('textbox', { name: '编辑待发送消息正文' }), { target: { value: '修改后的队列消息' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
-    expect(view.input()).toHaveValue('当前正在写的新草稿')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(view.input()).toBe(originalInput)
+    expect(view.input()).toHaveValue('旧队列消息')
+    expect(view.input().closest('form')).toHaveAttribute('data-queue-editing', 'true')
+    expect(document.querySelector('.chat-queue-edit')).toBeNull()
+    const editSubmit = screen.getByRole('button', { name: '保存修改' })
+    expect(editSubmit.querySelector('svg.lucide-arrow-up')).not.toBeNull()
+    expect(editSubmit.querySelector('svg.lucide-check')).toBeNull()
+    expect(screen.queryByRole('button', { name: '预览附件 parked.txt' })).toBeNull()
+    fireEvent.change(view.input(), { target: { value: '修改后的队列消息' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(view.input()).toHaveValue('当前正在写的新草稿'))
     expect(queue).toHaveTextContent('修改后的队列消息')
     expect(readComposerField<Array<{ files: Array<{ localFile: File }> }>>(`test-workspace:${view.a}`, 'queue', [])[0].files[0].localFile).toBe(file)
+    expect(readComposerField<Array<{ localFile: File }>>(`test-workspace:${view.a}`, 'files', [])[0].localFile).toBe(draftFile)
+    expect(screen.getByRole('button', { name: '预览附件 parked.txt' })).toBeInTheDocument()
+    expect(view.send).toHaveBeenCalledTimes(1)
+  })
+  it.each(['button', 'Escape'])('cancels inline queue edits with %s and restores the parked draft', async method => {
+    const view = setup(undefined, true)
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    await view.submit('执行中')
+    await waitFor(() => expect(getSessionStream(view.a)?.messageId).toBeTruthy())
+    await view.submit('原排队文字')
+    const queue = await screen.findByRole('region', { name: '待发送队列' })
+    await waitFor(() => expect(within(queue).getByRole('button', { name: '重新编辑' })).toBeEnabled())
+    fireEvent.change(view.input(), { target: { value: '未发送的新草稿' } })
+    fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }))
+    fireEvent.change(view.input(), { target: { value: '放弃这些修改' } })
+    if (method === 'Escape') fireEvent.keyDown(view.input(), { key: 'Escape' })
+    else fireEvent.click(screen.getByRole('button', { name: '取消编辑' }))
+    expect(view.input()).toHaveValue('未发送的新草稿')
+    expect(queue).toHaveTextContent('原排队文字')
+    expect(queue).not.toHaveTextContent('放弃这些修改')
+    expect(getSessionStream(view.a)?.controller.signal.aborted).toBe(false)
+  })
+  it('keeps queue edits scoped across A/B switches and saves with Enter without sending a new turn', async () => {
+    const view = setup(undefined, true)
+    const patch = vi.spyOn(apiClient, 'patch').mockImplementation(async (_path, body) => {
+      const record = [...view.queuedTurns.values()][0]
+      const saved = { ...record, content: (body as { content: string }).content }
+      view.queuedTurns.set(saved.id, saved)
+      return saved
+    })
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    await view.submit('执行中')
+    await waitFor(() => expect(getSessionStream(view.a)?.messageId).toBeTruthy())
+    await view.submit('A 排队原文')
+    const queue = await screen.findByRole('region', { name: '待发送队列' })
+    await waitFor(() => expect(within(queue).getByRole('button', { name: '重新编辑' })).toBeEnabled())
+    fireEvent.change(view.input(), { target: { value: 'A 的独立草稿' } })
+    fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }))
+    fireEvent.change(view.input(), { target: { value: 'A 修改后的队列文字' } })
+    fireEvent.click(screen.getByRole('button', { name: '会话B' }))
+    expect(view.input().closest('form')).not.toHaveAttribute('data-queue-editing')
+    fireEvent.change(view.input(), { target: { value: 'B 的独立草稿' } })
+    fireEvent.click(screen.getByRole('button', { name: '会话A' }))
+    await waitFor(() => expect(view.input()).toHaveValue('A 修改后的队列文字'))
+    fireEvent.keyDown(view.input(), { key: 'Enter' })
+    await waitFor(() => expect(view.input()).toHaveValue('A 的独立草稿'))
+    expect(patch).toHaveBeenCalledExactlyOnceWith(`/sessions/${view.a}/queued-turns/${[...view.queuedTurns.keys()][0]}`, { content: 'A 修改后的队列文字' })
+    expect(screen.getByRole('region', { name: '待发送队列' })).toHaveTextContent('A 修改后的队列文字')
+    expect(readComposerField(`test-workspace:${view.b}`, 'text', '')).toBe('B 的独立草稿')
+    expect(view.send).toHaveBeenCalledTimes(1)
+  })
+  it('retains failed edits, prevents duplicate saves, and leaves another session draft intact when a save completes', async () => {
+    const view = setup(undefined, true)
+    const gate = deferred<QueuedTurnRecord>()
+    const patch = vi.spyOn(apiClient, 'patch').mockRejectedValueOnce(new Error('offline')).mockImplementation(() => gate.promise)
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    await view.submit('执行中')
+    await waitFor(() => expect(getSessionStream(view.a)?.messageId).toBeTruthy())
+    await view.submit('服务器队列原文')
+    const queue = await screen.findByRole('region', { name: '待发送队列' })
+    await waitFor(() => expect(within(queue).getByRole('button', { name: '重新编辑' })).toBeEnabled())
+    fireEvent.change(view.input(), { target: { value: 'A 原草稿' } })
+    fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }))
+    fireEvent.change(view.input(), { target: { value: '重试保存的文字' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    expect(view.input()).toHaveValue('重试保存的文字')
+    expect(readComposerField(`test-workspace:${view.a}`, 'text', '')).toBe('A 原草稿')
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(2))
+    fireEvent.submit(view.input().closest('form')!)
+    expect(patch).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: '会话B' }))
+    fireEvent.change(view.input(), { target: { value: '保存期间的 B 草稿' } })
+    const saved = { ...[...view.queuedTurns.values()][0], content: '重试保存的文字' }
+    view.queuedTurns.set(saved.id, saved)
+    gate.resolve(saved)
+    await waitFor(() => expect(readComposerField(`test-workspace:${view.a}`, 'queueEdit', { itemId: '', text: '' }).itemId).toBe(''))
+    expect(view.input()).toHaveValue('保存期间的 B 草稿')
+    fireEvent.click(screen.getByRole('button', { name: '会话A' }))
+    await waitFor(() => expect(view.input()).toHaveValue('A 原草稿'))
+    expect(view.send).toHaveBeenCalledTimes(1)
+  })
+  it('pauses automatic queue dispatch while editing and replays only the saved text after generation ends', async () => {
+    const view = setup({ name: 'queued.txt', type: 'text/plain', supportsAudio: false })
+    await waitFor(() => expect(view.input()).not.toBeDisabled())
+    await view.submit('先完成这个回答')
+    await waitFor(() => expect(getSessionStream(view.a)?.messageId).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('Upload files'), { target: { files: [new File(['queue'], 'queued.txt', { type: 'text/plain' })] } })
+    await view.submit('等待编辑的旧文字')
+    const queue = await screen.findByRole('region', { name: '待发送队列' })
+    fireEvent.change(view.input(), { target: { value: '保留的新草稿' } })
+    fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }))
+    fireEvent.change(view.input(), { target: { value: '保存后实际发送的文字' } })
+    view.gates.get(view.a)!.resolve()
+    await waitFor(() => expect(getSessionStream(view.a)).toBeUndefined())
+    expect(view.send).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('region', { name: '待发送队列' })).toHaveTextContent('等待编辑的旧文字')
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }))
+    await waitFor(() => expect(view.send).toHaveBeenCalledTimes(2))
+    expect(view.send.mock.calls[1][1]).toEqual(expect.objectContaining({ content: '保存后实际发送的文字', file_ids: ['media-id'] }))
+    expect(view.input()).toHaveValue('保留的新草稿')
   })
   it('keeps the stream alive and blocks sending when cancellation fails', async () => {
     const view = setup()

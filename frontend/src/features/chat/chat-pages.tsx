@@ -1030,8 +1030,12 @@ export function ChatCanvasPage() {
   }, [conversationResetKey]);
   const dispatchInFlightRef = queueControls.dispatching;
   const autoDispatchBlockedRef = queueControls.blocked;
-  const [queueEditItem, setQueueEditItem] = useState<PendingSendItem | null>(null);
-  const [queueEditText, setQueueEditText] = useState("");
+  const [queueEdit, setQueueEdit] = useComposerField(conversationResetKey, "queueEdit", { itemId: "", text: "" });
+  const queueEditing = Boolean(queueEdit.itemId);
+  const queueEditItem = pendingSendQueue.find(item => item.id === queueEdit.itemId);
+  const [queueEditSaving, setQueueEditSaving] = useState(false);
+  const queueEditSavingRef = useRef(false);
+  const visibleComposerText = queueEditing ? queueEdit.text : composerText;
   const composerHasText = composerText.trim().length > 0;
   const composerHasDraft = composerHasText || pendingStickers.length > 0 ||
     attachmentCount > 0 || pendingFiles.length > 0 || longPaste !== null;
@@ -1535,16 +1539,17 @@ export function ChatCanvasPage() {
 
     el.style.width = "100%";
 
-    if (composerEnlarged && composerText) {
+    if (composerEnlarged && visibleComposerText) {
       el.style.height = "100%";
       el.style.overflowY = "auto";
       return;
     }
-    if (!composerText) setComposerEnlarged(false);
+    if (!visibleComposerText) setComposerEnlarged(false);
 
     syncComposerHeight();
   }, [
-    composerText,
+    visibleComposerText,
+    queueEditing,
     composerInstanceKey,
     composerEnlarged,
     composerExpanded,
@@ -6270,13 +6275,51 @@ export function ChatCanvasPage() {
     [dispatchQueuedSend, sessionId, stopCurrentGeneration, waitForAbortSettle, dispatchInFlightRef, autoDispatchBlockedRef, setPendingSendQueue],
   );
 
-  /** Swap the complete draft with an edited queue item; parked drafts never auto-send. */
+  /** Edit in the existing textarea while leaving the separate draft untouched. */
   const handleEditQueued = useCallback((item: PendingSendItem) => {
-    if (item.workspaceId !== workspaceId || item.sessionId !== sessionId) return;
-    autoDispatchBlockedRef.current = true;
-    setQueueEditItem(item);
-    setQueueEditText(item.text);
-  }, [workspaceId, sessionId, autoDispatchBlockedRef]);
+    if (item.workspaceId !== workspaceId || item.sessionId !== sessionId || item.dispatching || item.saving || queueEditing || queueEditSavingRef.current) return;
+    setQueueEdit({ itemId: item.id, text: item.text });
+    window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
+  }, [workspaceId, sessionId, queueEditing, setQueueEdit]);
+
+  const cancelQueueEdit = useCallback(() => {
+    if (queueEditSavingRef.current) return;
+    setQueueEdit({ itemId: "", text: "" });
+    window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
+  }, [setQueueEdit]);
+
+  const saveQueueEdit = useCallback(async () => {
+    if (!queueEditing || queueEditSavingRef.current) return;
+    const item = queueEditItem;
+    if (!item || item.dispatching || item.saving) {
+      toast.error(translateUi("这条消息已发送或移除，请先复制需要保留的编辑内容。", "This message was sent or removed. Copy any edits you want to keep."));
+      return;
+    }
+    queueEditSavingRef.current = true;
+    setQueueEditSaving(true);
+    try {
+      if (item.serverTurnId && sessionId !== "new") {
+        const saved = await updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEdit.text });
+        // Fence stale polling results before updating the local queue.
+        await queryClient.cancelQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
+        queryClient.setQueryData<Awaited<ReturnType<typeof listQueuedTurns>>>(
+          workspaceQueryKey(workspaceId, "queued-turns", sessionId),
+          current => current ? { ...current, items: current.items.map(entry => entry.id === item.serverTurnId ? saved : entry) } : current,
+        );
+      }
+      setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEdit.text } : entry));
+      setQueueEdit({ itemId: "", text: "" });
+      if (viewingComposerScopeRef.current === conversationResetKey) {
+        window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
+      }
+    } catch {
+      toast.error(translateUi("待发消息修改未保存，编辑内容已保留，请重试。", "Edit not saved. Your changes were kept; try again."));
+    } finally {
+      queueEditSavingRef.current = false;
+      setQueueEditSaving(false);
+      if (item.serverTurnId) void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
+    }
+  }, [queueEditing, queueEditItem, queueEdit.text, sessionId, workspaceId, conversationResetKey, queryClient, setPendingSendQueue, setQueueEdit]);
 
   /** 取消发送：把队列条目丢弃。 */
   const handleCancelQueued = useCallback(async (id: string) => {
@@ -6305,7 +6348,7 @@ export function ChatCanvasPage() {
   useEffect(() => {
     if (!networkOnline) return;
     if (longGoalActive || dispatchInFlightRef.current) return;
-    if (autoDispatchBlockedRef.current || stopState.phase !== "idle" || queueEditItem?.sessionId === sessionId) return;
+    if (autoDispatchBlockedRef.current || stopState.phase !== "idle" || queueEditing) return;
     if (!pendingSendQueue.length || pendingSendQueue[0].dispatching || pendingSendQueue[0].saving) return;
     if (sessionId === "new" || !history.isSuccess || history.data?.some(message => message.role === "assistant" && IN_FLIGHT_MESSAGE_STATUSES.includes(message.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number]))) return;
     if (pendingSendQueue[0].workspaceId !== workspaceId || pendingSendQueue[0].sessionId !== sessionId) return;
@@ -6331,7 +6374,7 @@ export function ChatCanvasPage() {
     goalFlow.busy,
     pendingSendQueue,
     stopState.phase,
-    queueEditItem,
+    queueEditing,
     history.isSuccess,
     history.data,
     workspaceId,
@@ -8275,7 +8318,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     return [...commands, ...files];
   }, [libraryFileMentions.data, mentionCandidates, mentionQuery]);
   const showMentionMenu = Boolean(
-    !voiceBlocksComposer &&
+    !queueEditing && !voiceBlocksComposer &&
     !goalMode &&
       mentionMatch &&
       dismissedMention !== composerText &&
@@ -8293,7 +8336,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         showMentionMenu ||
         composerEnlarged ||
         Boolean(selectionMenu) ||
-        Boolean(queueEditItem),
+        queueEditing,
       isComposerElement: (el) =>
         Boolean(el?.closest(".chat-composer-anchor")),
     },
@@ -9387,7 +9430,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         {effectiveAgentMode ? (
           <SandboxReadinessNotice workspaceId={workspaceId} />
         ) : null}
-        {pendingFiles.length ? (
+        {!queueEditing && pendingFiles.length ? (
           <div className="mb-2 flex flex-wrap gap-2" aria-label={translateUi("待发送附件", "Pending attachments")}>
             {pendingFiles.map((file) => (
               <Badge className="gap-1" key={file.id} variant="secondary">
@@ -9523,10 +9566,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   </span>
                   {!item.dispatching && !item.saving && <span className="chat-send-queue__actions">
                     <button
-                      aria-label={translateUi("重新编辑", "Edit again")}
+                      aria-label={queueEdit.itemId === item.id ? translateUi("取消编辑", "Cancel edit") : translateUi("重新编辑", "Edit again")}
+                      aria-pressed={queueEdit.itemId === item.id}
                       className="chat-send-queue__action"
-                      onClick={() => handleEditQueued(item)}
-                      title={translateUi("重新编辑", "Edit again")}
+                      disabled={queueEditSaving || (queueEditing && queueEdit.itemId !== item.id)}
+                      onClick={() => queueEdit.itemId === item.id ? cancelQueueEdit() : handleEditQueued(item)}
+                      title={queueEdit.itemId === item.id ? translateUi("取消编辑", "Cancel edit") : translateUi("重新编辑", "Edit again")}
                       type="button"
                     >
                       <Pencil className="size-3.5" />
@@ -9534,6 +9579,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     <button
                       aria-label={translateUi("打断当前回复并发送", "Interrupt and send")}
                       className="chat-send-queue__action chat-send-queue__action--send"
+                      disabled={queueEditing || queueEditSaving}
                       onClick={() => void handleInterruptSend(item)}
                       title={translateUi("打断当前回复并立即发送", "Interrupt and send now")}
                       type="button"
@@ -9543,6 +9589,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     <button
                       aria-label={translateUi("取消发送", "Cancel sending")}
                       className="chat-send-queue__action"
+                      disabled={queueEditing || queueEditSaving}
                       onClick={() => handleCancelQueued(item.id)}
                       title={translateUi("取消发送", "Cancel sending")}
                       type="button"
@@ -9652,10 +9699,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           onPointerDown={attachmentRowDrag.onPointerDown}
           ref={setAttachmentRowNode}
         >
-          <WorkspaceContextBar />
-          <ComposerStickers onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} stickers={pendingStickers} />
+          {!queueEditing ? <><WorkspaceContextBar />
+          <ComposerStickers onRemove={id => setPendingStickers(current => current.filter(sticker => sticker.id !== id))} stickers={pendingStickers} /></> : null}
         </div>
-        <ConversationQuickActions
+        {!queueEditing && <ConversationQuickActions
           voiceHint={voiceHint}
           attachDisabled={sessionIsClosed || goalFlow.busy || voiceBlocksComposer}
           onPhoto={handleNativePhoto}
@@ -9691,7 +9738,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             goalFlow.busy ||
             !canUseNetworkSearch
           }
-        />
+        />}
         {/* Only dock changes move the editor. Typing, wrapping and uploads use normal layout. */}
         <motion.div
           className={cn("chat-composer-anchor", (voiceBarActive || isListening || dictationFinalizing === "transcribing") && "is-dictating")}
@@ -9803,7 +9850,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           permissions={acpSession.pendingPermissions}
           onResolve={acpSession.resolvePermission}
         />
-        {acpSession.isActive ? (
+        {!queueEditing && acpSession.isActive ? (
           <ACPSlashMenu
             query={composerText}
             commands={acpSession.binding?.available_commands_json ?? []}
@@ -9816,6 +9863,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         {acpSession.attaching || acpSession.detaching ? <p role="status" className="mb-2 text-xs text-muted-foreground">{translateUi("正在切换模型…", "Switching model…")}</p> : null}
         {acpSession.error ? <p role="alert" className="mb-2 text-xs text-destructive">{acpSession.error}</p> : null}
         <PromptInput
+          data-queue-editing={queueEditing ? "true" : undefined}
           key={composerInstanceKey}
           aria-hidden={voiceBarActive || isListening || dictationFinalizing === "transcribing" || undefined}
           accept={composerFileAccept}
@@ -9843,12 +9891,12 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             showComposerNotice(error.message);
           }}
           onFileDialogReady={registerFileDialog}
-          attachments={composerFiles}
-          onAttachmentsChange={setComposerFiles}
-          onSubmitCapture={captureWinterSend}
-          onSubmit={submitPrompt}
+          attachments={queueEditing ? [] : composerFiles}
+          onAttachmentsChange={queueEditing ? () => {} : setComposerFiles}
+          onSubmitCapture={queueEditing ? undefined : captureWinterSend}
+          onSubmit={queueEditing ? async () => { await saveQueueEdit(); return false; } : submitPrompt}
         >
-          <PromptInputAttachments portalTarget={attachmentRowHost}>
+          {!queueEditing && <PromptInputAttachments portalTarget={attachmentRowHost}>
             {longPaste ? (
               <PromptInputTextAttachment
                 text={longPaste}
@@ -9856,7 +9904,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 onRemove={discardLongPaste}
               />
             ) : null}
-          </PromptInputAttachments>
+          </PromptInputAttachments>}
           {composerExpanded || composerEnlarged ? (
             <button
               aria-controls={`${mentionMenuId}-input`}
@@ -9874,7 +9922,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               {composerEnlarged ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
             </button>
           ) : null}
-          <ChatComposerStart>
+          {!queueEditing && <ChatComposerStart>
             <ComposerActionMenu disabledHint={voiceHint}>
                 <DropdownMenuLabel>{translateUi("上下文", "Context")}</DropdownMenuLabel>
                 <PromptInputActionAddAttachments
@@ -9960,7 +10008,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   },
                 )}
             </ComposerActionMenu>
-          </ChatComposerStart>
+          </ChatComposerStart>}
           <ChatComposerBody>
             <PromptInputTextarea
               aria-activedescendant={
@@ -9984,6 +10032,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               className="chat-composer__textarea"
               id={`${mentionMenuId}-input`}
               disabled={
+                queueEditing ? queueEditSaving :
                 (!acpSession.isActive &&
                   (goalMode
                     ? !activeModelProvider
@@ -9992,8 +10041,20 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 closeSessionMutation.isPending ||
                 goalFlow.busy
               }
-              onChange={(event) => setComposerText(event.currentTarget.value)}
+              onChange={(event) => {
+                const text = event.currentTarget.value;
+                if (queueEditing) setQueueEdit(current => ({ ...current, text }));
+                else setComposerText(text);
+              }}
               onKeyDown={(event) => {
+                if (queueEditing) {
+                  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelQueueEdit();
+                  }
+                  return;
+                }
                 if (
                   showMentionMenu &&
                   (event.key === "ArrowDown" || event.key === "ArrowUp")
@@ -10043,6 +10104,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 }
               }}
               onPaste={(event) => {
+                if (queueEditing) return;
                 const text = event.clipboardData.getData("text");
                 if (Array.from(text).length > 10_000) {
                   // 大文本粘贴自动转为待发送附件：拦截默认插入，避免把上万
@@ -10052,6 +10114,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 }
               }}
               placeholder={
+                queueEditing ? tx("编辑待发送消息…", "Edit queued message…") :
                 showNewChatWelcome && goalMode
                   ? tx("描述你想达成的学习目标...", "Describe the learning goal you want to achieve...")
                   : goalMode
@@ -10078,10 +10141,16 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               onPointerMove={handleComposerPointerMove}
               onPointerUp={handleComposerPointerUp}
               role="combobox"
-              value={composerText}
+              value={visibleComposerText}
             />
           </ChatComposerBody>
            <ChatComposerEnd>
+            {queueEditing ? <PromptInputSubmit
+              aria-label={translateUi("保存修改", "Save changes")}
+              className="chat-composer__submit"
+              disabled={queueEditSaving || !queueEditItem || Boolean(queueEditItem.dispatching)}
+              status="ready"
+            ><ArrowUp className="size-4" /></PromptInputSubmit> : <>
              {(() => {
                const foldStickerIntoMore =
                  !isPhoneLayout && (chatPaneTier === "narrow" || chatPaneTier === "minimal");
@@ -10426,6 +10495,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                 workspaceId={workspaceId}
               />
             ) : null}
+            </>}
           </ChatComposerEnd>
          </PromptInput>
         </motion.div>
@@ -10465,33 +10535,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           />
         ) : null}
       </div>
-      <Dialog open={Boolean(queueEditItem && queueEditItem.sessionId === sessionId)} onOpenChange={open => { if (!open) { setQueueEditItem(null); autoDispatchBlockedRef.current = false; } }}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>{translateUi("编辑待发送消息", "Edit queued message")}</DialogTitle><DialogDescription>{translateUi("附件和当前输入框草稿保持不变。", "Attachments and your current composer draft will remain unchanged.")}</DialogDescription></DialogHeader>
-          <Textarea aria-label={translateUi("编辑待发送消息正文", "Edit queued message text")} value={queueEditText} onChange={event => setQueueEditText(event.currentTarget.value)} />
-          {queueEditItem ? <p className="text-xs text-muted-foreground">{queueEditItem.files.length + queueEditItem.pendingFiles.length} {translateUi("个附件，", " attachments, ")}{queueEditItem.stickers.length} {translateUi("张表情", " stickers")}</p> : null}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { setQueueEditItem(null); autoDispatchBlockedRef.current = false; }}>{translateUi("取消", "Cancel")}</Button>
-            <Button onClick={async () => {
-              const item = queueEditItem;
-              if (!item || item.sessionId !== sessionId) return;
-              if (item.serverTurnId && sessionId !== "new") {
-                try {
-                  await updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEditText });
-                } catch {
-                  toast.error(translateUi("待发消息修改未保存，请检查队列。", "Edit not saved. Check the queue."));
-                  return;
-                } finally {
-                  void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
-                }
-              }
-              setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEditText } : entry));
-              setQueueEditItem(null);
-              autoDispatchBlockedRef.current = false;
-            }}>{translateUi("保存", "Save")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
       <CheckpointRewindDialog
         open={Boolean(rewindTurnId && sessionId && sessionId !== "new")}
         sessionId={sessionId}

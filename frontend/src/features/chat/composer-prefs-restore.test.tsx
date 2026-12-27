@@ -67,7 +67,7 @@ describe("composer preference restoration", () => {
     setSessionComposerPrefs(id, { providerId: "provider-1", modelId: "model-1",
       responseMode: "fast", thinkingMode: "off", searchRoute: "disabled" });
     const view = setup([session(id, staleSnapshot)]);
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     fireEvent.pointerDown(screen.getByRole("button", { name: "打开对话功能菜单" }),
       { button: 0, pointerType: "mouse", ctrlKey: false });
     const option = await screen.findByRole("menuitemcheckbox", { name: "精致解答" });
@@ -104,7 +104,7 @@ describe("composer preference restoration", () => {
     setSessionComposerPrefs(id, { providerId: "provider-1", modelId: "model-1",
       responseMode: agent ? "agentic" : "fast", thinkingMode: agent ? "medium" : "off", searchRoute: "auto" });
     const view = setup([session(id, staleSnapshot)]);
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     await act(async () => {
       view.queryClient.setQueryData(workspaceQueryKey("test-workspace", "providers"), [{
         id: "provider-1", provider_type: "codex_chatgpt", display_name: "官方登录",
@@ -137,7 +137,7 @@ describe("composer preference restoration", () => {
     setSessionComposerPrefs(id, { providerId: "provider-1", modelId: "model-1",
       responseMode: "agentic", thinkingMode: "medium", searchRoute: "auto" });
     const view = setup([session(id, staleSnapshot)], undefined, id, type);
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     const input = view.container.querySelector("textarea")!;
     fireEvent.change(input, { target: { value: "请检索最新消息" } });
     fireEvent.submit(input.closest("form")!);
@@ -150,7 +150,7 @@ describe("composer preference restoration", () => {
     const records = [session("active", { ...staleSnapshot, agent_mode: true, thinking_mode: "high" })];
     const view = setup(records);
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("高"));
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     async function send(content: string) {
       const input = view.container.querySelector("textarea")!;
       fireEvent.change(input, { target: { value: content } });
@@ -178,7 +178,7 @@ describe("composer preference restoration", () => {
     const records = [session("cap-refresh", { ...staleSnapshot, agent_mode: true, thinking_mode: "high" })];
     const view = setup(records);
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("高"));
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     const send = async (text: string, count: number) => {
       const input = view.container.querySelector("textarea")!;
       fireEvent.change(input, { target: { value: text } });
@@ -203,7 +203,7 @@ describe("composer preference restoration", () => {
 
   it("carries medium thinking from a new draft into both the first and next request", async () => {
     const view = setup([session("created", staleSnapshot)], undefined, "new");
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     for (let round = 1; round <= 2; round++) {
       const input = view.container.querySelector("textarea")!;
       fireEvent.change(input, { target: { value: `新会话第${round}个问题` } });
@@ -222,7 +222,7 @@ describe("composer preference restoration", () => {
   it("keeps explicitly saved medium thinking even when it matches defaults and the snapshot is fast", async () => {
     setSessionComposerPrefs("saved", { responseMode: "agentic", thinkingMode: "medium", providerId: "provider-1", modelId: "model-1" });
     setup([session("saved", staleSnapshot)]);
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("中"));
     expect(getSessionComposerPrefs("saved")).toMatchObject({ responseMode: "agentic", thinkingMode: "medium" });
   });
@@ -232,7 +232,7 @@ describe("composer preference restoration", () => {
     setSessionComposerPrefs("active", { responseMode: "fast", thinkingMode: "off" });
     const view = setup(records);
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("极速"));
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     fireEvent.pointerDown(modeTrigger(), { button: 0, pointerType: "mouse", ctrlKey: false });
     const modeRow = await screen.findByRole("menuitem", { name: /^响应模式/ });
     fireEvent.click(modeRow);

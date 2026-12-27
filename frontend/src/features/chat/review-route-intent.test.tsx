@@ -108,7 +108,9 @@ describe("review navigation intent", () => {
         }
         if (entry === "slow models" || entry === "slow session") {
           const path = entry === "slow models" ? `/providers/${provider.id}/models` : `/sessions/${session.id}`;
-          await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(path, ...(entry === "slow session" ? [expect.anything()] : [])));
+          await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(path, entry === "slow session"
+            ? expect.anything()
+            : { noRetry: true, query: { cached_only: true } }));
           expect(apiClient.postSse).not.toHaveBeenCalled();
           expect(router.state.location.state).toMatchObject({ pendingPrompt: prompt, learningNode });
           await act(async () => { modelReady.resolve(models); sessionReady.resolve(session); });

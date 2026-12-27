@@ -18,6 +18,13 @@ import { ChatCanvasPage } from "./chat-pages";
 vi.mock("@/features/auth/auth-context-value", () => ({
   useAuth: () => ({ workspaceId: "test-workspace", effectivePermissions: [] }),
 }));
+// Navigation owns one explicit older-page request. Periodic revalidation of
+// opened pages is covered by session-timeline-sync.test.ts, independently of
+// how long this real-renderer navigation suite takes on a shared runner.
+vi.mock("@/lib/session-timeline-sync", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/session-timeline-sync")>(),
+  timelinePollInterval: () => false,
+}));
 
 const workspaceId = "test-workspace";
 function session(id: string): Session {
@@ -48,7 +55,7 @@ function latestWindow() {
 }
 
 // Keep the real page, timeline cache, lazy mounts, scroll controller and Markdown
-// renderer. Only auth and the API boundary are replaced, as in review-route-intent.
+// renderer. Auth, the API boundary and periodic polling are replaced.
 function setup({
   search = "", state = null, hash = "", initialSession = "destination",
   initialPage = page([message("target-user", "user"), message("target-assistant", "assistant")]),
@@ -176,7 +183,7 @@ describe("conversation message link navigation", { timeout: 15_000 }, () => {
     const messages = Array.from({ length: 122 }, (_, index) => message(`history-${index}`, index % 2 ? "assistant" : "user"));
     const view = setup({ search: "?message=history-1", initialPage: page(messages) });
     try {
-      await waitFor(() => expect(mountHost(view.container, "history-1")).toHaveClass("ring-primary"));
+      await waitFor(() => expect(mountHost(view.container, "history-1")).toHaveClass("ring-primary"), { timeout: 4000 });
       expect(mountHost(view.container, "history-121")).toBeInTheDocument();
       await expectConsumed(view);
       expect(view.error).not.toHaveBeenCalled();

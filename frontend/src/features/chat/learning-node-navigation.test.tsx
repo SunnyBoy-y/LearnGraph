@@ -42,15 +42,20 @@ const graph = {
   edges: ["node-a", "node-b"].map(id => ({ id: `e-${id}`, source_node_id: "root", target_node_id: id, relation: "contains" })),
 } as Graph;
 const project = { id: "study-project", title: "学习文件夹", status: "active", graph_id: graph.id, primary_goal_id: "goal" };
-const source = {
+const sourceTemplate = {
   id: "study-source", workspace_id: "test-workspace", title: "已有会话", status: "active", memory_enabled: true,
   graph_id: graph.id, current_node_id: "node-a", project_id: project.id, context_capsule: {},
   created_at: "2026-11-11T00:00:00Z", updated_at: "2026-11-11T00:00:00Z", session_kind: "main",
   model_snapshot: { provider_id: "study-provider", model_id: "study-model", thinking_mode: "off", agent_mode: false },
 } as Session;
-const destination = { ...source, id: "study-destination", current_node_id: "node-b", title: "新会话" };
+let fixtureSequence = 0;
 
 function setup(options: { reuse?: boolean; sameNode?: boolean; createFails?: boolean; narrow?: boolean; slowSandbox?: boolean } = {}) {
+  // Session-scoped runtime guards outlive an outlet. Each scenario owns its
+  // sessions while repeated clicks within that scenario keep the same IDs.
+  const sequence = ++fixtureSequence;
+  const source = { ...sourceTemplate, id: `study-source-${sequence}` };
+  const destination = { ...source, id: `study-destination-${sequence}`, current_node_id: "node-b", title: "新会话" };
   const queryClient = createTestQueryClient();
   const target = options.sameNode ? source : destination;
   const records = new Map([[source.id, source], [target.id, target]]);
@@ -115,7 +120,7 @@ function setup(options: { reuse?: boolean; sameNode?: boolean; createFails?: boo
     { path: "chat/:sessionId", element: <ChatCanvasPage /> },
   ] }], { initialEntries: [`/w/test-workspace/chat/${source.id}`] });
   const view = render(<StrictMode><QueryClientProvider client={queryClient}><TooltipProvider><RouterProvider router={router} /></TooltipProvider></QueryClientProvider></StrictMode>);
-  return { ...view, queryClient, router, target, finish, createReady, sandboxReady,
+  return { ...view, queryClient, router, source, target, finish, createReady, sandboxReady,
     async dispose() {
       view.unmount();
       abortSessionStream(target.id);
@@ -144,7 +149,7 @@ async function assertSingleTurn(view: ReturnType<typeof setup>) {
   await act(async () => { await view.queryClient.invalidateQueries({ queryKey: workspaceQueryKey("test-workspace", "settings") }); });
   expect(apiClient.postSse).toHaveBeenCalledTimes(1);
   expect(apiClient.patch).not.toHaveBeenCalled();
-  expect(view.queryClient.getQueryData<Session>(workspaceQueryKey("test-workspace", "sessions", "detail", source.id))?.current_node_id).toBe("node-a");
+  expect(view.queryClient.getQueryData<Session>(workspaceQueryKey("test-workspace", "sessions", "detail", view.source.id))?.current_node_id).toBe("node-a");
   await act(async () => { view.finish.resolve(); });
   await waitFor(() => expect(getSessionStream(view.target.id)).toBeUndefined());
   expect(await screen.findByText("节点讲解已生成")).toBeInTheDocument();
@@ -232,7 +237,7 @@ describe("rail learning button navigation", () => {
     try {
       fireEvent.click(await screen.findByRole("button", { name: "继续学习" }));
       await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(getSessionStream(source.id)).toBeUndefined());
+      await waitFor(() => expect(getSessionStream(view.source.id)).toBeUndefined());
       await waitFor(() => expect(view.router.state.location.state).toBeNull());
       await waitFor(() => expect(view.container.querySelectorAll("[data-turn-error-kind]")).toHaveLength(1));
       expect(view.container.querySelectorAll(".message-part-error")).toHaveLength(0);
@@ -256,7 +261,7 @@ describe("rail learning button navigation", () => {
       await waitFor(() => expect(vi.mocked(apiClient.post).mock.calls.filter(([path]) => path === "/sessions")).toHaveLength(1));
       await act(async () => { await Promise.resolve(); });
       expect(apiClient.postSse).not.toHaveBeenCalled();
-      expect(view.router.state.location.pathname).toContain(source.id);
+      expect(view.router.state.location.pathname).toContain(view.source.id);
       fireEvent.click(screen.getByRole("button", { name: "学习此节点" }));
       await waitFor(() => expect(vi.mocked(apiClient.post).mock.calls.filter(([path]) => path === "/sessions")).toHaveLength(2));
       await act(async () => { view.createReady.resolve(view.target); });

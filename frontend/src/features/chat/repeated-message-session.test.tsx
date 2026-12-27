@@ -99,7 +99,7 @@ function setup(draftTitle?: string) {
   const view = render(<QueryClientProvider client={queryClient}><TooltipProvider><RouterProvider router={router} /></TooltipProvider></QueryClientProvider>);
   const send = async () => {
     await screen.findByText('极速');
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/providers/repeat-provider/models'));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/providers/repeat-provider/models', { noRetry: true, query: { cached_only: true } }));
     const composer = view.container.querySelector('textarea')!;
     fireEvent.change(composer, { target: { value: question } });
     fireEvent.submit(composer.closest('form')!);

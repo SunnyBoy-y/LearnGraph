@@ -248,7 +248,7 @@ describe("chat rail keeps the conversation binding while browsing", () => {
 
   it("keeps composer context and outgoing node_ids on the saved node after a click and conflicting node events", async () => {
     const view = setup(true);
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models"));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
     await previewOtherNode();
     const input = view.container.querySelector("textarea")!;
     fireEvent.change(input, { target: { value: "什么是 选料与食材准备？" } });

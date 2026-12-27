@@ -72,7 +72,7 @@ async function addSticker(index = 0) {
 }
 
 async function ready() {
-  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/providers/provider-1/models'));
+  await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith('/providers/provider-1/models', { noRetry: true, query: { cached_only: true } }));
 }
 
 beforeEach(() => {
@@ -198,7 +198,9 @@ describe('sticker message drafts', () => {
     expect(screen.queryByRole('list', { name: '待发送表情' })).not.toBeInTheDocument();
     expect(apiClient.postSse).toHaveBeenCalledTimes(1);
     fireEvent.click(within(queue).getByRole('button', { name: '重新编辑' }));
-    expect(await screen.findByRole('dialog')).toHaveTextContent('1 张表情');
+    expect(view.container.querySelector('form')).toHaveAttribute('data-queue-editing', 'true');
+    expect(screen.getByRole('button', { name: '保存修改' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByRole('list', { name: '待发送表情' })).not.toBeInTheDocument();
     expect(within(queue).getByLabelText('1 张表情')).toBeInTheDocument();
     await act(async () => { release.resolve(); });
