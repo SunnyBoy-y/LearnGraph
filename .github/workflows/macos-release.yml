@@ -198,6 +198,16 @@ jobs:
           ls -lh desktop/build/release/
           ( cd desktop/build/release && shasum -a 256 -c ./*.sha256 )
 
+      - name: Verify authenticated in-app DMG update and restart
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=desktop/build/macos/Build/Products/Release/LearnGraph.app
+          version="$(tr -d '[:space:]' < VERSION | sed 's/^v//')"
+          dmg="desktop/build/release/LearnGraph-$version-macos-${{ matrix.arch }}.dmg"
+          uv run --project backend --locked --extra test --python 3.12 python desktop/host/smoke_inapp_update.py --app "$app" --dmg "$dmg"
+
       - name: Upload the DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

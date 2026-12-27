@@ -24,6 +24,7 @@ on:
       - .github/workflows/windows-desktop.yml
   push:
     branches: [main]
+    tags: ['v*']
     paths:
       - desktop/**
       - backend/tests/unit/test_desktop_*.py
@@ -54,6 +55,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Require release tag to match the packaged version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$' -or $version -cne $env:GITHUB_REF_NAME) {
+            throw 'The stable release tag must match VERSION.'
+          }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -197,6 +206,16 @@ jobs:
           $version = (Get-Content VERSION -Raw).Trim().TrimStart('v')
           uv run --project backend --locked --extra test python desktop/host/standard_user.py desktop/host/smoke_portable.py "desktop/build/LearnGraph-Portable-$version-$env:TARGET_ARCH.zip"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify authenticated in-app updates for portable and installed EXEs
+        if: ${{ !inputs.shell_diagnostics_only }}
+        timeout-minutes: 25
+        shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim().TrimStart('v')
+          uv run --project backend --locked --extra test python desktop/host/standard_user.py desktop/host/smoke_inapp_update.py --archive "desktop/build/LearnGraph-Portable-$version-$env:TARGET_ARCH.zip" --setup "desktop/build/LearnGraph-Setup-$version-$env:TARGET_ARCH.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Verify installer upgrades, process shutdown and data retention
         if: ${{ !inputs.shell_diagnostics_only }}
         shell: pwsh
@@ -237,3 +256,43 @@ jobs:
           if ($env:LEARNGRAPH_GUI_CREDENTIAL_FILE) {
             Remove-Item -LiteralPath $env:LEARNGRAPH_GUI_CREDENTIAL_FILE -Force -ErrorAction SilentlyContinue
           }
+
+  publish:
+    name: Publish verified Windows releases for both architectures
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download packages from this successful matrix run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern "LearnGraph-Windows-*-$GITHUB_SHA" --dir packages
+      - name: Validate all four distributions and publish checksum sidecars
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          mkdir release
+          for arch in x64 x86; do
+            for distribution in "Setup-$version-$arch.exe" "Portable-$version-$arch.zip"; do
+              asset="LearnGraph-$distribution"
+              directory="packages/LearnGraph-Windows-$arch-$GITHUB_SHA"
+              test -s "$directory/$asset"
+              test -s "$directory/$asset.sha256"
+              (cd "$directory" && sha256sum --check "$asset.sha256")
+              cp "$directory/$asset" "$directory/$asset.sha256" release/
+            done
+          done
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes ||
+              gh release view "$GITHUB_REF_NAME" >/dev/null
+          fi
+          gh release upload "$GITHUB_REF_NAME" release/*
