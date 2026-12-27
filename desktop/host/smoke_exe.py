@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -12,6 +13,27 @@ import time
 import urllib.request
 from urllib.error import URLError
 from urllib.parse import urlsplit
+
+
+def remove_release_profile(root: Path, timeout: float = 15) -> None:
+    """Remove only this smoke's generated profile after WebView2 releases it."""
+    expected = root.absolute()
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if expected.parent.resolve() != temporary or not expected.name.startswith('LearnGraphRelease-'):
+        raise RuntimeError('Refusing cleanup outside the owned release smoke profile')
+    deadline = time.monotonic() + timeout
+    while True:
+        if expected.is_symlink() or expected.resolve() != expected:
+            raise RuntimeError('The release smoke profile changed its cleanup target')
+        try:
+            shutil.rmtree(expected)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def native_window(pid: int):
@@ -344,7 +366,7 @@ def test_exe(release: Path, *, recover=False) -> None:
                 if backend_port:
                     raise RuntimeError("Window exited but its local backend remained reachable.")
             wait_for_host_exit(Path(root) / "LearnGraphDesktop" / "startup.log")
-            time.sleep(2)  # Give WebView2 time to flush its isolated profile.
+            remove_release_profile(Path(root))
     print("PASS: Release EXE has no top menu, retains system-menu actions, "
           + ("reveals retry UI after backend failure." if recover else "loads local React and stops its backend on exit."))
 

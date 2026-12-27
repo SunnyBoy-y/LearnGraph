@@ -1,9 +1,40 @@
 """The desktop boundary must report the real platform instead of emulating Windows."""
 import os
 import sys
+from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 from app.services import desktop_commands
+from app.services import desktop_platform
+
+
+@pytest.mark.parametrize('native_state', ['absent', 'folder_only', 'powershell'])
+def test_windows_system_directory_preserves_32_bit_fallback(monkeypatch, tmp_path, native_state):
+    system = tmp_path / 'System32'
+    system.mkdir()
+    native = tmp_path / 'Sysnative'
+    if native_state != 'absent':
+        native.mkdir()
+    if native_state == 'powershell':
+        executable = native / 'WindowsPowerShell/v1.0/powershell.exe'
+        executable.parent.mkdir(parents=True)
+        executable.touch()
+    monkeypatch.setattr(desktop_platform, 'runtime', lambda: desktop_platform.WINDOWS)
+    monkeypatch.setattr(desktop_platform, '_windows_system_directory', lambda: system)
+    assert desktop_platform.system_directory() == (native if native_state == 'powershell' else system)
+
+
+@pytest.mark.skipif(os.name != 'nt' or sys.maxsize > 2**32, reason='WOW64 shell integration')
+def test_wow64_executes_the_os_native_powershell(tmp_path):
+    native = desktop_platform._windows_system_directory().parent / 'Sysnative'
+    if not (native / 'WindowsPowerShell/v1.0/powershell.exe').is_file():
+        pytest.skip('No native 64-bit PowerShell on this Windows host')
+    assert desktop_platform.system_directory() == native
+    binary, arguments = desktop_commands.shell_command(
+        '[Environment]::Is64BitProcess', 'powershell', desktop_platform.system_directory())
+    result = desktop_commands.run_command(binary, arguments, Path(tmp_path), 30)
+    assert not result['timed_out'] and result['exit_code'] == 0 and result['output'].strip() == 'True', result
 
 
 def runtime_settings():

@@ -41,16 +41,26 @@ def native_shell_name() -> str:
     return "zsh" if runtime() == MACOS else "PowerShell/CMD"
 
 
+def _windows_system_directory() -> Path:
+    import ctypes
+    buf = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
+    if not 0 < length < len(buf):
+        raise OSError("Windows system folder unavailable")
+    return Path(buf.value)
+
+
 def system_directory() -> Path:
     """Directory that holds the platform's native commands."""
     current = runtime()
     if current == WINDOWS:
-        import ctypes
-        buf = ctypes.create_unicode_buffer(32768)
-        length = ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf))
-        if not 0 < length < len(buf):
-            raise OSError("Windows system folder unavailable")
-        return Path(buf.value)
+        system = _windows_system_directory()
+        # WOW64 redirects System32 for 32-bit callers. Sysnative keeps shell
+        # execution on the OS-native PowerShell when that installation exists.
+        native = system.parent / 'Sysnative'
+        if (native / 'WindowsPowerShell/v1.0/powershell.exe').is_file():
+            return native
+        return system
     if current == MACOS:
         return Path("/usr/bin")
     raise OSError("Native desktop is unavailable")
