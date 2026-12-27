@@ -12,6 +12,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
 
 
 class SidAndAttributes(ctypes.Structure):
@@ -103,6 +104,8 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
     source, restricted = wt.HANDLE(), wt.HANDLE()
     sid = wt.LPVOID()
     child = ProcessInfo()
+    logs = tempfile.TemporaryDirectory(prefix='LearnGraph GUI launcher ', dir=os.environ.get('RUNNER_TEMP'))
+    output = Path(logs.name) / 'child.log'
     try:
         # TOKEN_ASSIGN_PRIMARY | TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT.
         checked(security.OpenProcessToken(kernel.GetCurrentProcess(), 0x008B, ctypes.byref(source)))
@@ -115,14 +118,19 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
         startup = StartupInfo()
         startup.cb = ctypes.sizeof(startup)
         startup.desktop = r'winsta0\default'
-        startup.flags = 0x100  # STARTF_USESTDHANDLES; retain CI logs.
-        startup.stdin, startup.stdout, startup.stderr = (kernel.GetStdHandle(n) for n in (-10, -11, -12))
+        # Captured high-integrity stdio handles aren't a reliable child console.
+        # Initialize Python without inherited handles and forward an owned log.
+        command[2:2] = ['--stdio-log', str(output)]
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
         checked(security.CreateProcessAsUserW(restricted, sys.executable, line, None, None,
-            True, 0x08000000, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(child)))
+            False, 0x08000000, None, os.getcwd(), ctypes.byref(startup), ctypes.byref(child)))
         checked(kernel.WaitForSingleObject(child.process, 0xFFFFFFFF) == 0)
         code = wt.DWORD()
         checked(kernel.GetExitCodeProcess(child.process, ctypes.byref(code)))
+        if output.is_file():
+            print(output.read_text(encoding='utf-8'), end='', flush=True)
+        else:
+            print(f'Ordinary-user Python exited before log initialization: {code.value}', file=sys.stderr)
         return code.value
     finally:
         for handle in (child.thread, child.process, restricted, source):
@@ -130,9 +138,13 @@ def run_standard_user(script: Path, arguments: list[str]) -> int:
                 kernel.CloseHandle(handle)
         if sid:
             kernel.LocalFree(sid)
+        logs.cleanup()
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--stdio-log']:
+        sys.stdout = sys.stderr = open(sys.argv[2], 'w', encoding='utf-8', buffering=1)
+        sys.argv[1:3] = []
     if len(sys.argv) < 2:
         raise SystemExit('Usage: standard_user.py SCRIPT [ARGS...]')
     if sys.argv[1] == '--verify':
