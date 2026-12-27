@@ -2,10 +2,12 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("docker_release", ROOT / "scripts/docker-release.py")
@@ -14,6 +16,52 @@ spec.loader.exec_module(release)
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_oci_has_no_host_configuration_and_forwards_interpolation(self):
+        version = (ROOT / "VERSION").read_text().strip()
+        with patch.dict(os.environ, {"LEARNGRAPH_MASTER_KEY": "private-do-not-publish"}):
+            model = release.oci_model(ROOT, version, "ghcr.io/sunnyboy-y/learngraph", "SunnyBoy-y/LearnGraph")
+        text = json.dumps(model)
+        self.assertNotIn("private-do-not-publish", text)
+        updater = model["services"]["release-updater"]
+        self.assertNotIn("env_file", updater)
+        self.assertIn(release.OCI_COMPOSE_FILE, updater["command"])
+        self.assertEqual(updater["labels"][release.OCI_LABEL],
+                         f"oci://ghcr.io/sunnyboy-y/learngraph:{version}-compose")
+        self.assertTrue(set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text))
+                        <= set(updater["environment"]))
+        for service in model["services"].values():
+            self.assertNotIn("build", service)
+            for mount in service.get("volumes", []):
+                if mount["type"] == "bind":
+                    self.assertEqual(mount["source"], "/var/run/docker.sock")
+                    self.assertEqual(mount["target"], "/var/run/docker.sock")
+
+    def test_oci_updater_reproduces_user_configuration_without_dotenv(self):
+        version = (ROOT / "VERSION").read_text().strip()
+        model = release.oci_model(ROOT, version, "ghcr.io/sunnyboy-y/learngraph", "SunnyBoy-y/LearnGraph")
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(("LEARNGRAPH_", "COMPOSE_", "LG_"))}
+        env.update(COMPOSE_PROJECT_NAME="oci-test", LEARNGRAPH_PORT="28500",
+                   LEARNGRAPH_PREVIEW_PORT="28501", LEARNGRAPH_LISTEN_HOST="0.0.0.0",
+                   LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN="http://nas.local:28501",
+                   LEARNGRAPH_CORS_ORIGINS='["http://nas.local:28500"]',
+                   LEARNGRAPH_MASTER_KEY="literal-$cash-${not_an_environment_variable}")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "compose.json"
+            path.write_text(json.dumps(model), encoding="utf-8")
+            command = ["docker", "compose", "--env-file", os.devnull, "-f", str(path),
+                       "config", "--format", "json"]
+            host = json.loads(subprocess.check_output(command, env=env))
+            # `config` escapes dollars for a second Compose parse; Docker's
+            # actual container environment has the unescaped literal values.
+            sidecar_env = {**env, **{k: v.replace("$$", "$") for k, v in
+                                   host["services"]["release-updater"]["environment"].items()}}
+            sidecar = json.loads(subprocess.check_output(command, env=sidecar_env))
+            self.assertEqual(host, sidecar)
+            self.assertEqual(host["services"]["app"]["ports"][0]["published"], "28500")
+            self.assertEqual(host["services"]["app"]["environment"]["LEARNGRAPH_MASTER_KEY"],
+                             env["LEARNGRAPH_MASTER_KEY"].replace("$", "$$"))
+
     def test_release_keeps_services_and_never_requires_a_local_build(self):
         version = (ROOT / "VERSION").read_text().strip()
         model = release.release_model(ROOT, version, "ghcr.io/sunnyboy-y/learngraph")

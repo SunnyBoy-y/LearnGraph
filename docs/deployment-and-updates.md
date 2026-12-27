@@ -6,6 +6,8 @@
 
 ## Docker 配置与备份
 
+无需源码的发布镜像部署可使用 [OCI Compose 或 Docker-only 安装器](docker-nas.md)。OCI 部署保留应用内更新与回滚；它使用更新器镜像中的同版配置，不需要宿主机挂载 Compose 或 VERSION 文件。重新创建已通过网页更新的 OCI 部署时，按该文档导出并叠加当前镜像选择，避免重新选择初始版本。
+
 直接运行 Docker Compose 可使用内置默认值。通过 `node scripts/compose.mjs` 首次启动时，脚本会根据根目录 `.env.example` 生成 `.env`。默认 SQLite 数据库、上传文件、主密钥和沙箱状态保存在 Docker 数据卷；PostgreSQL 迁移后还需备份独立数据库卷。升级前先验证备份，避免使用 `docker compose down -v` 或 `docker volume prune` 删除数据。
 
 ```bash

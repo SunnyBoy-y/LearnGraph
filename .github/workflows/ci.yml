@@ -57,6 +57,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s updater/tests -v
+      - run: python -m unittest discover -s docker/tests -v
       - run: bash -n scripts/docker-update.sh
 
   secrets:

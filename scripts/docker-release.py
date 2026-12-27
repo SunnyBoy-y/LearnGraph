@@ -9,11 +9,14 @@ import re
 import subprocess
 import tempfile
 
+OCI_COMPOSE_FILE = "/opt/learngraph/deployment/docker-compose.oci.yml"
+OCI_LABEL = "io.learngraph.compose.oci"
+
 
 def release_model(source: Path, version: str, image: str) -> dict:
     if not re.fullmatch(r"v[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
         raise ValueError("Expected a stable release tag, for example v0.8.5")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*", image):
+    if not re.fullmatch(r"(?:[a-z0-9][a-z0-9.-]*:[0-9]+/)?[a-z0-9][a-z0-9./_-]*", image):
         raise ValueError("Expected a registry/repository without a tag")
     if (source / "VERSION").read_text(encoding="utf-8").strip() != version:
         raise ValueError("Release tag must match the source VERSION")
@@ -59,18 +62,49 @@ def release_model(source: Path, version: str, image: str) -> dict:
     return model
 
 
+def oci_model(source: Path, version: str, image: str, repository: str) -> dict:
+    """A remote Compose project with no checkout or host config-file mounts."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("Expected a GitHub owner/repository")
+    model = release_model(source, version, image)
+    updater = model["services"]["release-updater"]
+    updater.pop("env_file", None)
+    updater["working_dir"] = "/opt/learngraph/deploy"
+    updater["environment"]["LG_DEPLOY_DIR"] = "/opt/learngraph/deploy"
+    updater["labels"] = {OCI_LABEL: f"oci://{image}:{version}-compose"}
+    updater["command"] = ["--sidecar", "--interval", "1200",
+                          "--compose-file", OCI_COMPOSE_FILE,
+                          "--repository", repository, "--image", image]
+    updater["volumes"] = [
+        mount for mount in updater["volumes"]
+        if mount["target"] == "/var/run/docker.sock"
+    ] + [{"type": "volume", "source": "updater-state",
+          "target": "/opt/learngraph/deploy/data/updater"}]
+    # OCI resources live in Compose's private cache, not the user's cwd.
+    # Reproduce interpolation inside the updater without a host .env mount.
+    # Preserve placeholders: publishing must never bake in CI/user secrets.
+    variables = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", json.dumps(model)))
+    for variable in sorted(variables):
+        updater["environment"].setdefault(variable, f"${{{variable}:-}}")
+    return model
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--image", default="ghcr.io/sunnyboy-y/learngraph")
+    parser.add_argument("--repository", default="SunnyBoy-y/LearnGraph")
     args = parser.parse_args()
     model = release_model(args.source.resolve(), args.version, args.image)
+    oci = oci_model(args.source.resolve(), args.version, args.image, args.repository)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "docker-compose.yml").write_text(
         json.dumps(model, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (args.output / "VERSION").write_text(args.version + "\n", encoding="utf-8")
+    (args.output / "docker-compose.oci.yml").write_text(
+        json.dumps(oci, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Release bundle generated: {args.output}")
 
 

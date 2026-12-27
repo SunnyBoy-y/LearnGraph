@@ -395,6 +395,51 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(UpdateError):
                 agent.configure_sidecar()
 
+    def test_oci_sidecar_uses_bundled_config_and_rejects_identity_or_hash_drift(self):
+        bundled = "/opt/learngraph/deployment/docker-compose.oci.yml"
+        agent = Agent(Path(self.tmp.name) / "oci", "SunnyBoy-y/LearnGraph",
+                      "ghcr.io/sunnyboy-y/learngraph", [bundled])
+        labels = {"com.docker.compose.project": "oci-test",
+                  "com.docker.compose.service": "release-updater",
+                  "com.docker.compose.project.working_dir": str(Path(self.tmp.name).resolve()),
+                  "com.docker.compose.config-hash": "original",
+                  "org.opencontainers.image.version": "v1.0.0",
+                  "io.learngraph.compose.oci": "oci://ghcr.io/sunnyboy-y/learngraph:v1.0.0-compose"}
+        own = {"Config": {"Labels": labels}, "Mounts": []}
+        def command(args, timeout=60):
+            if args[0] == "inspect":
+                return json.dumps([own])
+            self.assertEqual(args[-3:], ["config", "--hash", "release-updater"])
+            return "release-updater original"
+        with patch.dict(os.environ, {"HOSTNAME": "sidecar", "COMPOSE_PROJECT_NAME": "oci-test"}, clear=True), \
+             patch.object(agent, "command", side_effect=command), \
+             patch.object(Path, "is_file", return_value=True):
+            agent.configure_sidecar()
+            self.assertEqual(agent.host_root, Path(labels["com.docker.compose.project.working_dir"]))
+            self.assertEqual(agent.override, agent.state_dir / "images.json")
+            with patch.object(agent, "command", return_value="") as compose_command:
+                agent.compose(["ps"])
+                self.assertIn("--project-directory", compose_command.call_args.args[0])
+                self.assertIn(str(agent.root), compose_command.call_args.args[0])
+            for key, value in [("com.docker.compose.project", "foreign"),
+                               ("io.learngraph.compose.oci", "oci://foreign/project:v1.0.0-compose"),
+                               ("org.opencontainers.image.version", "v2.0.0"),
+                               ("com.docker.compose.config-hash", "changed")]:
+                with self.subTest(key=key):
+                    original = labels[key]
+                    labels[key] = value
+                    with self.assertRaises(UpdateError):
+                        agent.configure_sidecar()
+                    labels[key] = original
+            own["Mounts"] = [{"Type": "bind", "Source": "/other",
+                              "Destination": "/opt/learngraph/deployment"}]
+            with self.assertRaises(UpdateError):
+                agent.configure_sidecar()
+            own["Mounts"] = []
+            with patch.object(Path, "is_file", return_value=False):
+                with self.assertRaises(UpdateError):
+                    agent.configure_sidecar()
+
     def test_failed_backup_never_replaces_containers(self):
         self.agent.break_backup = True
         job = self.submit_sync(target="v1.1.0", backup_before_update=True)

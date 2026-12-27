@@ -31,6 +31,7 @@ TOPOLOGY_LABEL = "io.learngraph.app-topology"
 COMBINED_TOPOLOGY = "combined-preview-v1"
 OFFICIAL_REPOSITORY = "SunnyBoy-y/LearnGraph"
 OFFICIAL_IMAGE = "ghcr.io/sunnyboy-y/learngraph"
+OCI_COMPOSE_FILE = "/opt/learngraph/deployment/docker-compose.oci.yml"
 IMAGE_PREFLIGHT = '''import sys
 from app.core.version import application_version
 from app.core.config import Settings
@@ -99,7 +100,7 @@ class Agent:
                  compose_files: list[str] | None = None, timeout: int = 180, backup_timeout: int = 900):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
             raise ValueError("Invalid GitHub repository")
-        if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]*", image):
+        if not re.fullmatch(r"(?:[a-z0-9][a-z0-9.-]*:[0-9]+/)?[a-z0-9][a-z0-9./_-]*", image):
             raise ValueError("Image must be a registry/repository without a tag")
         self.root = root.resolve()
         self.host_root: Path | PureWindowsPath | None = None
@@ -154,6 +155,23 @@ class Agent:
         if (not host.is_absolute() or not project or project != os.environ.get("COMPOSE_PROJECT_NAME")
                 or labels.get("com.docker.compose.service") != "release-updater"):
             raise UpdateError("无法确认更新器所属的 Compose 项目")
+        bundled = Path(OCI_COMPOSE_FILE)
+        if self.compose_files == [bundled.as_posix()]:
+            # OCI deployments deliberately have no host Compose/VERSION files.
+            # The exact published template ships in the immutable updater image,
+            # so upgrading and rolling back do not need the OCI registry/cache.
+            release = labels.get("org.opencontainers.image.version", "")
+            if (not VERSION.fullmatch(release) or not bundled.is_file()
+                    or labels.get("io.learngraph.compose.oci") != f"oci://{self.image}:{release}-compose"
+                    or any(bundled == Path(m["Destination"])
+                           or Path(m["Destination"]) in bundled.parents for m in own["Mounts"])):
+                raise UpdateError("OCI 部署配置与更新器镜像不匹配")
+            self.host_root = host
+            hashes = dict(line.split() for line in self.compose(["config", "--hash", "release-updater"]).splitlines())
+            if hashes.get("release-updater") != labels.get("com.docker.compose.config-hash"):
+                raise UpdateError("OCI 部署环境与更新器内置配置不同，已拒绝更新")
+            self.timeout = max(self.timeout, int(os.environ.get('LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT') or 600))
+            return
         mounts = {item["Destination"]: item["Source"] for item in own["Mounts"] if item["Type"] == "bind"}
         for name in self.compose_files:
             source = mounts.get(str(self.root / name))
@@ -207,6 +225,10 @@ class Agent:
 
     def compose(self, args: list[str], timeout: int = 60) -> str:
         files = [part for file in self.compose_files for part in ("-f", file)]
+        if self.compose_files == [OCI_COMPOSE_FILE]:
+            # Absolute image-bundled templates otherwise stamp their parent
+            # directory into replacement containers, breaking the next update.
+            files += ["--project-directory", str(self.root)]
         if self.override.exists():
             files += ["-f", str(self.override)]
         return self.command(["compose", *files, *args], timeout)

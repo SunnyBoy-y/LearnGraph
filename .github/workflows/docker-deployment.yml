@@ -72,8 +72,9 @@ jobs:
       - name: Prepare the Docker-only installer and release configuration
         if: matrix.role == 'updater'
         run: |
-          python scripts/docker-release.py --source .release-source --version "$APP_VERSION" --image "$IMAGE_NAME" --output .release-source/updater/deployment
+          python scripts/docker-release.py --source .release-source --version "$APP_VERSION" --image "$IMAGE_NAME" --repository "$GITHUB_REPOSITORY" --output .release-source/updater/deployment
           cp updater/install.py .release-source/updater/install.py
+          cp updater/agent.py .release-source/updater/agent.py
           python -m unittest discover -s docker/tests -v
           python -m unittest updater.tests.test_install -v
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -129,15 +130,20 @@ jobs:
     name: Verify anonymous NAS installation and attach the bundle
     needs: images
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     permissions:
       contents: write
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require a fresh GitHub-hosted Docker daemon
         run: python -m updater.tests.ci_docker_isolation
+      - name: Install Compose with OCI bind declaration support
+        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2
+        with:
+          version: v5.5.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.version || github.event.release.tag_name }}
@@ -149,9 +155,16 @@ jobs:
         run: |
           set -eu
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
-          # This job never logs in to GHCR: every download must be public.
+          # Do not log in before this check: every download must be public.
           for suffix in '' '-sandboxd' '-updater' '-runner'; do
-            docker manifest inspect "$image:$RELEASE_TAG$suffix" >/dev/null
+            # The app is published by Docker.yml in parallel with this workflow.
+            for attempt in $(seq 1 60); do
+              if docker manifest inspect "$image:$RELEASE_TAG$suffix" >/dev/null 2>&1; then
+                break
+              fi
+              [ "$attempt" -lt 60 ] || { echo "Public image unavailable: $image:$RELEASE_TAG$suffix" >&2; exit 1; }
+              sleep 10
+            done
           done
           directory="$RUNNER_TEMP/learngraph-nas"
           mkdir -p "$directory"
@@ -175,12 +188,73 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
             -v "$PWD:$PWD" -w "$PWD" --entrypoint python3 \
             "$image:$RELEASE_TAG-updater" /opt/learngraph/install.py --host 127.0.0.1
+      - name: Verify OCI updates and rollback without the registry
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
+          python -m docker.tests.oci_roundtrip --base "$image:$RELEASE_TAG" --updater-base "$image:$RELEASE_TAG-updater"
+      - name: Generate the source-free Compose artifacts
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
+          python scripts/docker-release.py --source .release-source --version "$RELEASE_TAG" --image "$image" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/bundle"
+          echo "COMPOSE_IMAGE=$image:$RELEASE_TAG-compose" >> "$GITHUB_ENV"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the candidate OCI artifact
+        run: |
+          # Do not resolve image tags to digests here: the updater's identical
+          # embedded template must produce exactly the same config hashes.
+          docker compose --env-file /dev/null -f "$RUNNER_TEMP/bundle/docker-compose.oci.yml" publish --yes "$COMPOSE_IMAGE-candidate-$GITHUB_RUN_ID"
+          docker logout ghcr.io
+      - name: Verify anonymous OCI installation and the real updater
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
+          COMPOSE_PROJECT_NAME: learngraph-oci
+          LEARNGRAPH_UPDATE_SERVICE_ENABLED: 'false'
+          LEARNGRAPH_AUTH_SESSION_HOURS: '361'
+        run: |
+          set -euo pipefail
+          reference="oci://$COMPOSE_IMAGE-candidate-$GITHUB_RUN_ID"
+          directory="$RUNNER_TEMP/learngraph-oci"
+          mkdir -p "$directory"
+          cd "$directory"
+          dc() { docker compose -f "$reference" "$@"; }
+          trap 'dc logs --no-color || true; dc down -v' EXIT
+          dc up --yes -d --no-build --wait --wait-timeout 600
+          curl -fsS http://127.0.0.1:18000/api/v1/health
+          curl -fsS http://127.0.0.1:18001/api/v1/livez
+          diff -u <(printf '%s\n' app egress-proxy release-updater sandboxd) <(dc ps --status running --services | sort)
+          for service in app egress-proxy; do
+            id=$(dc ps -q "$service")
+            if docker inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' "$id" | grep -q /var/run/docker.sock; then
+              echo 'A business container unexpectedly has a Docker socket' >&2
+              exit 1
+            fi
+          done
+          # Execute the production sidecar identity/configuration checks. No
+          # host checkout, VERSION or Compose file is mounted in this service.
+          dc exec -T -e OCI_REPOSITORY="$GITHUB_REPOSITORY" -e OCI_IMAGE="${COMPOSE_IMAGE%:*}" release-updater python3 -c 'import os; from pathlib import Path; from updater.agent import Agent; a=Agent(Path.cwd(), os.environ["OCI_REPOSITORY"], os.environ["OCI_IMAGE"], ["/opt/learngraph/deployment/docker-compose.oci.yml"]); a.configure_sidecar(); a.verify_configuration(a.containers()); print("OCI updater configuration verified")'
+          dc exec -T sandboxd python -c 'print("sandboxd available")'
+          test ! -e docker-compose.yml && test ! -e VERSION
+          dc restart release-updater
+          dc up --yes -d --no-build --wait --wait-timeout 120
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the verified OCI artifact
+        run: docker compose --env-file /dev/null -f "$RUNNER_TEMP/bundle/docker-compose.oci.yml" publish --yes "$COMPOSE_IMAGE"
       - name: Generate and attach the verified deployment files
         env:
           RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/learngraph"
-          python scripts/docker-release.py --source .release-source --version "$RELEASE_TAG" --image "$image" --output "$RUNNER_TEMP/bundle"
           sed "s/v0.8.6/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
-          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bundle/docker-compose.yml" "$RUNNER_TEMP/bundle/VERSION" "$RUNNER_TEMP/bundle/NAS_INSTALL.md" --clobber
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bundle/docker-compose.yml" "$RUNNER_TEMP/bundle/docker-compose.oci.yml" "$RUNNER_TEMP/bundle/VERSION" "$RUNNER_TEMP/bundle/NAS_INSTALL.md" --clobber

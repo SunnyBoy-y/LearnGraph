@@ -2,6 +2,54 @@
 
 适用于运行 Linux x86_64 / amd64 容器的 NAS。主应用、出网代理、沙箱管理器、更新器和沙箱 Runner 均使用发布镜像，宿主机无需 Git、Python、Node.js 或 Docker Compose 插件。
 
+## OCI Compose：直接从 GHCR 启动
+
+如果宿主机已安装 Docker Compose **5.5.1 或更新版本**，可以直接使用同一公开 GHCR 包中的 OCI Compose 标签，无需下载源码、Compose 文件或 VERSION 文件。以下标签由 Docker deployment release 工作流在安装与更新兼容检查通过后发布；主应用镜像存在本身不代表 `-compose` 标签已就绪。
+
+~~~sh
+docker compose -p learngraph \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  up -d --no-build --wait --wait-timeout 600
+~~~
+
+默认只监听本机，访问 `http://127.0.0.1:18000` 注册首个管理员。默认启动 `app`、`egress-proxy`、`sandboxd` 和 `release-updater`；Runner 使用同版发布镜像，在「扩展中心 → 沙箱」初始化时拉取并检查。需要首次安装就自动检查 Runner 时，使用下方 Docker-only 安装器。
+
+NAS 局域网访问可在一个固定部署目录创建 `.env`（替换为实际地址），并始终显式带上此文件：
+
+~~~dotenv
+LEARNGRAPH_LISTEN_HOST=0.0.0.0
+LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN=http://192.168.1.100:18001
+LEARNGRAPH_CORS_ORIGINS=["http://192.168.1.100:18000"]
+~~~
+
+~~~sh
+docker compose --env-file .env -p learngraph \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  up -d --no-build --wait --wait-timeout 600
+~~~
+
+旧版 Compose 对 OCI 中的 Docker socket 挂载声明支持不一致；不要仅凭 `publish` 命令存在判断兼容。NAS 没有 Compose 插件时，继续使用下方安装器。
+
+### OCI 部署的应用内更新与重启
+
+管理员仍可在「设置 → 关于 → 版本与更新」更新应用或回滚。更新器使用镜像内置的同版 Compose 配置，并继承启动时的部署变量；升级及回滚不依赖宿主机的 OCI 缓存、源码或 VERSION 文件。项目身份、配置哈希、版本、数据库兼容与健康检查照常执行。既有源码部署与 Docker-only 安装器的更新方式保持兼容。
+
+日常重启使用同一 OCI 引用和项目名的 `restart`。应用内更新只切换业务镜像；再次直接执行原 OCI 标签的 `up` 会重新选择该标签的初始版本。需要重新创建容器时，先从更新器导出当前镜像选择，再与**原 OCI 引用、原项目名、原环境文件**一起使用：
+
+~~~sh
+docker compose -p learngraph \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  cp release-updater:/opt/learngraph/deploy/data/updater/images.json ./updater-images.json
+
+docker compose -p learngraph \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  -f ./updater-images.json up -d --no-build --pull never --wait
+~~~
+
+`images.json` 在首次应用内更新前尚不存在；此时直接使用初始安装命令。使用 `.env` 的部署，上述命令也要加 `--env-file .env`。不要在更新任务执行期间重新部署。保留数据卷与 updater-state；更换项目名会创建另一套数据卷。辅助组件或部署拓扑的跨版本迁移仍需管理员按发布说明操作。
+
+## 仅有 Docker：容器内安装器
+
 通过 SSH 登录 NAS，在用于保存部署配置的目录执行。将最后一行的 IP 替换为 NAS 的局域网 IP：
 
 ~~~sh
