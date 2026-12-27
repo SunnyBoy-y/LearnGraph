@@ -2,6 +2,12 @@ name: Windows desktop packages
 
 on:
   workflow_dispatch:
+    inputs:
+      architecture:
+        description: Architecture to verify; normal pushes and PRs always verify both
+        type: choice
+        default: all
+        options: [all, x64, x86]
   pull_request:
     paths:
       - desktop/**
@@ -35,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, x86]
+        arch: ${{ fromJSON(inputs.architecture == 'x86' && '["x86"]' || inputs.architecture == 'x64' && '["x64"]' || '["x64","x86"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,6 +143,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Push-Location backend
           try {
+            & ../desktop/build/ci-x86-env/Scripts/python.exe -m pytest tests/unit/test_desktop_shell_actions.py -q --junitxml=test-results/desktop-x86-shell.xml
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $tests = @(Get-ChildItem tests/unit/test_desktop_*.py | ForEach-Object { $_.FullName })
             & ../desktop/build/ci-x86-env/Scripts/python.exe -m pytest @tests tests/api/test_desktop_adaptation_http.py tests/api/test_desktop_mcp_http.py tests/api/test_desktop_projects_http.py -q --junitxml=test-results/desktop-x86.xml
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

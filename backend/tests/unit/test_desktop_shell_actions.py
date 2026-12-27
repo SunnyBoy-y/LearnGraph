@@ -65,13 +65,40 @@ def test_denial_and_unknown_command_never_launch(desktop, monkeypatch, tmp_path)
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
 def test_request_dispatch_real_powershell_and_cmd_fallback(desktop, monkeypatch, tmp_path):
+    from app.services import desktop_commands, desktop_file_io
+    command_results = []
+    workers = []
+    original_popen = desktop_file_io.subprocess.Popen
+
+    def observed_popen(*args, **kwargs):
+        process = original_popen(*args, **kwargs)
+        workers.append(process)
+        return process
+
+    monkeypatch.setattr(desktop_file_io, 'subprocess', NS(**{
+        **vars(desktop_file_io.subprocess), 'Popen': observed_popen}))
+    original_command = desktop_commands.run_command
+
+    def observed_command(*args, **kwargs):
+        try:
+            result = original_command(*args, **kwargs)
+        except Exception as error:
+            command_results.append({'error': type(error).__name__, 'message': str(error),
+                                    'code': getattr(error, 'code', None), 'details': getattr(error, 'details', None)})
+            raise
+        command_results.append(result)
+        return result
+
+    monkeypatch.setattr(desktop_commands, 'run_command', observed_command)
     approvals = []
     monkeypatch.setattr(shell, "_approve", lambda *args: approvals.append(args) or True)
     cwd = tmp_path / "terminal-workspace"
     cwd.mkdir(exist_ok=True)
     (cwd / "sample.txt").write_text("synthetic")
     result = dispatch(desktop, {"action": "list_names"})
-    assert result["output"] == "sample.txt" and result["shell"] == "powershell.exe"
+    assert result.get("output") == "sample.txt" and result.get("shell") == "powershell.exe", {
+        'result': result, 'commands': command_results,
+        'workers': [{'helper': Path(process.args[-1]).name, 'exit_code': process.returncode} for process in workers]}
     assert approvals[0][1] == cwd and "Get-ChildItem" in approvals[0][2]
     orig = shell._run
     def fail_powershell_start(binary, args, directory, **kwargs):
