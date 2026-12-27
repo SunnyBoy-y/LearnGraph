@@ -115,10 +115,12 @@ def test_debugging_handshake_uses_browser_budget_not_tcp_timeout(debugging_serve
 
 
 def test_debugging_connection_survives_idle_beyond_tcp_timeout(debugging_server):
+    started = time.monotonic()
     with browser._browser(Path("owned-browser"), time.monotonic() + 5) as cdp:
         assert cdp.call("Browser.getVersion") == {"product": "fixture"}
         threading.Event().wait(0.15)
         assert cdp.call("Browser.getVersion") == {"product": "fixture"}
+    assert time.monotonic() - started < 3, "Closing an idle reader must not wait for the server keepalive"
 
 
 def test_debugging_handshake_still_obeys_browser_deadline(debugging_server):

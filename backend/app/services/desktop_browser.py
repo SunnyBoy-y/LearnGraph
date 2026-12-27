@@ -218,10 +218,14 @@ def _browser(binary: Path, deadline: float):
                     connection = connect(f"ws://127.0.0.1:{port}{lines[1]}", sock=sock,
                         open_timeout=_remaining(deadline), close_timeout=0.25,
                         compression=None, max_size=4 * 1024 * 1024, max_queue=16)
-                    yield _CDP(connection, deadline)
+                    try:
+                        yield _CDP(connection, deadline)
+                    finally:
+                        # Linux close() doesn't interrupt another thread's recv().
+                        # Let WebSocket shutdown wake its reader before the outer
+                        # socket context closes the underlying descriptor.
+                        connection.close()
             finally:
-                if connection is not None:
-                    connection.close()
                 if process is not None and process.poll() is None:
                     process.kill()
         # The job has now closed and terminated every browser descendant.
