@@ -27,33 +27,22 @@ class DashboardService:
         resource_type: str,
         *conditions: object,
     ) -> int:
-        items = self.db.scalars(
-            select(model).where(model.workspace_id == self.workspace_id, *conditions)
-        )
-        return sum(
-            1
-            for item in items
-            if self.authz.can_access_resource(
-                self.workspace, resource_type, item.id, "read"
-            )
-        )
+        return self._count(model, *conditions,
+                           self.authz.resource_predicate(self.workspace, resource_type, model))
 
     def _provider_status(self, provider_types: tuple[str, ...]) -> str:
-        providers = list(
-            self.db.scalars(
-                select(ProviderConfig).where(
-                    ProviderConfig.workspace_id == self.workspace_id,
-                    ProviderConfig.enabled.is_(True),
-                    ProviderConfig.provider_type.in_(provider_types),
-                ).order_by(
-                    ProviderConfig.remote_capability.desc(),
-                    ProviderConfig.updated_at.desc(),
-                )
-            )
+        provider = self.db.scalar(
+            select(ProviderConfig).where(
+                ProviderConfig.workspace_id == self.workspace_id,
+                ProviderConfig.enabled.is_(True),
+                ProviderConfig.provider_type.in_(provider_types),
+            ).order_by(
+                ProviderConfig.remote_capability.desc(),
+                ProviderConfig.updated_at.desc(),
+            ).limit(1)
         )
-        if not providers:
+        if provider is None:
             return "unavailable"
-        provider = providers[0]
         return f"{provider.display_name} · {provider.status}"
 
     def _next_actions(self) -> list[DashboardAction]:
@@ -63,20 +52,15 @@ class DashboardService:
             .where(
                 ActionItem.workspace_id == self.workspace_id,
                 ActionItem.status.in_(["pending", "in_progress"]),
+                self.authz.action_predicate(self.workspace),
                 or_(
                     ActionItem.roadmap_id.is_(None),
                     Roadmap.status == "published",
                 ),
             )
-            .order_by(ActionItem.priority.desc(), ActionItem.due_at)
+            .order_by(ActionItem.priority.desc(), ActionItem.due_at, ActionItem.id).limit(8)
         )
-        visible = [
-            item
-            for item in candidates
-            if self.authz.can_access_action_record(
-                self.workspace, item, "read"
-            )
-        ][:8]
+        visible = list(candidates)
         return [
             DashboardAction.model_validate(
                 {

@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import uuid4
 
-from sqlalchemy import delete, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, exists, false, func, or_, select, true
+from sqlalchemy.orm import Session, aliased
 
 from app.core.errors import AppError
 from app.core.security import Principal, hash_password, normalize_identity
@@ -94,6 +94,67 @@ class AuthorizationService:
         self.principal = principal
         self._org_perms_cache: dict[str, frozenset[str]] = {}
         self._membership_cache: dict[str, Membership | None] = {}
+
+    def resource_predicate(self, workspace, resource_type, model, permission="read"):
+        """Exact inherited RBAC/ACL predicate, usable before COUNT or LIMIT."""
+        permissions = self.workspace_permissions(workspace)
+        required = "workspace.read" if permission == "read" else "workspace.write"
+        if required not in permissions:
+            return false()
+        if workspace.owner_user_id == self.principal.user_id:
+            return true()
+        membership = self._active_membership(workspace.organization_id) if workspace.organization_id else None
+        scope = [ResourceACL.workspace_id == workspace.id,
+                 ResourceACL.tenant_id == workspace.tenant_id,
+                 ResourceACL.resource_type == resource_type,
+                 ResourceACL.resource_id == model.id, ResourceACL.revoked_at.is_(None)]
+        grantees = [and_(ResourceACL.grantee_type == "user", ResourceACL.grantee_id == self.principal.user_id)]
+        if workspace.organization_id:
+            grantees.append(and_(ResourceACL.grantee_type == "organization", ResourceACL.grantee_id == workspace.organization_id))
+        if membership:
+            grantees.append(and_(ResourceACL.grantee_type == "role", ResourceACL.grantee_id == membership.role_id))
+        if self.db.get_bind().dialect.name == "postgresql":
+            values = func.json_array_elements_text(ResourceACL.permissions).table_valued("value").render_derived(name="acl_permission")
+        else:
+            values = func.json_each(ResourceACL.permissions).table_valued("value").alias("acl_permission")
+        permits = exists(select(1).select_from(values).where(values.c.value == permission).correlate(ResourceACL))
+        any_acl = exists(select(1).where(*scope).correlate(model))
+        allowed = exists(select(1).where(*scope, or_(*grantees), permits).correlate(model))
+        return or_(~any_acl, allowed)
+
+    def action_predicate(self, workspace, model=ActionItem, permission="read"):
+        """Resolve every optional parent of a derived action inside SQL."""
+        def resource(kind, key):
+            parent = aliased(RESOURCE_MODELS[kind])
+            return exists(select(1).select_from(parent).where(
+                parent.workspace_id == workspace.id, parent.id == key,
+                self.resource_predicate(workspace, kind, parent, permission),
+            ))
+
+        def graph(key):
+            parent = aliased(Graph)
+            return exists(select(1).select_from(parent).where(
+                parent.workspace_id == workspace.id, parent.id == key,
+                self.resource_predicate(workspace, "graph", parent, permission),
+                resource("goal", parent.goal_id),
+            ))
+
+        node = aliased(GraphNode)
+        roadmap = aliased(Roadmap)
+        return and_(
+            model.workspace_id == workspace.id,
+            or_(model.project_id.is_(None), resource("project", model.project_id)),
+            or_(model.goal_id.is_(None), resource("goal", model.goal_id)),
+            or_(model.graph_id.is_(None), graph(model.graph_id)),
+            or_(model.node_id.is_(None), exists(select(1).select_from(node).where(
+                node.workspace_id == workspace.id, node.id == model.node_id, graph(node.graph_id),
+            ))),
+            or_(model.roadmap_id.is_(None), exists(select(1).select_from(roadmap).where(
+                roadmap.workspace_id == workspace.id, roadmap.id == model.roadmap_id,
+                or_(roadmap.goal_id.is_(None), resource("goal", roadmap.goal_id)),
+                or_(roadmap.graph_id.is_(None), graph(roadmap.graph_id)),
+            ))),
+        )
 
     def _active_membership(self, organization_id: str) -> Membership | None:
         if organization_id in self._membership_cache:

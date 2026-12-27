@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -9685,6 +9685,13 @@ class ChatService:
         metadata that is not needed to paint the timeline.
         """
 
+        if limit is not None:
+            window, total_count, has_more_before = self._paged_session_timeline(session_id, limit, before_id)
+            items = [self._message_list_item(message, compact=compact) for message in window]
+            return {"items": items, "total_count": total_count, "has_more_before": has_more_before,
+                    "oldest_id": items[0]["id"] if items else None,
+                    "newest_id": items[-1]["id"] if items else None}
+
         timeline = self._session_timeline(
             session_id, minimum_message_id=before_id, extra_history=(limit or 500) + 1,
         )
@@ -9727,6 +9734,76 @@ class ChatService:
             "newest_id": items[-1]["id"] if items else None,
             "total_count": total_count,
         }
+
+    def _paged_session_timeline(self, session_id, limit, before_id):
+        # A branch is a sequence of local timelines, each ending at its branch
+        # anchor. Resolve only lineage/anchor metadata, never inherited bodies.
+        lineage, seen = [], set()
+        current = session_id
+        while True:
+            if current in seen:
+                raise AppError(409, "invalid_branch_lineage", "Session branch lineage contains a cycle")
+            seen.add(current)
+            session = self.db.execute(select(
+                ChatSession.id, ChatSession.parent_session_id, ChatSession.session_kind, ChatSession.source_message_id,
+            ).where(ChatSession.workspace_id == self.workspace_id, ChatSession.id == current)).first()
+            if session is None:
+                raise AppError(404, "not_found", "session not found in this workspace")
+            lineage.append(session)
+            if session.parent_session_id is None or session.session_kind in ("concept_branch", "side", "agent", "scheduled_task"):
+                break
+            if session.source_message_id is None:
+                raise AppError(409, "invalid_branch_lineage", "A branched session must retain its source message")
+            current = session.parent_session_id
+
+        key = tuple_(Message.created_at, Message.id)
+        segments = [(lineage[-1].id, None, True)]
+        for child in reversed(lineage[:-1]):
+            source = self.db.execute(select(Message.id, Message.session_id, Message.created_at, Message.role).where(
+                Message.workspace_id == self.workspace_id, Message.id == child.source_message_id,
+            )).first()
+            matched = None
+            if source is not None:
+                source_key = (source.created_at, source.id)
+                for index, (sid, upper, inclusive) in enumerate(segments):
+                    if sid == source.session_id and (upper is None or source_key < upper or (inclusive and source_key == upper)):
+                        matched = index
+                        break
+            if matched is None:
+                raise AppError(409, "invalid_branch_lineage", "The branch source message is unavailable in its parent session")
+            segments = [*segments[:matched], (source.session_id, source_key, source.role == "assistant"), (child.id, None, True)]
+
+        def conditions(segment):
+            sid, upper, inclusive = segment
+            clauses = [Message.workspace_id == self.workspace_id, Message.session_id == sid]
+            if upper is not None:
+                clauses.append(key <= upper if inclusive else key < upper)
+            return clauses
+
+        total = sum(self.db.scalar(select(func.count()).select_from(Message).where(*conditions(segment))) or 0 for segment in segments)
+        if before_id:
+            cursor = self.db.execute(select(Message.id, Message.session_id, Message.created_at).where(
+                Message.workspace_id == self.workspace_id, Message.id == before_id,
+            )).first()
+            matched = None
+            if cursor is not None:
+                cursor_key = (cursor.created_at, cursor.id)
+                for index, (sid, upper, inclusive) in enumerate(segments):
+                    if sid == cursor.session_id and (upper is None or cursor_key < upper or (inclusive and cursor_key == upper)):
+                        matched = index
+                        break
+            if matched is None:
+                raise AppError(404, "message_not_found", "before_id is not part of this session timeline")
+            segments = [*segments[:matched], (cursor.session_id, cursor_key, False)]
+
+        newest = []
+        for segment in reversed(segments):
+            newest.extend(self.db.scalars(self.messages.query().where(*conditions(segment)).order_by(
+                Message.created_at.desc(), Message.id.desc(),
+            ).limit(limit + 1 - len(newest))).all())
+            if len(newest) > limit:
+                break
+        return list(reversed(newest[:limit])), total, len(newest) > limit
 
     def _message_list_item(self, message: Message, *, compact: bool) -> dict[str, Any]:
         parts = [

@@ -44,6 +44,21 @@ class FileStorageSummary(BaseModel):
     total_bytes: int
 
 
+class FileDirectorySummary(FileDirectory):
+    count: int
+
+
+class FilePageView(BaseModel):
+    items: list[FileView]
+    total_count: int
+    page: int
+    page_size: int
+    counts: dict[str, int]
+    origin_counts: dict[str, int]
+    total_bytes: int
+    directories: list[FileDirectorySummary]
+
+
 class FileBatchSelection(BaseModel):
     """Selected files for batch delete preflight or confirmation."""
 

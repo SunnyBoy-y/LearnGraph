@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator, Iterator
 from tempfile import SpooledTemporaryFile
 from uuid import uuid4
 
+from starlette.concurrency import run_in_threadpool
+
 from app.core.errors import AppError
 from app.providers.local.storage import safe_filename
 from app.providers.ports.storage import StoredObject
@@ -44,22 +46,28 @@ class MinioObjectStorageProvider:
         object_key = f"tenants/{safe_filename(workspace_id)}/uploads/{uuid4()}-{safe_filename(original_name)}"
         digest = hashlib.sha256()
         size = 0
-        with SpooledTemporaryFile(max_size=8 * 1024 * 1024) as payload:
+        payload = await run_in_threadpool(SpooledTemporaryFile, max_size=8 * 1024 * 1024)
+        def write_chunk(chunk):
+            digest.update(chunk)
+            payload.write(chunk)
+
+        def publish():
+            payload.seek(0)
+            self.client.put_object(
+                self.bucket, object_key, payload, size,
+                content_type="application/octet-stream",
+                metadata={"sha256": digest.hexdigest(), "workspace-id": workspace_id},
+            )
+
+        try:
             async for chunk in chunks:
                 size += len(chunk)
                 if size > max_bytes:
                     raise AppError(413, "file_too_large", f"File exceeds {max_bytes} bytes")
-                digest.update(chunk)
-                payload.write(chunk)
-            payload.seek(0)
-            self.client.put_object(
-                self.bucket,
-                object_key,
-                payload,
-                size,
-                content_type="application/octet-stream",
-                metadata={"sha256": digest.hexdigest(), "workspace-id": workspace_id},
-            )
+                await run_in_threadpool(write_chunk, chunk)
+            await run_in_threadpool(publish)
+        finally:
+            await run_in_threadpool(payload.close)
         return StoredObject(object_key=object_key, size_bytes=size, sha256=digest.hexdigest())
 
     def delete(self, object_key: str) -> None:

@@ -1,15 +1,32 @@
-from fastapi import APIRouter, status
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Query, status
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.domain.schemas.common import ActionResponse
 from app.domain.schemas.file_library import (
     CleanupRequest, FolderView, FolderWrite, LibraryMove, OrganizationPlan, OrganizationRequest,
 )
-from app.domain.schemas.files import FileView
+from app.domain.schemas.files import FilePageView, FileView
 from app.services.library_cleanup import LibraryCleanup
 from app.services.file_library import FileLibraryService
+from app.services.file_browser import FileBrowser
 
 router = APIRouter(prefix="/library", tags=["file-library"])
+
+
+@router.get("/page", response_model=FilePageView)
+def library_page(db: DB, context: CurrentWorkspace,
+                 page: Annotated[int, Query(ge=1)] = 1,
+                 page_size: Annotated[int, Query(ge=1, le=200)] = 20,
+                 q: Annotated[str, Query(max_length=200)] = "",
+                 status: Literal["all", "indexed", "pending", "attachment", "processing", "failed", "unavailable"] = "all",
+                 origin: Literal["all", "learning", "conversation", "generated", "other"] = "all",
+                 category: Literal["all", "image", "document", "spreadsheet", "powerpoint", "pdf", "audio", "video", "archive", "other"] = "all",
+                 sort: Literal["recent", "oldest", "name-asc", "name-desc", "size-desc", "size-asc"] = "recent",
+                 directory: Annotated[str, Query(max_length=100)] = ""):
+    return FileBrowser(db, context).page(page=page, page_size=page_size, q=q, status=status,
+        origin=origin, category=category, sort=sort, directory=directory)
 
 
 @router.get("/folders", response_model=list[FolderView])

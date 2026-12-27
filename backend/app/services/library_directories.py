@@ -9,11 +9,22 @@ from app.domain.schemas.files import FileDirectory
 
 def attach_directories(db, context, authz, files, links, readable_sessions):
     workspace = context.workspace_id
-    sessions = {row.id: row for row in db.execute(select(
-        ChatSession.id, ChatSession.parent_session_id, ChatSession.project_id, ChatSession.title,
-    ).where(ChatSession.workspace_id == workspace))}
+    sessions, seen = {}, set()
+    pending = set(readable_sessions)
+    while pending:
+        seen.update(pending)
+        rows = db.execute(select(ChatSession.id, ChatSession.parent_session_id, ChatSession.project_id, ChatSession.title).where(
+            ChatSession.workspace_id == workspace, ChatSession.id.in_(pending),
+        )).all()
+        sessions.update((row.id, row) for row in rows)
+        pending = {row.parent_session_id for row in rows if row.parent_session_id and row.parent_session_id not in seen}
+    file_ids = [file.id for file in files]
+    project_links = db.execute(select(FileReference.file_id, FileReference.target_id).where(
+        FileReference.workspace_id == workspace, FileReference.target_type == 'project', FileReference.file_id.in_(file_ids),
+    )).all()
+    project_ids = {row.project_id for row in sessions.values() if row.project_id} | {project_id for _, project_id in project_links}
     projects = dict(db.execute(select(Project.id, Project.title).where(
-        Project.workspace_id == workspace,
+        Project.workspace_id == workspace, Project.id.in_(project_ids),
     )).all())
     readable_projects = authz.filter_accessible_ids(context.workspace, 'project', list(projects), 'read')
     locations = defaultdict(dict)
@@ -23,15 +34,15 @@ def attach_directories(db, context, authz, files, links, readable_sessions):
             key = f'project:{project_id}'
             locations[file_id][key] = FileDirectory(id=key, title=projects[project_id], kind='project')
 
-    for file_id, project_id in db.execute(select(FileReference.file_id, FileReference.target_id).where(
-        FileReference.workspace_id == workspace, FileReference.target_type == 'project',
-    )):
+    for file_id, project_id in project_links:
         add_project(file_id, project_id)
     roots = {}
     for file_id, session_id, *_ in links:
         if session_id not in readable_sessions:
             continue
-        root = sessions[session_id]
+        root = sessions.get(session_id)
+        if root is None:
+            continue
         visited = set()
         while root.parent_session_id in sessions and root.id not in visited:
             visited.add(root.id)

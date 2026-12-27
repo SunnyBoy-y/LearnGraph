@@ -5,7 +5,8 @@ from urllib.parse import quote
 
 from typing import Annotated, Literal
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.responses import FileResponse, StreamingResponse
@@ -205,14 +206,13 @@ def file_storage_summary(
     settings: AppSettings,
 ) -> FileStorageSummary:
     authz = AuthorizationService(db, context.principal)
-    visible = [
-        item
-        for item in service(db, context, settings).list()
-        if authz.can_access_resource(context.workspace, "file", item.id, "read")
-    ]
+    count, total = db.execute(select(func.count(FileRecord.id), func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
+        FileRecord.workspace_id == context.workspace_id,
+        authz.resource_predicate(context.workspace, "file", FileRecord),
+    )).one()
     return FileStorageSummary(
-        file_count=len(visible),
-        total_bytes=int(sum(int(item.size_bytes or 0) for item in visible)),
+        file_count=count,
+        total_bytes=int(total),
     )
 
 
@@ -236,7 +236,8 @@ async def upload_file(
     file: UploadFile = File(...),
     source: Literal["upload", "library_upload", "chat_attachment"] = "upload",
 ) -> FileView:
-    return FileView.model_validate(await service(db, context, settings).upload(file, source=source))
+    handler = await run_in_threadpool(service, db, context, settings)
+    return FileView.model_validate(await handler.upload(file, source=source))
 
 
 @router.post("/uploads/init", response_model=ChunkUploadSessionView, status_code=status.HTTP_201_CREATED)
@@ -282,7 +283,7 @@ async def upload_file_chunk(
 ) -> ChunkUploadPartView:
     data = await request.body()
     return ChunkUploadPartView.model_validate(
-        service(db, context, settings).store_upload_chunk(upload_id, chunk_index, data)
+        await run_in_threadpool(lambda: service(db, context, settings).store_upload_chunk(upload_id, chunk_index, data))
     )
 
 
@@ -293,7 +294,8 @@ async def complete_chunk_upload(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> FileView:
-    record = await service(db, context, settings).complete_chunk_upload(upload_id)
+    handler = await run_in_threadpool(service, db, context, settings)
+    record = await handler.complete_chunk_upload(upload_id)
     return FileView.model_validate(record)
 
 

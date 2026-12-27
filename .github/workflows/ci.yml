@@ -388,7 +388,7 @@ jobs:
       - name: Prepare the owned PostgreSQL test image
         run: docker pull postgres:18-alpine
       - name: Verify scoped concurrency and global ordering
-        run: uv run --locked --extra test --extra voice --extra database-migration pytest tests/integration/test_postgresql_writer_scopes.py -q --junitxml=test-results/postgres-writer-scopes.xml
+        run: uv run --locked --extra test --extra voice --extra database-migration pytest tests/integration/test_postgresql_writer_scopes.py tests/integration/test_performance_queries_postgresql.py -q --junitxml=test-results/postgres-writer-scopes.xml
       - name: Upload writer ordering results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

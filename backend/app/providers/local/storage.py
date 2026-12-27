@@ -6,6 +6,8 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from uuid import uuid4
 
+from starlette.concurrency import run_in_threadpool
+
 from app.core.errors import AppError
 from app.providers.ports.storage import StoredObject
 
@@ -38,20 +40,30 @@ class LocalObjectStorageProvider:
         max_bytes: int,
     ) -> StoredObject:
         object_key = f"{safe_filename(workspace_id)}/{uuid4()}-{safe_filename(original_name)}"
-        target = self._resolve(object_key)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target = await run_in_threadpool(self._resolve, object_key)
         digest = hashlib.sha256()
         size = 0
+
+        def open_target():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            return target.open("xb")
+
+        output = await run_in_threadpool(open_target)
+        def write_chunk(chunk):
+            digest.update(chunk)
+            output.write(chunk)
+
         try:
-            with target.open("xb") as output:
+            try:
                 async for chunk in chunks:
                     size += len(chunk)
                     if size > max_bytes:
                         raise AppError(413, "file_too_large", f"File exceeds {max_bytes} bytes")
-                    digest.update(chunk)
-                    output.write(chunk)
-        except Exception:
-            target.unlink(missing_ok=True)
+                    await run_in_threadpool(write_chunk, chunk)
+            finally:
+                await run_in_threadpool(output.close)
+        except BaseException:
+            await run_in_threadpool(target.unlink, missing_ok=True)
             raise
         return StoredObject(object_key=object_key, size_bytes=size, sha256=digest.hexdigest())
 

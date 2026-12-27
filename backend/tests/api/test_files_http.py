@@ -37,7 +37,7 @@ def test_list_file_origins_keep_upload_context_separate_from_index_state(client,
     for source, origin in (("library_upload", "learning"), ("chat_attachment", "conversation")):
         response = client.post(
             f"/api/v1/files?source={source}", headers=headers,
-            files={"file": (f"{source}.zip", b"test bytes", "application/zip")},
+            files={"file": (f"{source}.zip", source.encode(), "application/zip")},
         )
         assert response.status_code == 201, response.text
         assert response.json()["source"] == source

@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import UploadFile
+from starlette.concurrency import run_in_threadpool
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -211,20 +212,23 @@ class FileService:
         path = Path(name)
         stem = path.stem or "file"
         suffix = path.suffix
+        # Numbered variants can shorten a 255-character stem. Fetch just this
+        # name family once, rather than one round trip for every occupied slot.
+        prefix = stem[:max(1, 240 - len(suffix) - 4 - 3)]
+        family = stem + " (" if len(name) + 8 <= 255 else prefix
+        taken_names = dict(db.execute(select(FileRecord.original_name, FileRecord.sha256).where(
+            FileRecord.workspace_id == workspace_id,
+            FileRecord.original_name.startswith(family, autoescape=True),
+        )).all())
         for index in range(1, 10_000):
             candidate = f"{stem} ({index}){suffix}"
             if len(candidate) > 255:
                 budget = max(1, 240 - len(suffix) - len(str(index)) - 3)
                 candidate = f"{stem[:budget]} ({index}){suffix}"
-            taken = db.scalar(
-                select(FileRecord).where(
-                    FileRecord.workspace_id == workspace_id,
-                    FileRecord.original_name == candidate,
-                )
-            )
-            if taken is None:
+            taken_hash = taken_names.get(candidate)
+            if taken_hash is None:
                 return candidate
-            if taken.sha256 == sha256:
+            if taken_hash == sha256:
                 # Same content already stored under the numbered name.
                 return None
         return f"{stem}-{sha256[:8]}{suffix}"[:255]
@@ -833,12 +837,12 @@ class FileService:
         # per-file ceiling remains the hard cap enforced by storage.store.
         quota_bytes = self.settings.workspace_storage_quota_bytes
         if quota_bytes and quota_bytes > 0:
-            used = self.db.scalar(
+            used = await run_in_threadpool(lambda: self.db.scalar(
                 select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
                     FileRecord.workspace_id == self.workspace_id,
                     FileRecord.lifecycle_status != "deleted",
                 )
-            ) or 0
+            )) or 0
             if used >= quota_bytes:
                 raise AppError(
                     413,
@@ -856,7 +860,7 @@ class FileService:
             chunks(),
             self.settings.max_upload_bytes,
         )
-        return self._finalize_stored_upload(
+        return await run_in_threadpool(self._finalize_stored_upload,
             original_name=original_name,
             content_type=upload.content_type or "application/octet-stream",
             stored=stored,
@@ -1166,7 +1170,7 @@ class FileService:
             "uploaded_chunks": self._list_uploaded_chunk_indices(session_dir, total_chunks),
         }
 
-    async def complete_chunk_upload(self, upload_id: str) -> FileRecord:
+    def _prepare_chunk_completion(self, upload_id: str):
         session_dir, meta = self._read_chunk_meta(upload_id)
         total_chunks = int(meta["total_chunks"])
         total_size = int(meta["total_size"])
@@ -1188,13 +1192,21 @@ class FileService:
                 "upload_size_mismatch",
                 f"Uploaded bytes ({actual_total}) do not match declared total_size ({total_size})",
             )
+        return session_dir, meta
+
+    async def complete_chunk_upload(self, upload_id: str) -> FileRecord:
+        session_dir, meta = await run_in_threadpool(self._prepare_chunk_completion, upload_id)
+        total_chunks = int(meta["total_chunks"])
 
         async def assembled_chunks() -> AsyncIterator[bytes]:
             for idx in range(total_chunks):
                 part_path = session_dir / f"part-{idx:06d}.bin"
-                with part_path.open("rb") as handle:
-                    while block := handle.read(1024 * 1024):
+                handle = await run_in_threadpool(part_path.open, "rb")
+                try:
+                    while block := await run_in_threadpool(handle.read, 1024 * 1024):
                         yield block
+                finally:
+                    await run_in_threadpool(handle.close)
 
         stored = await self.storage.store(
             self.workspace_id,
@@ -1204,21 +1216,21 @@ class FileService:
         )
         expected_sha = meta.get("expected_sha256")
         if expected_sha and stored.sha256 != expected_sha:
-            self.storage.delete(stored.object_key)
+            await run_in_threadpool(self.storage.delete, stored.object_key)
             raise AppError(
                 400,
                 "upload_checksum_mismatch",
                 "Assembled file SHA-256 does not match the declared checksum",
             )
         try:
-            record = self._finalize_stored_upload(
+            record = await run_in_threadpool(self._finalize_stored_upload,
                 original_name=meta["filename"],
                 content_type=meta.get("content_type") or "application/octet-stream",
                 stored=stored,
                 source=meta.get("source") or "upload",
             )
         finally:
-            shutil.rmtree(session_dir, ignore_errors=True)
+            await run_in_threadpool(shutil.rmtree, session_dir, ignore_errors=True)
         return record
 
     def abort_chunk_upload(self, upload_id: str) -> None:
