@@ -133,7 +133,7 @@ def provider_label(provider: Any) -> str:
     for token, label in (("anysearch", "AnySearch"), ("tavily", "Tavily"),
                          ("searx", "SearXNG"), ("firecrawl", "Firecrawl"),
                          ("crawl4ai", "Crawl4AI"), ("ollama", "Ollama"),
-                         ("searchapi", "SearchApi")):
+                         ("searchapi", "SearchApi"), ("context_dev", "Context.dev")):
         if token in provider_type.casefold() or token in class_name:
             return label
     return str(getattr(provider, "display_name", "") or provider_type or "网页服务")[:160]

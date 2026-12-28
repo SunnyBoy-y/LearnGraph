@@ -235,7 +235,8 @@ export function ProviderDialog({
   function selectType(nextType: string) {
     const next = catalog.find((item) => item.provider_type === nextType);
     if (!next) return;
-    if (deviceLogin(nextType) || deviceLogin(type)) {
+    const switchingContext = nextType !== type && (type === "context_dev" || nextType === "context_dev");
+    if (deviceLogin(nextType) || deviceLogin(type) || switchingContext) {
       setKey("");
       setHeadersText("");
       applyCatalogItem(next);
@@ -597,7 +598,7 @@ export function ProviderDialog({
               </Label>
               <Input
                 id="provider-url"
-                disabled={deviceLogin(type)}
+                disabled={deviceLogin(type) || type === "context_dev"}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 placeholder={
                   isDeepSeekQuick

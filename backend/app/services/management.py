@@ -129,6 +129,7 @@ from app.providers.remote.search import (
     SearchProviderTimeout,
     SearXNGSearchProvider,
     WebRouterSearchProvider,
+    valid_context_key,
 )
 from app.providers.model_options import (
     ModelCapabilityError,
@@ -344,7 +345,13 @@ class ProviderService:
         if existing is not None:
             raise AppError(409, "provider_name_conflict", "Provider display name already exists")
         configured_base_url = payload.base_url
+        if payload.provider_type == "context_dev":
+            if configured_base_url and configured_base_url.rstrip("/") != spec.default_base_url:
+                raise AppError(422, "provider_base_url_invalid", "Context.dev requires its default endpoint")
+            configured_base_url = spec.default_base_url
         secret = payload.api_key.get_secret_value() if payload.api_key else None
+        if payload.provider_type == "context_dev" and secret is not None and not valid_context_key(secret.strip()):
+            raise AppError(422, "invalid_provider_secret", "Enter a valid Context.dev API key")
         encrypted = None
         if secret:
             try:
@@ -734,6 +741,11 @@ class ProviderService:
         复用时也允许流转（base_url 按目标默认值 / 源值兜底），仅拒绝不支持创建的目标类型。
         """
         source = self.providers.require(payload.source_provider_id, "provider")
+        if "context_dev" in {source.provider_type, payload.target_provider_type}:
+            raise AppError(
+                409, "provider_protocol_incompatible",
+                "Create a separate search connection to keep API keys with their provider",
+            )
         targets = PROVIDER_IMPORT_TARGETS.get(source.provider_type) or ()
         target_entry = next(
             (t for t in targets if t[0] == payload.target_provider_type), None
@@ -1153,6 +1165,8 @@ class ProviderService:
 
     def _stage_secret(self, provider: ProviderConfig, secret: SecretStr) -> ProviderSecret:
         plaintext = secret.get_secret_value()
+        if provider.provider_type == "context_dev" and not valid_context_key(plaintext.strip()):
+            raise AppError(422, "invalid_provider_secret", "Enter a valid Context.dev API key")
         if not plaintext.strip():
             raise AppError(422, "invalid_provider_secret", "Provider secret cannot be blank")
         try:
@@ -1293,6 +1307,11 @@ class ProviderService:
                     "provider_protocol_incompatible",
                     "Provider protocol changes must use a supported type with the same role",
                 )
+            if "context_dev" in {payload.provider_type, provider.provider_type}:
+                raise AppError(
+                    409, "provider_protocol_incompatible",
+                    "Create a separate search connection to keep API keys with their provider",
+                )
             if {payload.provider_type, provider.provider_type} & {"codex_chatgpt", "github_copilot"}:
                 raise AppError(
                     409,
@@ -1309,6 +1328,8 @@ class ProviderService:
                 else None
             )
             spec = provider_type_spec(provider.provider_type)
+            if provider.provider_type == "context_dev" and updated_base_url != provider.base_url:
+                raise AppError(422, "provider_base_url_invalid", "Context.dev requires its default endpoint")
             if spec is not None and spec.requires_base_url and not updated_base_url:
                 raise AppError(
                     422,
@@ -3365,6 +3386,8 @@ class ProviderService:
         needs_api_key = any(
             CUSTOM_BALANCE_API_KEY_PLACEHOLDER in item for item in referenced_fields
         )
+        if needs_api_key and provider.provider_type == "context_dev":
+            raise AppError(409, "provider_balance_unsupported", "Context.dev keys are only available for search")
         api_key = self._optional_secret(provider.id) if needs_api_key else None
         if needs_api_key and api_key is None:
             raise AppError(
