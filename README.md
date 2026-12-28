@@ -52,11 +52,11 @@
 
 <table>
   <tr>
-    <th width="50%">v0.7 Multi-Tab Workspace</th>
+    <th width="50%">vMulti-Tab Workspace</th>
     <th width="50%">Interactive Knowledge Graph</th>
   </tr>
   <tr>
-    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 multi-tab workspace"></td>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="multi-tab workspace"></td>
     <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph interactive knowledge graph"></td>
   </tr>
   <tr>

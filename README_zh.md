@@ -52,11 +52,11 @@
 
 <table>
   <tr>
-    <th width="50%">v0.7 多标签工作台</th>
+    <th width="50%">多标签工作台</th>
     <th width="50%">学习图谱</th>
   </tr>
   <tr>
-    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v0.7 多标签工作台"></td>
+    <td><img src=".github/assets/product-v07-workspace.png" alt="LearnGraph v多标签工作台"></td>
     <td><img src=".github/assets/product-graph-clean.png" alt="LearnGraph 学习图谱"></td>
   </tr>
   <tr>
