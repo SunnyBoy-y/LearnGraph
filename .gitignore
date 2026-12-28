@@ -352,12 +352,29 @@ backend/sandbox/.spec-test.json
 !/runtime-libs/package.json
 !/runtime-libs/package-lock.json
 
-# Generated evidence and demo output stay local. Keep the existing generators.
-/artifacts/*
-!/artifacts/lg08film/
-/artifacts/lg08film/*
-!/artifacts/lg08film/movie.py
-!/artifacts/lg08film/native3.py
-!/artifacts/lg08film/reel.py
-!/artifacts/lg08film/score.py
+# Local evidence, retired demo generators, and input material stay out of Git.
+/artifacts/
 /inputs/
+/url-canvas/
+
+# Retired standalone previews; maintained QA fixtures remain versioned.
+/frontend/public/course-graph-preview.html
+/frontend/mobile-hit-area-frame.html
+/frontend/mobile-hit-area-review.html
+/frontend/session-list-qa.html
+/mobile/icon-preview.png
+
+# Unreferenced README screenshots; keep currently linked product and site media.
+/.github/assets/chat.jpg
+/.github/assets/exam.png
+/.github/assets/graph.png
+/.github/assets/product-artifact-preview.png
+/.github/assets/product-artifacts.png
+/.github/assets/product-document-learning.png
+/.github/assets/product-graph-shelf.png
+/.github/assets/product-graph.png
+/.github/assets/product-learning-exercise.png
+/.github/assets/product-library.png
+/.github/assets/product-memory-report.png
+/.github/assets/product-review-center.png
+/.github/assets/product-workspace-home.png

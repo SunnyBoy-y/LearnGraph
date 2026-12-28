@@ -10,6 +10,32 @@ import { ignoredTrackedFiles } from './check-git-hygiene.mjs'
 const checker = fileURLToPath(new URL('./check-git-hygiene.mjs', import.meta.url))
 const ignoreRules = readFileSync(new URL('../.gitignore', import.meta.url), 'utf8')
 
+const retiredLocalFiles = [
+  'url-canvas/index.html',
+  'artifacts/lg08film/movie.py',
+  'artifacts/lg08film/native3.py',
+  'artifacts/lg08film/reel.py',
+  'artifacts/lg08film/score.py',
+  'frontend/public/course-graph-preview.html',
+  'mobile/icon-preview.png',
+  'frontend/mobile-hit-area-frame.html',
+  'frontend/mobile-hit-area-review.html',
+  'frontend/session-list-qa.html',
+  '.github/assets/chat.jpg',
+  '.github/assets/exam.png',
+  '.github/assets/graph.png',
+  '.github/assets/product-artifact-preview.png',
+  '.github/assets/product-artifacts.png',
+  '.github/assets/product-document-learning.png',
+  '.github/assets/product-graph-shelf.png',
+  '.github/assets/product-graph.png',
+  '.github/assets/product-learning-exercise.png',
+  '.github/assets/product-library.png',
+  '.github/assets/product-memory-report.png',
+  '.github/assets/product-review-center.png',
+  '.github/assets/product-workspace-home.png',
+]
+
 function repository(t) {
   const tempRoot = realpathSync(tmpdir())
   const directory = mkdtempSync(path.join(tempRoot, 'lg-git-hygiene-'))
@@ -48,12 +74,31 @@ test('rejects force-added output, logs, rotated logs, and temporary files', (t) 
   assert.ok(result.stderr.includes('backend/server.log.1'))
 })
 
+test('rejects force-added retired previews, demo generators, and unused screenshots', (t) => {
+  const repo = repository(t)
+  retiredLocalFiles.forEach(repo.write)
+  repo.add('--force', '--', ...retiredLocalFiles)
+  assert.deepEqual(ignoredTrackedFiles(repo.directory).sort(), [...retiredLocalFiles].sort())
+  const result = spawnSync(process.execPath, [checker], { cwd: repo.directory, encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.ok(result.stderr.includes('url-canvas/index.html'))
+  assert.ok(result.stderr.includes('.github/assets/product-library.png'))
+})
+
 test('keeps maintained sources, fixtures, generators, and lockfiles versioned', (t) => {
   const repo = repository(t)
   const files = [
-    'artifacts/lg08film/movie.py', 'artifacts/lg08film/native3.py',
-    'artifacts/lg08film/reel.py', 'artifacts/lg08film/score.py',
+    'frontend/scripts/build-code-trainer.mjs', 'frontend/scripts/fluent-emoji-assets.ts',
     'frontend/scripts/fixtures/composer-refresh.tsx',
+    'frontend/scripts/test-code-file-preview-browser.mjs', 'frontend/code-file-preview-qa.html',
+    'frontend/fluent-emoji-preview.html', 'frontend/src/dev/fluent-emoji-preview.tsx',
+    'frontend/graph-sidebar-qa.html', 'frontend/sidebar-navigation-qa.html',
+    '.github/assets/learngraph-readme-hero.png', '.github/assets/product-v07-workspace.png',
+    '.github/assets/product-graph-clean.png', '.github/assets/product-document-learning-clean.png',
+    '.github/assets/product-intellectual-ui.jpg', '.github/assets/product-voice.png',
+    '.github/assets/product-android-home.png', '.github/assets/product-codebase-walkthrough.gif',
+    '.github/assets/product-question-to-notes.gif', 'docs/site/library.png',
+    'docs/site/codebase.mp4', 'docs/site/question-to-notes.mp4',
     'backend/app/services/skill_local_probe.py',
     'desktop/macos/Runner/DebugProfile.entitlements',
     'runtime-libs/package.json', 'runtime-libs/package-lock.json', 'backend/uv.lock',
@@ -65,12 +110,14 @@ test('keeps maintained sources, fixtures, generators, and lockfiles versioned', 
 
 test('allows ignored output to remain on disk without entering Git', (t) => {
   const repo = repository(t)
-  repo.write('artifacts/local-check/results.json')
-  repo.write('logs/local.log')
+  const files = [...retiredLocalFiles, 'artifacts/local-check/results.json', 'logs/local.log']
+  files.forEach(repo.write)
   repo.add('--all')
   assert.deepEqual(ignoredTrackedFiles(repo.directory), [])
+  assert.deepEqual(execFileSync('git', ['ls-files', '-z'], { cwd: repo.directory, encoding: 'utf8' })
+    .split('\0').filter(Boolean), ['.gitignore'])
   const result = spawnSync(process.execPath, [checker], { cwd: repo.directory, encoding: 'utf8' })
   assert.equal(result.status, 0)
   assert.ok(result.stdout.includes('Git hygiene passed'))
-  assert.equal(readFileSync(path.join(repo.directory, 'logs/local.log'), 'utf8'), 'fixture\n')
+  for (const file of files) assert.equal(readFileSync(path.join(repo.directory, file), 'utf8'), 'fixture\n')
 })
