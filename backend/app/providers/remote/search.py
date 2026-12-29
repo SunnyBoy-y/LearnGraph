@@ -342,7 +342,7 @@ def _searchapi_query(query: str, permitted_domains: set[str]) -> str:
     return f"{query} ({' OR '.join(f'site:{site}' for site in sites)})"
 
 
-def _searchapi_result_url(value: Any) -> str | None:
+def _search_result_url(value: Any) -> str | None:
     if not isinstance(value, str) or len(value) > 4_000:
         return None
     try:
@@ -353,6 +353,34 @@ def _searchapi_result_url(value: Any) -> str | None:
     except ValueError:
         return None
     return parsed.geturl()
+
+
+def valid_context_key(key: str) -> bool:
+    return bool(key) and all("!" <= char <= "~" and char not in "$<>{}*" for char in key)
+
+
+def _context_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    results = payload.get("results")
+    if not isinstance(results, list):
+        raise SearchProviderResponseError("Search provider response has no results array")
+    rows = []
+    for item in results[:100]:
+        if not isinstance(item, dict):
+            continue
+        url = _search_result_url(item.get("url"))
+        title = item.get("title")
+        if not url or not isinstance(title, str) or not title.strip():
+            continue
+        highlights = item.get("highlights")
+        snippet = ""
+        if isinstance(highlights, list):
+            snippet = "\n".join(text.strip() for text in highlights if isinstance(text, str) and text.strip())
+        if not snippet and isinstance(item.get("description"), str):
+            snippet = item["description"]
+        rows.append({"title": title, "url": url, "snippet": snippet})
+    if results and not rows:
+        raise SearchProviderResponseError("Search provider response has no usable results")
+    return rows
 
 
 def _searchapi_redirect(url: str) -> bool:
@@ -381,7 +409,7 @@ def _searchapi_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     for item in raw_results[:100]:
         if not isinstance(item, dict):
             continue
-        url = _searchapi_result_url(item.get("link"))
+        url = _search_result_url(item.get("link"))
         title = item.get("title")
         if not url or not isinstance(title, str) or not title.strip():
             continue
@@ -423,8 +451,15 @@ class CloudSearchProvider:
             "firecrawl_search",
             "searchapi",
             "tinyfish_search",
+            "context_dev",
         }:
             raise ValueError("Unsupported cloud search provider type")
+        if provider_type == "context_dev":
+            if base_url.rstrip("/") != "https://api.context.dev/v1":
+                raise ValueError("Context.dev requires https://api.context.dev/v1")
+            api_key = api_key.strip()
+            if not valid_context_key(api_key):
+                raise ValueError("Context.dev requires a valid API key")
         if provider_type == "searchapi":
             api_key = api_key.strip()
             if not api_key or any(not "!" <= char <= "~" for char in api_key):
@@ -456,6 +491,11 @@ class CloudSearchProvider:
         return url
 
     def validate_search_query(self, query: str, *, allowed_domains: set[str] | None = None) -> None:
+        if self.provider_type == "context_dev":
+            if len(query) > 500:
+                raise SearchProviderQueryError("Shorten the query to 500 characters or fewer for Context.dev")
+            if allowed_domains and len(allowed_domains) > 100:
+                raise SearchProviderQueryError("Context.dev accepts at most 100 allowed domains")
         if self.provider_type == "searchapi":
             domains = {domain for value in (allowed_domains or set()) if (domain := normalize_domain(value))}
             self._searchapi_query_url(query, domains)
@@ -484,6 +524,13 @@ class CloudSearchProvider:
             url = self._searchapi_query_url(query, permitted_domains)
             headers["Authorization"] = f"Bearer {self.api_key}"
             body = None
+        elif self.provider_type == "context_dev":
+            self.validate_search_query(query, allowed_domains=permitted_domains)
+            headers["Authorization"] = f"Bearer {self.api_key}"
+            index: dict[str, Any] = {"id": "web", "highlights": {}}
+            if permitted_domains:
+                index["includeDomains"] = sorted(permitted_domains)
+            body.update({"index": index, "limit": max_results})
         elif self.provider_type == "tinyfish_search":
             # No count parameter: the result loop below caps the list.
             method = "GET"
@@ -517,9 +564,9 @@ class CloudSearchProvider:
             ) as client:
                 response = client.request(method, url, params=params, json=body)
         except httpx.TimeoutException as exc:
-            raise SearchProviderTimeout("Search provider timed out") from exc
+            raise SearchProviderTimeout("Search provider timed out") from (None if self.provider_type == "context_dev" else exc)
         except httpx.HTTPError as exc:
-            raise SearchProviderError("Search provider request failed") from exc
+            raise SearchProviderError("Search provider request failed") from (None if self.provider_type == "context_dev" else exc)
         if self.provider_type == "searchapi" and response.status_code == 414:
             raise SearchProviderQueryError(_SEARCHAPI_QUERY_TOO_LONG)
         if not response.is_success:
@@ -527,7 +574,7 @@ class CloudSearchProvider:
         try:
             return response.json()
         except ValueError as exc:
-            raise SearchProviderResponseError("Search provider returned non-JSON data") from exc
+            raise SearchProviderResponseError("Search provider returned non-JSON data") from (None if self.provider_type == "context_dev" else exc)
 
     def _resolve_searchapi_rows(
         self, rows: list[dict[str, Any]], deadline: float, *,
@@ -580,7 +627,7 @@ class CloudSearchProvider:
                         raise SearchProviderResponseError("SearchApi returned an invalid link-resolution response")
                     next_pending[key] = pending[key]
                     continue
-                destination = _searchapi_result_url(item.get("link"))
+                destination = _search_result_url(item.get("link"))
                 if destination and not _searchapi_redirect(destination):
                     ready[key] = {**pending[key], "url": destination,
                         "title": f"{pending[key]['title']} ({urlparse(destination).hostname})"}
@@ -620,6 +667,8 @@ class CloudSearchProvider:
         if self.provider_type == "brave_search":
             web = payload.get("web")
             raw_results = web.get("results") if isinstance(web, dict) else None
+        elif self.provider_type == "context_dev":
+            raw_results = _context_rows(payload)
         elif self.provider_type == "firecrawl_search":
             raw_results = payload.get("data")
             if isinstance(raw_results, dict):

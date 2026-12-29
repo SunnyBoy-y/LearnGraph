@@ -131,6 +131,7 @@ describe("composer preference restoration", () => {
   });
 
   it.each([
+    { type: "context_dev", search: true },
     { type: "searchapi", search: true }, { type: "unknown_search", search: false },
   ])("sends web_search=$search when the only search provider is $type", async ({ type, search }) => {
     const id = `agent-search-${type}`;

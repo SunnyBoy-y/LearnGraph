@@ -8,6 +8,7 @@
 
 import alibabaMark from "@/assets/brands/alibaba.svg";
 import anysearchMark from "@/assets/brands/anysearch.ico";
+import contextDevMark from "@/assets/brands/context-dev.png";
 import crawl4aiMark from "@/assets/brands/crawl4ai.ico";
 import exaMark from "@/assets/brands/exa.ico";
 import firecrawlMark from "@/assets/brands/firecrawl.ico";
@@ -49,6 +50,7 @@ const BRAND_ICONS: Record<string, string> = {
   baidu: baiduMark,
   brave: braveMark,
   bytedance: bytedanceMark,
+  context_dev: contextDevMark,
   crawl4ai: crawl4aiMark,
   deepseek: deepseekMark,
   exa: exaMark,

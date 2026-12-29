@@ -797,7 +797,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 const supportsProbe = providerSpec?.supports_probe === true;
                 // Balance covers DeepSeek plus every origin with a verified
                 // key-based balance endpoint and one-api style relay stations.
-                const supportsBalance = providerSupportsBalance(provider);
+                const supportsBalance = provider.provider_type !== "context_dev" && providerSupportsBalance(provider);
                 const customBalanceEnabled =
                   providerBalanceQueryConfig(provider)?.enabled ?? false;
                 const customBalanceLast = customBalanceEnabled
@@ -1359,7 +1359,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                               : translateUi("查询余额", "Query balance")}
                           </Button>
                         ) : null}
-                        {!isModelProvider && provider.provider_type !== "local_mock" ? (
+                        {!isModelProvider && provider.provider_type !== "local_mock" && provider.provider_type !== "context_dev" ? (
                           <Button
                             onClick={() => setBalanceQueryTarget(provider)}
                             size="xs"
@@ -1386,7 +1386,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                             {translateUi("供应商配置", "Provider settings")}
                           </Button>
                         ) : null}
-                        {!isModelProvider && providerSpec?.requires_base_url ? (
+                        {!isModelProvider && providerSpec?.requires_base_url && provider.provider_type !== "context_dev" ? (
                           <Button
                             disabled={updateEndpoint.isPending}
                             onClick={() => {
