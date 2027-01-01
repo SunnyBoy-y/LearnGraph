@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const packageBin = process.env.PATH.split(path.delimiter).find(dir => fs.existsSync(path.resolve(dir, '../playwright/package.json')));
 if (!packageBin) throw new Error('Run with npx --package=playwright -c "node scripts/qa-graph-rail-overview.cjs"');
 const { chromium } = require(path.resolve(packageBin, '../playwright'));
+const output = path.resolve(__dirname, '../doc/graph-rail/previews');
+fs.mkdirSync(output, { recursive: true });
 const baseURL = process.env.GRAPH_QA_URL || 'http://127.0.0.1:5201';
 
 (async () => {
@@ -73,7 +75,7 @@ const baseURL = process.env.GRAPH_QA_URL || 'http://127.0.0.1:5201';
       await page.getByRole('menuitem', { name: '编辑节点' }).waitFor();
       audits.push(await audit('expanded'));
       await page.keyboard.press('Escape');
-      if (count === 12) await page.screenshot({ path: 'docs/graph-rail-full-overview-qa.png' });
+      if (count === 12) await page.screenshot({ path: path.join(output, 'graph-rail-full-overview-qa.png') });
       assert.deepEqual(errors, []);
       console.log('GRAPH_RAIL_OVERVIEW', JSON.stringify({ pass: true, nodes: count + 1, canvas: rect, allNodesInside: true, previewPreservesCamera: true, bindingUnchanged: true, audits }));
       await page.close();

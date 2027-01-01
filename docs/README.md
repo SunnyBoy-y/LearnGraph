@@ -31,6 +31,8 @@
 
 维护入口：[系统架构](learngraph-architecture.html) · [模块依赖](code-governance/dependency-map.md)。
 
+知识图谱：[侧栏导航](graph-sidebar-navigation.md) · [图谱导入与导出](graph-import-export.md)。
+
 ## Full-duplex Voice Agent
 
 全双工通话的实时识别使用 DashScope。播报可选择火山引擎云端 TTS，或在支持的浏览器使用系统语音或本地 Kokoro。浏览器合成无需火山引擎 TTS 密钥，仍需配置实时识别与对话模型。详见[浏览器语音合成说明](voice/browser-tts.md)。

@@ -155,27 +155,30 @@ temp/
 /trace*.zip
 /playwright*.zip
 
-# Browser/Computer Use scratch snapshots exported at the repository root
-/after-*.yaml
-/cleanup-*.yaml
-/docx-*.yaml
-/final-*.yaml
-/preview-*.yaml
-/register*.yaml
-/sources-*.yaml
-/storage-migration-*.yaml
-/three-files.yaml
-/workspace-*.yaml
+# Use private directories instead of enumerating local tasks or filenames.
+# doc/ is private. docs/ is the public GitHub Pages source.
+doc/
+/artifacts/
+/inputs/
+/.worktrees/
+/image/
+/blog-output/
+/url-canvas/
+/tmp-*/
+audit/
+audits/
+.pytest-tmp*/
 
-# Test sources and fixtures are versioned. Keep machine-specific browser
-# probes and generated verification reports local; caches/output stay ignored above.
-/frontend/e2e/
-/frontend/playwright.config.*
-/frontend/link-preview.html
-/frontend/src/link-preview.tsx
+# Guard against misplaced local output. Public site media belongs in docs/site/.
+/docs/**/previews/
+/docs/**/drafts/
+/docs/**/artifacts/
 /docs/*.visual-check.*
-**/.pytest-tmp*/
-/backend/tests/regression-repairs-cases.json
+/docs/*-qa.json
+/docs/*.png
+/docs/*.jpg
+/docs/*.jpeg
+/docs/*.webp
 
 # Local editor, operating-system, and agent state
 .idea/
@@ -191,64 +194,13 @@ temp/
 Thumbs.db
 Desktop.ini
 
-# Internal design and development material is retained locally, not published
+# Local collaboration instructions
 /Agents.md
 /AGENTS.md
 /agent.md
-/IMPLEMENTATION_TODO.md
 /backend/docs/
-/frontend/README.md
-/backend/README.md
-/image/
-/doc/
-**/doc/
-# Developer documentation in docs/ is versioned; local working notes stay in doc/.
-/ROADMAP.md
 
-# Local development drafts, audits, prototypes, and acceptance reports
-/docs/artifact-pages-design.md
-/docs/artifacts-before-after.html
-/docs/bookshelf-design-review.md
-/docs/chat-canvas-rail-comparison.html
-/docs/chat-canvas-rail-comparison.svg
-/docs/chat-route-recovery.md
-/docs/code-governance/architecture-audit.md
-/docs/code-governance/duplication-report.md
-/docs/code-governance/large-files.md
-/docs/code-governance/refactoring-changelog.md
-/docs/code-governance/refactoring-roadmap.md
-/docs/composer-plus-before-after.html
-/docs/database-parity-audit-2026-11-12.md
-/docs/frontend-desktop-ui-fixes-2026-11-11.md
-/docs/graph-learning-frontend-design.md
-/docs/graph-learning-production-pipeline.md
-/docs/graph-learning-upgrade-design.md
-/docs/graph-learning-upgrade-prototype.html
-/docs/graph-sidebar-verification.md
-/docs/learning-package-retirement.md
-/docs/learning-resources-workspace-preview.html
-/docs/max-thinking-effort-2026-11-12.md
-/docs/model-catalog-audit-2026-11-11.md
-/docs/model-catalog-fixes-2026-11-11.md
-/docs/node-learning-implementation.md
-/docs/notification-qa.json
-/docs/postgresql-redis-migration-assessment-2026-09-18.md
-/docs/prompt-automation-design.md
-/docs/sandboxd-migration-plan.md
-/docs/sandboxd-migration-todo.md
-/docs/schedules-qa.json
-/docs/session-list-performance.md
-/docs/toast-design-review.svg
-/docs/turn-prompt-policy.md
-/docs/voice/full-duplex-acceptance-2026-10-21.md
-/docs/voice/production-information-acceptance-2026-10-21.md
-/docs/voice/task-rounds-acceptance-2026-10-21.md
-
-# Audit records and one-off verification/smoke/debug scripts are retained locally, not published
-/audit/
-/audits/
-**/audit/
-**/audits/
+# Legacy local probes and one-off patches outside the private directories.
 /backend/scripts/*_smoke*.*
 /backend/scripts/smoke_*.*
 /backend/scripts/*_debug*.*
@@ -256,33 +208,21 @@ Desktop.ini
 /backend/scripts/run_*_probes*.*
 /backend/scripts/run_*_tests*.*
 /backend/scripts/verify-*.ps1
-/backend/scripts/verify_sandbox*.py
-/backend/scripts/verify_*_web_fetch_e2e.py
-/backend/scripts/run_sandbox_egress_proxy.py
-backend/sandbox/.spec-test.json
 .spec-test.json
-
-# 一次性本地验证 / 诊断脚本与临时补丁脚手架（只留本地，不入库）
-# 注：backend/app/ 下的产品代码永不在此列（如 backend/app/voice/embedded_ice.py 属于产品代码，应正常提交）
 /backend/verify_*.py
 /backend/tmp_*.py
 /_seed_*.py
-/tmp-*/
 /scripts-patch/
 /tools/patch_*.py
-/tools/fix_chat_final_boundary.py
-/tools/verify_chat_final_boundary.py
+/backend/scripts/apply_*.py
+/backend/scripts/patch_*.py
+/backend/scripts/*_phase*.json
+/backend/repro_*.py
 
-# Retired browser diagnostics contained a session token in old commits.
-# Keep any local copies out of new commits; historical commits stay intact.
-/scripts/timeline-usage.mjs
-/scripts/run-batch.mjs
-/scripts/deep-pages.mjs
-/scripts/dump-usage.mjs
-/scripts/dump-usage2.mjs
-
-# Blog deliverables (engineering retrospective series) — generated output, kept local
-/blog-output/
+# Retired local browser diagnostics can contain credentials.
+/scripts/*-usage*.mjs
+/scripts/*-pages.mjs
+/scripts/run-*.mjs
 
 # Docker 自托管备份产物（含主密钥，等同敏感数据）— 由 scripts/docker-update.sh 生成
 /backups/
@@ -296,40 +236,23 @@ backend/sandbox/.spec-test.json
 
 # Local frontend previews, demonstrations, probes, and their recorded data.
 # Production components and maintained tests remain versioned.
+/frontend/e2e/
+/frontend/playwright.config.*
+/frontend/tests-orphaned/
 /frontend/src/dev/*
 !/frontend/src/dev/fluent-emoji-preview.tsx
 /frontend/src/previews/
+/frontend/previews/
 /frontend/*-preview.html
 !/frontend/fluent-emoji-preview.html
-/frontend/code-trainer.html
-/frontend/memory-deletion.html
-/frontend/stream-ui.html
-/frontend/rnnoise-live*
-/frontend/rnnoise-preview.*
-/frontend/rnnoise-priority-probe.js
-/frontend/public/ui-input-events.json
-/frontend/public/ui-input-live-events.json
-/frontend/scripts/test-code-trainer-browser.mjs
-/frontend/scripts/test-code-trainer-editor-browser.mjs
-/frontend/scripts/test-code-trainer-live.mjs
-/frontend/scripts/test-rich-response-browser.mjs
-/frontend/FIRST FILE CONTENT
-/frontend/SECOND FILE CONTENT
-/frontend/previews/
+/frontend/*-frame.html
+/frontend/*-review.html
+/frontend/*-list-qa.html
+/frontend/*-probe.js
+/frontend/public/*-preview.html
+/frontend/public/*-events.json
+/mobile/*-preview.png
 
-# Local visual acceptance evidence (screenshots, browser checks, build logs) stays local.
-/docs/previews/
-
-# Applied one-shot source patches and machine/account-specific diagnostics.
-/backend/scripts/apply_*.py
-/backend/scripts/patch_*.py
-/backend/scripts/harness_repairs_phase*.json
-/backend/scripts/normalize_patch_literals.py
-/backend/scripts/run_memory_background_patch.py
-/backend/scripts/fix_transcription_model_id.py
-/backend/scripts/seed_native_billing_verification.py
-/backend/repro_*.py
-/backend/repair_non_dashscope_capabilities.py
 /backend/scripts/verify_*
 # Maintained offline regression suites and CI package checks are not scratch files.
 !/backend/scripts/verify_asr_filler.py
@@ -340,41 +263,19 @@ backend/sandbox/.spec-test.json
 !/backend/scripts/verify_voice_owner_lease.py
 !/backend/scripts/verify_voice_runtime_migration.py
 
-# Local visual acceptance evidence; retain developer docs and architecture vectors.
-/docs/*.png
-/docs/*.jpg
-/docs/*.jpeg
-/docs/*.webp
-/frontend/tests-orphaned/
-
 # Generated offline runtime library static assets (built from runtime-libs/package-lock.json).
 /runtime-libs/*
 !/runtime-libs/package.json
 !/runtime-libs/package-lock.json
 
-# Local evidence, retired demo generators, and input material stay out of Git.
-/artifacts/
-/inputs/
-/url-canvas/
-
-# Retired standalone previews; maintained QA fixtures remain versioned.
-/frontend/public/course-graph-preview.html
-/frontend/mobile-hit-area-frame.html
-/frontend/mobile-hit-area-review.html
-/frontend/session-list-qa.html
-/mobile/icon-preview.png
-
-# Unreferenced README screenshots; keep currently linked product and site media.
-/.github/assets/chat.jpg
-/.github/assets/exam.png
-/.github/assets/graph.png
-/.github/assets/product-artifact-preview.png
-/.github/assets/product-artifacts.png
-/.github/assets/product-document-learning.png
-/.github/assets/product-graph-shelf.png
-/.github/assets/product-graph.png
-/.github/assets/product-learning-exercise.png
-/.github/assets/product-library.png
-/.github/assets/product-memory-report.png
-/.github/assets/product-review-center.png
-/.github/assets/product-workspace-home.png
+# Only reviewed README screenshots belong alongside the public media.
+/.github/assets/*.png
+/.github/assets/*.jpg
+/.github/assets/*.jpeg
+!/.github/assets/learngraph-readme-hero.png
+!/.github/assets/product-android-home.png
+!/.github/assets/product-document-learning-clean.png
+!/.github/assets/product-graph-clean.png
+!/.github/assets/product-intellectual-ui.jpg
+!/.github/assets/product-v07-workspace.png
+!/.github/assets/product-voice.png

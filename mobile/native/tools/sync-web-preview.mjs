@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { collectGeometry, svgNodeToPath } from './sync-web-icons.mjs'
 
-const preview = fileURLToPath(new URL('../../../docs/previews/native-mobile-before-after.html', import.meta.url))
+const preview = fileURLToPath(new URL('../../../doc/native-mobile/previews/native-mobile-before-after.html', import.meta.url))
 const { shapes } = await collectGeometry()
 const { __iconNode } = await import('../../../frontend/node_modules/lucide-react/dist/esm/icons/sparkles.mjs')
 shapes.Sparkles = __iconNode.map(svgNodeToPath)

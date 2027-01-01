@@ -14,7 +14,8 @@ const page = await context.newPage()
 const errors = []
 page.on('pageerror', error => errors.push(error.message))
 page.setDefaultTimeout(15000)
-const output = path.resolve(import.meta.dirname, '../../docs')
+const output = path.resolve(import.meta.dirname, '../../doc/notifications/previews')
+fs.mkdirSync(output, { recursive: true })
 const report = { cases: [], screenshots: [], pageErrors: errors }
 const notices = page.locator('[data-sonner-toast]:not([data-removed="true"])')
 const click = label => page.getByRole('button', { name: label, exact: true }).click()

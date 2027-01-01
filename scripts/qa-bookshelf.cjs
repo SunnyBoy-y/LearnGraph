@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const packageBin = process.env.PATH.split(path.delimiter).find(dir => fs.existsSync(path.resolve(dir, '../playwright/package.json')));
 if (!packageBin) throw new Error('Run with npx --package=playwright -c "node scripts/qa-bookshelf.cjs"');
 const { chromium } = require(path.resolve(packageBin, '../playwright'));
+const output = path.resolve(__dirname, '../doc/bookshelf/previews');
+fs.mkdirSync(output, { recursive: true });
 const baseURL = process.env.GRAPH_QA_URL || 'http://127.0.0.1:5201';
 
 (async () => {
@@ -107,12 +109,12 @@ const baseURL = process.env.GRAPH_QA_URL || 'http://127.0.0.1:5201';
       widths.push(bounds);
     }
     await page.evaluate(() => document.querySelector('.workspace-shell').style.setProperty('--rail-width', '360px'));
-    await page.screenshot({ path: 'docs/bookshelf-light-qa.png' });
+    await page.screenshot({ path: path.join(output, 'bookshelf-light-qa.png') });
     await page.evaluate(async () => {
       const { applyAppearance } = await import('/src/lib/appearance.ts');
       applyAppearance({ theme: 'dark', colorTheme: 'ocean' }, false);
     });
-    await page.screenshot({ path: 'docs/bookshelf-dark-qa.png' });
+    await page.screenshot({ path: path.join(output, 'bookshelf-dark-qa.png') });
     await shelf.getByRole('button', { name: '收起列表' }).click();
     assert.equal(await rows.count(), 6);
     await audit('collapsed');

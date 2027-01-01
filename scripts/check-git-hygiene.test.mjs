@@ -59,6 +59,36 @@ function repository(t) {
   }
 }
 
+test('keeps private work out of Git while allowing public developer docs and reusable fixtures', (t) => {
+  const repo = repository(t)
+  const local = [
+    'doc/topic/plan.md', 'doc/topic/previews/index.html', 'doc/topic/previews/01.png',
+    'doc/topic/previews/demo.mp4', 'doc/topic/notes.json', 'doc/other/README.md',
+    'artifacts/topic/probe.py', 'artifacts/topic/report.json', '.worktrees/local/src/main.ts',
+    'docs/previews/topic/index.html', 'docs/section/drafts/notes.md',
+    'docs/section/artifacts/results.json', 'docs/screen-qa.json', 'docs/screenshot.png',
+  ]
+  const maintained = [
+    'docs/README.md', 'docs/section/guide.md', 'docs/guide.html', 'docs/site/guide.png',
+    'docs/site/guide.webp', 'frontend/scripts/fixtures/topic.html', 'backend/tests/test_topic.py',
+  ]
+  local.forEach(repo.write)
+  maintained.forEach(repo.write)
+  repo.add('--all')
+  const staged = execFileSync('git', ['ls-files', '-z'], { cwd: repo.directory, encoding: 'utf8' })
+  assert.deepEqual(staged.split('\0').filter(Boolean).sort(), ['.gitignore', ...maintained].sort())
+  repo.add('--force', '--', ...local)
+  assert.deepEqual(ignoredTrackedFiles(repo.directory).sort(), [...local].sort())
+})
+
+test('does not enumerate private documents or captures in shared ignore rules', () => {
+  for (const line of ignoreRules.split(/\r?\n/)) {
+    const rule = line.trim()
+    if (!rule.startsWith('/docs/') && !rule.startsWith('/doc/') && !rule.startsWith('/artifacts/')) continue
+    assert.ok(rule.endsWith('/') || rule.includes('*'), `Use a directory or output category: ${rule}`)
+  }
+})
+
 test('rejects force-added output, logs, rotated logs, and temporary files', (t) => {
   const repo = repository(t)
   const files = [

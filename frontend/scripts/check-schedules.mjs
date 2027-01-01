@@ -97,7 +97,8 @@ await page.route('**/api/v1/**', route => {
   else if (endpoint === '/scheduled-tasks/trigger-catalog') data = { event_types: ['file.upload'], condition_paths: [], operators: [], modes: [] };
   return json(data);
 });
-const output = path.resolve(import.meta.dirname, '../../docs');
+const output = path.resolve(import.meta.dirname, '../../doc/schedules/previews');
+fs.mkdirSync(output, { recursive: true });
 const screenshot = async name => {
   const file = path.join(output, name);
   await page.screenshot({ path: file, fullPage: true });
