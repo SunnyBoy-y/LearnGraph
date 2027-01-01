@@ -169,6 +169,20 @@ def test_file_roundtrip(config):
     assert deleted.status_code == 204
 
 
+def test_file_boundary_spools_and_rejects_incomplete_writes(config, monkeypatch, runtime):
+    monkeypatch.setattr('sandboxd.api.FILE_MEMORY_LIMIT', 64)
+    client = _client(config, runtime)
+    sandbox_id = client.post('/v1/sandboxes', json=_create_payload(), headers=_headers()).json()['sandbox_id']
+    url = f'/v1/sandboxes/{sandbox_id}/files?path=inputs/test.bin'
+    content = b'x' * config.max_file_bytes
+    assert client.put(url, content=content, headers=_headers()).status_code == 204
+    for length in [1, 5]:
+        assert client.put(url, content=b'bad', headers=_headers(**{'Content-Length': str(length)})).status_code == 400
+    response = client.get(url, headers=_headers())
+    assert response.content == content
+    assert int(response.headers['content-length']) == config.max_file_bytes
+
+
 def test_file_too_large_rejected(config):
     client = _client(config)
     created = client.post("/v1/sandboxes", json=_create_payload(), headers=_headers())

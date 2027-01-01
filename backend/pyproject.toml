@@ -24,7 +24,8 @@ dependencies = [
   "jsonschema>=4.23,<5",
   "pypdf>=5,<7",
   "xlrd>=2.0.2,<3",
-  "pillow>=10,<12",
+  "pillow>=11.3,<12",
+  "pillow-heif==1.8.1",
   # Pure-Python HTML→Markdown main-text extraction. Used by the sandbox
   # web_fetch task (and its unit tests) to turn untrusted HTML into inert
   # Markdown before it ever reaches the host.

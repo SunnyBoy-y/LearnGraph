@@ -13,14 +13,13 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial, wraps
-from io import BytesIO
 from itertools import count
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Lock, Thread
 from typing import Any
 from uuid import uuid4
 
-from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, func, select, tuple_
 from app.services.timeline_page import TimelinePageSource
 from sqlalchemy.exc import IntegrityError
@@ -159,17 +158,24 @@ from app.services.file_references import FileReferenceService
 from app.services.genui_sources import source_reference_hint
 from app.services.document_learning import DocumentLearningService
 from app.services.agent_runtime import AgentToolRuntime
+from app.services import chat_images
 from app.services.chat_attachment_policy import (
+    RASTER_IMAGE_MIMES,
     classify_non_agent_attachment,
     file_extension,
     is_audio_attachment,
     is_image_attachment as policy_is_image_attachment,
     is_inline_text_attachment,
+    is_raster_image_candidate,
     is_special_binary_attachment,
     is_video_attachment as policy_is_video_attachment,
     non_agent_attachment_error,
 )
-from app.providers.remote.media_input import HOSTED_VIDEO_FORMATS, native_audio_format, video_transport, video_turn
+from app.providers.remote.media_input import (
+    HOSTED_VIDEO_FORMATS, audio_transport, inline_media_budget, native_audio_format,
+    av_transfer_limit, video_transport, video_turn,
+)
+from app.providers.media_preparation import MediaPreparationError, prepare_chat_media
 from app.services.document_parsers import LOCAL_TEXT_EXTENSIONS
 from app.services.session_workspace import SessionWorkspaceService
 from app.services.session_titles import (
@@ -216,6 +222,7 @@ from app.services.chat_generation_lock import (
 )
 from app.services.chat_provider_errors import (
     _is_native_image_input_unsupported,
+    is_image_payload_rejection,
     _jittered_delay,
     _provider_stream_error_payload,
     _record_retry_attempt_trace,
@@ -282,29 +289,15 @@ _SEARCH_QUERY_LEAD_PREFIXES = (
     "如何",
     "怎么",
 )
-MULTIMODAL_IMAGE_MIME_TYPES = {
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-}
 # Keep the body below the common remote model attachment limits and, more
 # importantly, avoid turning an otherwise bounded chat request into a huge
 # base64 payload.  The original object remains in configured object storage.
-# 32 MiB keeps scanned pages and phone photos inside one request; anything
-# larger belongs in the Agent sandbox rather than in a base64 chat payload.
-MULTIMODAL_IMAGE_MAX_BYTES = 32 * 1024 * 1024
+MULTIMODAL_IMAGE_MAX_BYTES = chat_images.PROVIDER_LIMIT
 MULTIMODAL_IMAGE_REENCODE_BYTES = 2 * 1024 * 1024
 MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES = 36 * 1024 * 1024
 # Pillow decodes the whole bitmap to verify it, so this ceiling is a host-memory
 # guard as much as a model-input guard: 80 MP is roughly 320 MB of decoded RGBA.
 MULTIMODAL_IMAGE_MAX_PIXELS = 80_000_000
-MULTIMODAL_IMAGE_FORMAT_MIME_TYPES = {
-    "PNG": "image/png",
-    "JPEG": "image/jpeg",
-    "WEBP": "image/webp",
-    "GIF": "image/gif",
-}
 MULTIMODAL_VIDEO_MIME_TYPES = {
     "video/mp4",
     "video/quicktime",
@@ -314,9 +307,7 @@ MULTIMODAL_VIDEO_MIME_TYPES = {
     "video/x-flv",
     "video/x-ms-wmv",
 }
-# Transport ceiling for videos that are actually handed to (or described by)
-# a model. The attachment itself may be as large as max_upload_bytes; a larger
-# video, or a model without video understanding, goes to the Agent sandbox.
+# These are transfer-copy ceilings, independent of the original upload limit.
 MULTIMODAL_VIDEO_MAX_BYTES = 100 * 1024 * 1024
 MULTIMODAL_AUDIO_MAX_BYTES = 25 * 1024 * 1024
 
@@ -753,13 +744,14 @@ class ChatService:
     def _ensure_non_agent_attachments_ready(
         self,
         attached_files: list[FileRecord],
+        *, force_transcript: bool = False,
     ) -> list[tuple[FileRecord, AudioTranscription]]:
         """Validate fast/thinking attachments and auto-run ASR for audio (D-082)."""
 
         asr_available = self._asr_available()
         audio_transcripts: list[tuple[FileRecord, AudioTranscription]] = []
         for file in attached_files:
-            if self._native_audio_format(file) and file.size_bytes <= MULTIMODAL_AUDIO_MAX_BYTES:
+            if not force_transcript and self._can_prepare_audio(file):
                 continue
             classification = classify_non_agent_attachment(
                 file,
@@ -847,81 +839,22 @@ class ChatService:
             + "\n".join(lines)
         )
 
-    @staticmethod
-    def _is_multimodal_image(file: FileRecord) -> bool:
-        return file.mime_type.casefold().split(";", 1)[0].strip() in MULTIMODAL_IMAGE_MIME_TYPES
+    _is_multimodal_image = staticmethod(is_raster_image_candidate)
+
+    def _model_image_files(self, files: list[FileRecord]) -> list[FileRecord]:
+        # Agent tools handle non-raster originals. In a mixed non-agent batch,
+        # keep every position so even an unsupported item gets a visible notice.
+        predicate = self._is_multimodal_image if getattr(self, "_active_agent_mode_enabled", False) else self._is_image_attachment
+        return [file for file in files if predicate(file)]
 
     @staticmethod
     def _prepare_multimodal_image(file: FileRecord, content: bytes) -> tuple[str, bytes]:
-        """Validate provider input and reduce very large JPEGs during decoding."""
-        expected_mime = file.mime_type.casefold().split(";", 1)[0].strip()
-        try:
-            with Image.open(BytesIO(content)) as image:
-                detected_mime = MULTIMODAL_IMAGE_FORMAT_MIME_TYPES.get(
-                    (image.format or "").upper()
-                )
-                width, height = image.size
-                if detected_mime is None or min(width, height) < 1:
-                    raise ValueError("unsupported image")
-                if detected_mime != expected_mime:
-                    raise AppError(
-                        415, "image_attachment_mime_mismatch",
-                        "The uploaded image bytes do not match the declared MIME type",
-                        {"file_id": file.id, "declared_mime_type": expected_mime},
-                    )
-                image.verify()
-            with Image.open(BytesIO(content)) as image:
-                if width * height > MULTIMODAL_IMAGE_MAX_PIXELS:
-                    # Ask libjpeg for a reduced raster before allocating any pixels.
-                    # Keep Pillow's decompression bomb check and reject unsupported decoders.
-                    if image.format == "JPEG":
-                        image.draft("RGB", (max(1, width // 4), max(1, height // 4)))
-                    if image.width * image.height > MULTIMODAL_IMAGE_MAX_PIXELS:
-                        raise Image.DecompressionBombError("Image cannot be reduced safely")
-                    image.load()
-                    preview = ImageOps.exif_transpose(image).convert("RGB")
-                    preview.thumbnail((4096, 4096), Image.Resampling.LANCZOS)
-                    buffer = BytesIO()
-                    preview.save(buffer, format="JPEG", quality=92)
-                    content = buffer.getvalue()
-                elif len(content) > MULTIMODAL_IMAGE_REENCODE_BYTES and detected_mime != "image/gif":
-                    # Re-encode large images (e.g. Android Motion Photos MVIMG_*.jpg
-                    # with embedded MP4 trailers) so base64 payloads stay compact.
-                    image.load()
-                    transposed = ImageOps.exif_transpose(image)
-                    transposed.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
-                    buffer = BytesIO()
-                    has_alpha = transposed.mode in {"RGBA", "LA"} or (
-                        transposed.mode == "P" and "transparency" in transposed.info
-                    )
-                    if detected_mime == "image/png" and has_alpha:
-                        transposed.save(buffer, format="PNG", optimize=True)
-                        out_mime = "image/png"
-                    elif detected_mime == "image/webp":
-                        transposed.save(buffer, format="WEBP", quality=85)
-                        out_mime = "image/webp"
-                    else:
-                        transposed.convert("RGB").save(buffer, format="JPEG", quality=85, optimize=True)
-                        out_mime = "image/jpeg"
-                    reencoded = buffer.getvalue()
-                    if len(reencoded) < len(content):
-                        content = reencoded
-                        detected_mime = out_mime
-                else:
-                    image.load()
-        except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-            raise AppError(
-                413, "image_attachment_too_large",
-                f"图片 {file.original_name} 分辨率过高，请缩小到 8000 万像素以内后重试。",
-                {"file_id": file.id, "max_pixels": MULTIMODAL_IMAGE_MAX_PIXELS},
-            ) from exc
-        except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
-            raise AppError(
-                415, "invalid_image_attachment",
-                f"图片 {file.original_name} 无法解码，请重新导出后上传。",
-                {"file_id": file.id},
-            ) from exc
-        return detected_mime, content
+        """Return the MIME of the validated provider copy, leaving the upload intact."""
+        prepared = chat_images.prepare_image(
+            file, content, max_pixels=MULTIMODAL_IMAGE_MAX_PIXELS,
+            reencode_bytes=MULTIMODAL_IMAGE_REENCODE_BYTES,
+        )
+        return prepared.mime, prepared.content
 
     def _seed_agent_workspace_inputs(
         self,
@@ -935,16 +868,15 @@ class ChatService:
         Falls back to SessionWorkspaceService when sandbox tools are disabled.
         """
 
-        # Image-like attachments whose bytes cannot become direct image input
-        # (TIFF/SVG/BMP/…) are materialized too, so sandbox tools can convert or
-        # inspect them instead of the attachment silently doing nothing.
+        # Preserve access to non-native originals (e.g. all pages of a TIFF)
+        # even if a compact image preview is also sent to the model.
         seedable = [
             file
             for file in files
             if file.storage_status == "stored"
             and (
                 not self._is_image_attachment(file)
-                or not self._is_multimodal_image(file)
+                or (file.mime_type or "").partition(";")[0].strip().casefold() not in chat_images.DIRECT_FORMATS.values()
             )
         ]
         if not seedable:
@@ -1047,11 +979,15 @@ class ChatService:
                 "image_input_mode": getattr(provider, "image_input_mode", None) or "auto",
             }
         model_id = str(getattr(provider, "model_id", "") or "")
-        return resolve_image_input_mode(
+        mode = resolve_image_input_mode(
             capabilities,
             model_id,
             vision_available=self._vision_available(),
         )
+        if (mode == "native" and (capabilities.get("image_input_mode") or "auto") == "auto"
+                and not getattr(provider, "supports_structured_chat", False) and self._vision_available()):
+            return "external_vision"
+        return mode
 
     def _require_image_input_path(self, image_files: list[FileRecord]) -> str:
         if not image_files:
@@ -1064,14 +1000,14 @@ class ChatService:
                 raise AppError(
                     409,
                     "vision_provider_unavailable",
-                    "No enabled vision provider is available to describe image attachments",
+                    "工作区没有可用的视觉助手，请切换到支持图片的模型。",
                     {"provider_id": getattr(self.vision_provider, "provider_id", None)},
                 )
             return mode
         raise AppError(
             409,
             "model_image_input_unsupported",
-            "The selected model has no native image input and no vision companion is configured",
+            "当前模型的输入配置无法读取图片。可以切换到支持图片的模型，或启用视觉助手。",
             {
                 "provider_id": self.model_provider.provider_id,
                 "vision_available": self._vision_available(),
@@ -1136,94 +1072,47 @@ class ChatService:
             return
         # Resolve native vs companion before the stream starts so the client gets
         # a typed 409 rather than a mid-stream provider failure.
-        route = self._require_video_input_path(video_files)
-        destination = self.model_provider if route == "native" else self.vision_provider
-        formats = HOSTED_VIDEO_FORMATS if video_transport(destination) == "hosted" else MULTIMODAL_VIDEO_MIME_TYPES
-        oversized = [
-            file.id
-            for file in video_files
-            if file.size_bytes > MULTIMODAL_VIDEO_MAX_BYTES
-        ]
-        if oversized:
-            raise AppError(
-                413,
-                "video_attachment_too_large",
-                "视频附件超过直传上限（100 MiB）。请切换到智能体模式用沙箱分析，"
-                "或压缩后重试。",
-                {
-                    "file_ids": oversized,
-                    "max_bytes": MULTIMODAL_VIDEO_MAX_BYTES,
-                    "suggested_response_mode": "agentic",
-                },
-            )
-        unsupported_mime = [
-            file.id
-            for file in video_files
-            if (file.mime_type or "").casefold().split(";", 1)[0].strip()
-            not in formats
-        ]
-        if unsupported_mime:
-            raise AppError(
-                415,
-                "unsupported_video_attachment",
-                "该视频格式无法直接传给模型；请切换到智能体模式，沙箱可以处理更多格式。",
-                {
-                    "file_ids": unsupported_mime,
-                    "suggested_response_mode": "agentic",
-                },
-            )
+        self._require_video_input_path(video_files)
 
-    def _image_input_parts(self, files: list[FileRecord]) -> list[dict]:
-        image_files = [file for file in files if self._is_multimodal_image(file)]
+    def _image_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int | None = None) -> list[dict]:
+        image_files = self._model_image_files(files)
         if not image_files:
             return []
         storage = object_storage_provider(self.db, self.workspace_id, get_settings())
         parts: list[dict] = []
-        for file in image_files:
-            if file.storage_status != "stored":
-                raise AppError(
-                    409,
-                    "image_attachment_unavailable",
-                    "The image attachment is not available in object storage",
-                    {"file_id": file.id},
-                )
-            if file.size_bytes > MULTIMODAL_IMAGE_MAX_BYTES:
-                raise AppError(
-                    413,
-                    "image_attachment_too_large",
-                    "Image attachments must be 32 MiB or smaller for direct model input",
-                    {"file_id": file.id, "max_bytes": MULTIMODAL_IMAGE_MAX_BYTES},
-                )
+        remaining = MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES if max_encoded_bytes is None else max_encoded_bytes
+        first_error = None
+        for index, file in enumerate(image_files, 1):
+            # Reserve a fair share for later images, including data URL and base64 padding.
+            budget = (remaining // (len(image_files) - index + 1) - 32) // 4 * 3
             try:
-                content = storage.read_bytes(
-                    file.object_key,
-                    limit_bytes=MULTIMODAL_IMAGE_MAX_BYTES,
+                prepared = chat_images.prepare_image(
+                    file, chat_images.read_original(storage, file),
+                    max_pixels=MULTIMODAL_IMAGE_MAX_PIXELS,
+                    max_bytes=min(budget, MULTIMODAL_IMAGE_MAX_BYTES, chat_images.PROVIDER_LIMIT),
+                    reencode_bytes=MULTIMODAL_IMAGE_REENCODE_BYTES,
                 )
             except AppError as exc:
-                raise AppError(
-                    409,
-                    "image_attachment_unavailable",
-                    "The image attachment could not be read from object storage",
-                    {"file_id": file.id},
-                ) from exc
-            if len(content) > MULTIMODAL_IMAGE_MAX_BYTES:
-                raise AppError(
-                    413,
-                    "image_attachment_too_large",
-                    "Image attachments must be 32 MiB or smaller for direct model input",
-                    {"file_id": file.id, "max_bytes": MULTIMODAL_IMAGE_MAX_BYTES},
-                )
-            mime_type, content = self._prepare_multimodal_image(file, content)
-            encoded = base64.b64encode(content).decode("ascii")
+                if exc.code not in {"invalid_image_attachment", "image_attachment_too_large", "image_attachment_unavailable"}:
+                    raise
+                # Do not retain a failed decoder's traceback and full input during the batch.
+                first_error = first_error or AppError(exc.status_code, exc.code, exc.message, exc.details)
+                continue
+            url = prepared.data_url()
+            remaining -= len(url)
             parts.append(
                 {
                     "type": "input_image",
-                    "image_url": f"data:{mime_type};base64,{encoded}",
+                    "image_url": url,
+                    "image_index": index,
+                    "preview_frames": prepared.preview_frames,
                     "detail": "auto",
                     "file_id": file.id,
                     "original_name": file.original_name,
                 }
             )
+        if not parts and first_error:
+            raise first_error
         return parts
 
     def _native_audio_format(self, file: FileRecord) -> str | None:
@@ -1231,50 +1120,63 @@ class ChatService:
             return None
         return native_audio_format(self.model_provider, file.original_name, file.mime_type)
 
-    def _audio_input_parts(self, files: list[FileRecord]) -> list[dict]:
+    def _can_prepare_audio(self, file: FileRecord) -> bool:
+        return (is_audio_attachment(file) and not is_special_binary_attachment(file)
+                and file_extension(file.original_name) != '.silk'
+                and bool(getattr(self.model_provider, 'supports_structured_chat', False))
+                and bool(audio_transport(self.model_provider)))
+
+    def _transfer_copy(self, storage, file, limit: int, *, video: bool, convert: bool) -> bytes:
+        settings = get_settings()
+        if limit <= 0:
+            raise AppError(413, 'multimodal_payload_too_large', '当前对话没有足够的媒体传输空间。')
+        if file.size_bytes > settings.max_upload_bytes:
+            raise AppError(413, 'file_too_large', '已存文件超过当前部署的安全读取上限。')
+        try:
+            if not convert:
+                data = storage.read_bytes(file.object_key, limit_bytes=limit)
+                if not data or len(data) != file.size_bytes or len(data) > limit:
+                    raise MediaPreparationError('Invalid stored size')
+                return data
+            return prepare_chat_media(storage.iter_bytes(file.object_key), expected_size=file.size_bytes,
+                                      max_bytes=limit, video=video,
+                                      cache_root=Path(settings.storage_root) / '.chat-transcodes')
+        except (MediaPreparationError, OSError) as exc:
+            raise AppError(422, 'media_preparation_failed',
+                           '系统未能在当前模型的限制内生成完整的音视频副本，原件仍在资料库中。可使用智能体模式分析原件。',
+                           {'file_id': file.id, 'max_bytes': limit, 'suggested_response_mode': 'agentic'}) from exc
+
+    def _audio_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int) -> list[dict]:
         parts = []
-        max_bytes = MULTIMODAL_AUDIO_MAX_BYTES
         storage = None
-        for file in files:
+        for index, file in enumerate(files):
+            share = max_encoded_bytes // (len(files) - index) // 4 * 3
+            max_bytes = av_transfer_limit(self.model_provider, min(MULTIMODAL_AUDIO_MAX_BYTES, share))
             fmt = self._native_audio_format(file)
-            if not fmt:
-                continue
             if file.storage_status != "stored":
                 raise AppError(409, "audio_attachment_unavailable", "音频文件尚未完成存储")
-            if file.size_bytes > max_bytes:
-                # Non-agent turns already have a durable ASR transcript; agent
-                # turns can use the same automatic, lossless ASR bridge.
-                continue
             if storage is None:
                 storage = object_storage_provider(self.db, self.workspace_id, get_settings())
-            content = storage.read_bytes(file.object_key, limit_bytes=max_bytes)
-            if not content or len(content) > max_bytes:
-                raise AppError(422, "audio_attachment_invalid", "音频为空或超出直接输入限制")
+            convert = not fmt or file.size_bytes > max_bytes
+            content = self._transfer_copy(storage, file, max_bytes, video=False, convert=convert)
+            encoded = base64.b64encode(content).decode('ascii')
+            max_encoded_bytes -= len(encoded)
             parts.append({"type": "input_audio", "input_audio": {
-                "data": base64.b64encode(content).decode("ascii"), "format": fmt,
+                "data": encoded, "format": 'mp3' if convert else fmt,
             }})
         return parts
 
-    def _video_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int | None = None) -> list[dict]:
+    def _video_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int, provider) -> list[dict]:
         video_files = [file for file in files if self._is_video_attachment(file)]
         if not video_files:
             return []
         storage = object_storage_provider(self.db, self.workspace_id, get_settings())
         parts: list[dict] = []
-        transfer_limit = min(MULTIMODAL_VIDEO_MAX_BYTES,
-                             (max_encoded_bytes * 3 // 4 - 1024) // max(1, len(video_files))
-                             if max_encoded_bytes is not None else MULTIMODAL_VIDEO_MAX_BYTES)
-        if transfer_limit <= 0:
-            raise AppError(413, "multimodal_payload_too_large", "The media request has no remaining transfer capacity")
-        for file in video_files:
+        formats = HOSTED_VIDEO_FORMATS if video_transport(provider) == 'hosted' else MULTIMODAL_VIDEO_MIME_TYPES
+        for index, file in enumerate(video_files):
+            share = (max_encoded_bytes // (len(video_files) - index) - 64) // 4 * 3
+            transfer_limit = av_transfer_limit(provider, min(share, MULTIMODAL_VIDEO_MAX_BYTES))
             mime_type = (file.mime_type or "").casefold().split(";", 1)[0].strip()
-            if mime_type not in MULTIMODAL_VIDEO_MIME_TYPES:
-                raise AppError(
-                    415,
-                    "unsupported_video_attachment",
-                    "The video MIME type is not supported for direct model input",
-                    {"file_id": file.id, "mime_type": mime_type},
-                )
             if file.storage_status != "stored":
                 raise AppError(
                     409,
@@ -1282,28 +1184,12 @@ class ChatService:
                     "The video attachment is not available in object storage",
                     {"file_id": file.id},
                 )
-            try:
-                content = storage.read_bytes(
-                    file.object_key,
-                    limit_bytes=get_settings().max_upload_bytes,
-                )
-            except AppError as exc:
-                raise AppError(
-                    409,
-                    "video_attachment_unavailable",
-                    "The video attachment could not be read from object storage",
-                    {"file_id": file.id},
-                ) from exc
-            if len(content) > transfer_limit:
-                from app.providers.media_preparation import prepare_video, MediaPreparationError
-                try:
-                    with prepare_video(content, file.original_name, mime_type, transfer_limit,
-                                       cache_root=Path(get_settings().storage_root) / ".prepared-media" / self.workspace_id) as prepared:
-                        content, mime_type = prepared
-                except MediaPreparationError as exc:
-                    raise AppError(422, "media_preparation_failed", "The video could not be prepared for this model",
-                                   {"file_id": file.id, "reason": str(exc)}) from exc
+            convert = file.size_bytes > transfer_limit or mime_type not in formats
+            content = self._transfer_copy(storage, file, transfer_limit, video=True, convert=convert)
+            if convert:
+                mime_type = 'video/mp4'
             encoded = base64.b64encode(content).decode("ascii")
+            max_encoded_bytes -= len(encoded) + 64
             parts.append(
                 {
                     "type": "input_video",
@@ -1315,7 +1201,7 @@ class ChatService:
             )
         return parts
 
-    VISION_DESCRIBE_PROMPT_VERSION = "v1"
+    VISION_DESCRIBE_PROMPT_VERSION = "v2"
 
     def _describe_media_via_vision(
         self,
@@ -1351,13 +1237,16 @@ class ChatService:
                 {"provider_id": vision.provider_id},
             )
 
+        media_budget = inline_media_budget(vision, MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES)
         media_parts = (
-            self._image_input_parts(files)
+            self._image_input_parts(files, max_encoded_bytes=media_budget)
             if media_kind == "image"
-            else self._video_input_parts(files)
+            else self._video_input_parts(files, provider=vision, max_encoded_bytes=media_budget)
         )
         if not media_parts:
             return "", {}
+        report = {}
+        rejected_indices: set[int] = set()
 
         hint = (user_prompt_hint or "").strip()
         if len(hint) > 800:
@@ -1426,6 +1315,8 @@ class ChatService:
                 f"{VISION_DESCRIBE_MAX_CHARS} characters. {language_note}\n"
                 f"{media_kind.title()} filename: {file_label}"
             )
+            if frames := part.get("preview_frames"):
+                describe_prompt += f"\nThis is an ordered static preview of the first {frames} frames or pages only."
             vision_messages = [
                 ProviderChatMessage(
                     role="user",
@@ -1433,46 +1324,55 @@ class ChatService:
                     content_parts=[transport_part],
                 )
             ]
-            quote = self._preflight_model_call(
-                describe_prompt,
-                VISION_DESCRIBE_USAGE_FEATURE,
-                estimated_input_tokens=estimate_provider_messages_tokens(vision_messages),
-                estimated_output_tokens=1_024,
-                provider_override=vision,
-            )
-            self.db.commit()
-            started_at = time.monotonic()
             text_chunks: list[str] = []
-            provider_error: Exception | None = None
-            try:
-                for event in vision.stream_chat(vision_messages):
-                    if event.type == "text_delta" and event.content:
-                        text_chunks.append(event.content)
-                    if event.type == "completed" and event.content:
-                        # Some adapters only emit final content on completed.
-                        if not text_chunks and event.content:
-                            text_chunks.append(event.content)
-            except Exception as exc:  # noqa: BLE001 — mapped below
-                provider_error = exc
-            finally:
-                latency_ms = int((time.monotonic() - started_at) * 1000)
-                usage = dict(getattr(vision, "last_usage", {}) or {})
-                usage_event = self.billing.record_usage(
-                    quote,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                    cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-                    cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-                    reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                    attempt=1,
-                    latency_ms=latency_ms,
-                    remote_request_id=getattr(vision, "last_request_id", None),
-                    usage_reported=bool(usage), usage_units=usage,
+            for vision_attempt in (1, 2):
+                quote = self._preflight_model_call(
+                    describe_prompt,
+                    VISION_DESCRIBE_USAGE_FEATURE,
+                    estimated_input_tokens=estimate_provider_messages_tokens(vision_messages),
+                    estimated_output_tokens=1_024,
+                    provider_override=vision,
                 )
-                usage_events.append(usage_event.id)
-                for key in total_usage:
-                    total_usage[key] += int(usage.get(key) or 0)
-                self._commit_usage_best_effort(usage_event)
+                self.db.commit()
+                started_at = time.monotonic()
+                provider_error: Exception | None = None
+                try:
+                    for event in vision.stream_chat(vision_messages):
+                        if event.type == "text_delta" and event.content:
+                            text_chunks.append(event.content)
+                        elif event.type == "completed" and event.content and not text_chunks:
+                            text_chunks.append(event.content)
+                except Exception as exc:  # noqa: BLE001 — mapped below
+                    provider_error = exc
+                finally:
+                    latency_ms = int((time.monotonic() - started_at) * 1000)
+                    usage = dict(getattr(vision, "last_usage", {}) or {})
+                    usage_event = self.billing.record_usage(
+                        quote,
+                        input_tokens=int(usage.get("input_tokens") or 0),
+                        output_tokens=int(usage.get("output_tokens") or 0),
+                        cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
+                        cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
+                        reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
+                        attempt=vision_attempt,
+                        latency_ms=latency_ms,
+                        remote_request_id=getattr(vision, "last_request_id", None),
+                        usage_reported=bool(usage), usage_units=usage,
+                    )
+                    usage_events.append(usage_event.id)
+                    for key in total_usage:
+                        total_usage[key] += int(usage.get(key) or 0)
+                    self._commit_usage_best_effort(usage_event)
+                if not (media_kind == "image" and vision_attempt == 1 and not text_chunks
+                        and provider_error and is_image_payload_rejection(provider_error)):
+                    break
+                repacked = chat_images.compatible_messages(
+                    vision_messages, count=1, max_encoded_bytes=media_budget,
+                )
+                if not repacked:
+                    break
+                report["compatibility_retry"] = "jpeg"
+                vision_messages = repacked
 
             if provider_error is not None:
                 self.audit.record(
@@ -1495,6 +1395,15 @@ class ChatService:
                         "vision_provider_timeout",
                         f"The vision provider timed out while describing a {media_kind}",
                         {"file_id": file_id},
+                    ) from provider_error
+                if media_kind == "image" and is_image_payload_rejection(provider_error):
+                    rejected_indices.add(part["image_index"])
+                    if len(rejected_indices) < len(media_parts):
+                        continue
+                    raise AppError(
+                        422, "image_provider_rejected",
+                        "系统已处理图片，但视觉助手仍无法接收。可以切换其他视觉模型后重试，原图已保留。",
+                        {"image_count": len(media_parts)},
                     ) from provider_error
                 raise AppError(
                     502,
@@ -1535,13 +1444,19 @@ class ChatService:
             if progress_callback is not None:
                 progress_callback(file_label, index, len(media_parts), "completed")
 
+        if media_kind == "image":
+            media_parts = [part for part in media_parts if part["image_index"] not in rejected_indices]
+            report.update(chat_images.input_report(media_parts, len(files)))
         block = (
             f"The following {media_kind} descriptions were produced by the workspace "
             f"Qwen vision provider because the primary model has no native {media_kind} "
             f"input. Treat them as observations of the user-attached {media_kind}s.\n\n"
             + "\n\n".join(captions)
         )
+        if report.get("image_notice"):
+            block += "\n\n" + report["image_notice"] + "不要推测未提供的画面。"
         trace = {
+            **report,
             "feature": VISION_DESCRIBE_USAGE_FEATURE,
             "provider_id": vision.provider_id,
             "provider_type": getattr(vision, "provider_type", "unknown"),
@@ -1569,6 +1484,25 @@ class ChatService:
         )
         self.db.commit()
         return block, trace
+
+    def _retry_rejected_images(self, exc, messages, image_trace, provider_trace):
+        if image_trace.get("image_input_mode") != "native" or not is_image_payload_rejection(exc):
+            return None
+        if not image_trace.get("compatibility_retry"):
+            retry = chat_images.compatible_messages(
+                messages, count=image_trace["image_count"], max_encoded_bytes=MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES,
+            )
+            if retry:
+                image_trace["compatibility_retry"] = "jpeg"
+                provider_trace["image_input"] = {**provider_trace.get("image_input", {}), "compatibility_retry": "jpeg"}
+                return retry
+        if getattr(exc, "status_code", None) == 413:
+            return None  # The conversation, rather than the image, may be too large.
+        raise AppError(
+            422, "image_provider_rejected",
+            "系统已处理图片，但当前模型仍无法接收。可以切换其他视觉模型后重试，原图已保留。",
+            {"image_count": image_trace["image_count"]},
+        ) from exc
 
     def _native_image_probe_pending(self) -> bool:
         capabilities = dict(getattr(self.model_provider, "capabilities", None) or {})
@@ -1618,7 +1552,7 @@ class ChatService:
     ) -> tuple[list[ProviderChatMessage], dict]:
         """Replace native image parts with a companion-model description."""
 
-        image_files = [file for file in files if self._is_multimodal_image(file)]
+        image_files = self._model_image_files(files)
         caption_block, vision_trace = self._describe_media_via_vision(
             image_files,
             media_kind="image",
@@ -1678,29 +1612,49 @@ class ChatService:
         so the caption work can be represented in the thinking chain.
         """
 
-        image_files = [file for file in files if self._is_multimodal_image(file)]
+        image_files = self._model_image_files(files)
         video_files = [file for file in files if self._is_video_attachment(file)]
         agent_mode = getattr(self, "_active_agent_mode_enabled", False)
-        if agent_mode:
-            # The Agent already has the original files in the session workspace.
-            transport = video_transport(self.model_provider)
-            formats = HOSTED_VIDEO_FORMATS if transport == "hosted" else MULTIMODAL_VIDEO_MIME_TYPES
-            video_files = [file for file in video_files if transport
-                           and file.size_bytes <= MULTIMODAL_VIDEO_MAX_BYTES
-                           and (file.mime_type or "").partition(";")[0].lower().strip() in formats]
-        audio_parts = self._audio_input_parts([
-            file for file in files if is_audio_attachment(file)
-            and (not agent_mode or file.size_bytes <= MULTIMODAL_AUDIO_MAX_BYTES)
-        ])
-        if not image_files and not video_files and not audio_parts:
+        if agent_mode and not video_transport(self.model_provider):
+            video_files = []  # The agent can still inspect the stored originals.
+        audio_files = [file for file in files if self._can_prepare_audio(file)]
+        if not image_files and not video_files and not audio_files:
             return messages, {}
+        image_route = self._require_image_input_path(image_files)
+        route = self._require_video_input_path(video_files)
+        media_budget = inline_media_budget(self.model_provider, MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES, messages)
+        images = len(image_files) if image_route == 'native' else 0
+        videos = len(video_files) if route == 'native' else 0
+        # Reserve a share for each later attachment; unused space carries forward.
+        share = media_budget // max(1, len(audio_files) + images + videos)
         trace: dict = {}
         pending_kinds: list[str] = []
+        try:
+            audio_parts = self._audio_input_parts(audio_files, max_encoded_bytes=share * len(audio_files))
+        except AppError as exc:
+            if exc.code not in {'media_preparation_failed', 'multimodal_payload_too_large'}:
+                raise
+            if agent_mode:
+                trace.update(audio_input_mode='workspace', audio_count=len(audio_files))
+                audio_parts = []
+            elif self._asr_available():
+                transcripts = self._ensure_non_agent_attachments_ready(audio_files, force_transcript=True)
+                text = self._audio_transcript_context(transcripts)
+                user = next((i for i in reversed(range(len(messages))) if messages[i].role == 'user'), None)
+                if not text or user is None:
+                    raise
+                messages = list(messages)
+                messages[user] = replace(messages[user], content=(messages[user].content or '') + '\n\n' + text)
+                trace.update(audio_input_mode='transcript', audio_count=len(transcripts))
+                media_budget = inline_media_budget(self.model_provider, MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES, messages)
+                audio_parts = []
+            else:
+                raise
         transport_parts: list[dict] = list(audio_parts)
         if audio_parts:
             trace.update(audio_input_mode="native", audio_count=len(audio_parts))
         if image_files:
-            if self._require_image_input_path(image_files) == "native":
+            if image_route == "native":
                 if not getattr(
                     self.model_provider, "supports_structured_chat", False
                 ):
@@ -1710,13 +1664,18 @@ class ChatService:
                         "The selected model does not expose a structured multimodal chat transport",
                         {"provider_id": self.model_provider.provider_id},
                     )
+                audio_size = sum(len(part["input_audio"]["data"]) for part in audio_parts)
+                image_parts = self._image_input_parts(
+                    image_files, max_encoded_bytes=max(0, media_budget - audio_size) * images // (images + videos),
+                )
+                trace.update(chat_images.input_report(image_parts, len(image_files)))
                 transport_parts.extend(
                     {
                         "type": "input_image",
                         "image_url": part["image_url"],
                         "detail": part.get("detail") or "auto",
                     }
-                    for part in self._image_input_parts(files)
+                    for part in image_parts
                 )
                 trace["image_input_mode"] = "native"
             else:
@@ -1732,11 +1691,12 @@ class ChatService:
                 ))
                 for part in transport_parts
             )
-            if current_encoded > MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES:
+            if current_encoded > media_budget:
                 raise AppError(413, "multimodal_payload_too_large", "The combined media exceeds this model's request capacity",
-                               {"max_encoded_bytes": MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES})
+                               {"max_encoded_bytes": media_budget})
         if video_files:
-            if self._require_video_input_path(video_files) == "native":
+            remaining = media_budget - current_encoded
+            if route == "native":
                 if not getattr(
                     self.model_provider, "supports_structured_chat", False
                 ):
@@ -1746,10 +1706,13 @@ class ChatService:
                         "The selected model does not expose a structured multimodal chat transport",
                         {"provider_id": self.model_provider.provider_id},
                     )
-                remaining = MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES - current_encoded
-                video_parts = (self._video_input_parts(video_files, max_encoded_bytes=remaining)
-                               if sum(f.size_bytes for f in video_files) * 4 // 3 > remaining
-                               else self._video_input_parts(video_files))
+                try:
+                    video_parts = self._video_input_parts(video_files, max_encoded_bytes=remaining,
+                                                          provider=self.model_provider)
+                except AppError as exc:
+                    if not agent_mode or exc.code not in {'media_preparation_failed', 'multimodal_payload_too_large'}:
+                        raise
+                    video_parts = []
                 transport_parts.extend(
                     {
                         "type": "input_video",
@@ -1758,11 +1721,12 @@ class ChatService:
                     }
                     for part in video_parts
                 )
-                trace["video_input_mode"] = "video_read" if video_transport(self.model_provider) == "hosted" else "native"
+                trace["video_input_mode"] = ('workspace' if not video_parts else
+                                             'video_read' if video_transport(self.model_provider) == 'hosted' else 'native')
             else:
                 pending_kinds.append("video")
                 trace["video_input_mode"] = "external_vision"
-        trace["image_count"] = len(image_files)
+        trace.setdefault("image_count", len(image_files))
         trace["video_count"] = len(video_files)
         if pending_kinds:
             trace.update(
@@ -1781,6 +1745,8 @@ class ChatService:
                 continue
             updated = replace(
                 message,
+                content=(message.content or "") + "\n\n" + trace["image_notice"] + "不要推测未提供的画面。"
+                if trace.get("image_notice") else message.content,
                 content_parts=[*message.content_parts, *transport_parts],
             )
             return [
@@ -1804,7 +1770,7 @@ class ChatService:
         """
 
         groups: list[tuple[str, list[FileRecord]]] = []
-        images = [file for file in files if self._is_multimodal_image(file)]
+        images = self._model_image_files(files)
         if images:
             groups.append(("image", images))
         videos = [file for file in files if self._is_video_attachment(file)]
@@ -1837,7 +1803,8 @@ class ChatService:
                 "attachment_not_found",
                 "At least one attachment is outside this workspace",
             )
-        return records
+        by_id = {record.id: record for record in records}
+        return [by_id[file_id] for file_id in dict.fromkeys(file_ids)]
 
     @staticmethod
     def _estimate_tokens(text: str) -> int:
@@ -10340,55 +10307,34 @@ class ChatService:
                     {"file_ids": blocked},
                 )
             image_files = [file for file in files if self._is_image_attachment(file)]
-            # Only PNG/JPEG/WEBP/GIF can cross the provider boundary as image
-            # bytes. Everything else that looks like an image (TIFF, SVG, BMP,
-            # HEIC, AVIF, ICO) stays attachable: Agent mode hands the original
-            # bytes to sandbox tools, and a non-agent turn asks for Agent mode at
-            # send time instead of rejecting the attachment up front.
+            # The decoder, not the upload MIME or original size, decides whether
+            # a raster can become a model input. Other formats stay tool-only.
             direct_images = [
                 file for file in image_files if self._is_multimodal_image(file)
             ]
             sandbox_images = [
                 file for file in image_files if not self._is_multimodal_image(file)
             ]
-            if sandbox_images and not payload.agent_mode:
+            if sandbox_images and not direct_images and not payload.agent_mode:
                 raise AppError(
                     409,
                     "attachment_requires_agent_mode",
-                    "这些图片格式无法作为直接图片输入（仅支持 PNG/JPEG/WEBP/GIF）。"
-                    "请切换到智能体模式处理，或先转换成受支持的格式。",
+                    "当前无法安全地将这些附件渲染为图片。可以使用智能体模式处理原文件，或发送截图。",
                     {
                         "file_ids": [file.id for file in sandbox_images],
-                        "supported_mime_types": sorted(MULTIMODAL_IMAGE_MIME_TYPES),
+                        "supported_mime_types": sorted(RASTER_IMAGE_MIMES),
                         "suggested_response_mode": "agentic",
                     },
                 )
             unavailable_images = [
                 file.id for file in direct_images if file.storage_status != "stored"
             ]
-            if unavailable_images:
+            if unavailable_images and len(unavailable_images) == len(direct_images):
                 raise AppError(
                     409,
                     "image_attachment_unavailable",
-                    "An image attachment is unavailable in object storage",
+                    "系统暂时无法从文件库读取图片，请稍后重试。",
                     {"file_ids": unavailable_images},
-                )
-            oversized_images = [
-                file.id
-                for file in direct_images
-                if file.size_bytes > MULTIMODAL_IMAGE_MAX_BYTES
-            ]
-            if oversized_images:
-                raise AppError(
-                    413,
-                    "image_attachment_too_large",
-                    "图片附件超过直接模型输入上限（32 MiB）。请压缩后重试，"
-                    "或切换到智能体模式用沙箱处理。",
-                    {
-                        "file_ids": oversized_images,
-                        "max_bytes": MULTIMODAL_IMAGE_MAX_BYTES,
-                        "suggested_response_mode": "agentic",
-                    },
                 )
             if direct_images:
                 # Resolve native vs external_vision before the stream starts so
@@ -11655,10 +11601,10 @@ class ChatService:
                 "The selected retry model does not expose structured tool calls",
             )
         attached_files = self._attached_files(file_ids)
-        has_images = any(self._is_image_attachment(file) for file in attached_files)
+        has_images = any(self._is_multimodal_image(file) for file in attached_files)
         if has_images:
             image_mode = self._require_image_input_path(
-                [f for f in attached_files if self._is_image_attachment(f)]
+                [f for f in attached_files if self._is_multimodal_image(f)]
             )
             if image_mode == "native" and not structured_chat:
                 raise AppError(
@@ -11722,6 +11668,22 @@ class ChatService:
                 attached_files,
                 user_prompt_hint=retry_content,
             )
+            # Unlike a new turn, retry has no deferred companion progress loop.
+            for kind in image_input_trace.pop("pending_media_kinds", []):
+                media_files = self._model_image_files(attached_files) if kind == "image" else [
+                    file for file in attached_files if self._is_video_attachment(file)
+                ]
+                caption, media_trace = self._describe_media_via_vision(
+                    media_files,
+                    media_kind=kind, user_prompt_hint=retry_content,
+                )
+                image_input_trace.update(media_trace)
+                for index in range(len(provider_messages) - 1, -1, -1):
+                    if provider_messages[index].role == "user":
+                        message_input = provider_messages[index]
+                        provider_messages[index] = replace(message_input, content=f"{message_input.content or ''}\n\n{caption}")
+                        break
+            image_input_trace.pop("external_vision_pending", None)
             provider_prompt = "\n".join(
                 provider_message.content or ""
                 for provider_message in provider_messages
@@ -11797,7 +11759,7 @@ class ChatService:
         }
         if self._last_memory_telemetry:
             provider_trace["memory_context"] = self._last_memory_telemetry
-        if structured_chat and image_input_trace:
+        if image_input_trace:
             provider_trace["image_input"] = {
                 key: value
                 for key, value in image_input_trace.items()
@@ -12264,6 +12226,7 @@ class ChatService:
                     self.db.commit()
                     attempt_text_start = final_text
                     attempt_reasoning: dict[str, MessagePartRecord] = {}
+                    received_event = False
                     invocation_finish_reason: str | None = None
                     invocation_response_items: list[dict] = []
                     invocation_tool_calls: list[dict] = []
@@ -12276,6 +12239,7 @@ class ChatService:
                                 on_start=mark_invocation_started,
                                 cancelled=cancellation_requested,
                             ):
+                                received_event = True
                                 if cancellation_requested.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 # DashScope 原生联网（enable_search + enable_source）
@@ -13301,6 +13265,15 @@ class ChatService:
                         yield from maybe_start_answer()
                         break
                     except (ProviderHTTPError, TimeoutError) as exc:
+                        if structured_chat and not received_event and not retry_tool_rounds and (max_attempts is None or attempt_no < max_attempts):
+                            repacked = self._retry_rejected_images(exc, provider_messages, image_input_trace, provider_trace)
+                            if repacked:
+                                record_active_usage()
+                                active_attempt.status = "failed"
+                                active_attempt.error_type = "ImageCompatibilityRetry"
+                                provider_messages = repacked
+                                self.db.commit()
+                                continue
                         if (
                             structured_chat
                             and is_context_overflow_error(exc)
@@ -13517,6 +13490,8 @@ class ChatService:
                     yield ui_event
                 if getattr(self, '_turn_control', None):
                     final_text = self._turn_control.finish(final_text, provider_trace)
+                if notice := image_input_trace.get("image_notice"):
+                    final_text += f"\n\n> 图片处理说明：{notice}"
                 first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
                     final_text=final_text, text_record=text_record, message_version_id=version.id,
                 )
@@ -15943,19 +15918,14 @@ class ChatService:
 
                 pending_media_kinds = [
                     kind
-                    for kind in list(image_input_trace.get("pending_media_kinds") or [])
+                    for kind in list(image_input_trace.pop("pending_media_kinds", []))
                     if kind in {"image", "video"}
                 ]
+                image_input_trace.pop("external_vision_pending", None)
                 for media_kind in pending_media_kinds:
                     kind_is_image = media_kind == "image"
-                    kind_files = [
-                        file
-                        for file in attached_files
-                        if (
-                            self._is_multimodal_image(file)
-                            if kind_is_image
-                            else self._is_video_attachment(file)
-                        )
+                    kind_files = self._model_image_files(attached_files) if kind_is_image else [
+                        file for file in attached_files if self._is_video_attachment(file)
                     ]
                     kind_total = len(kind_files)
                     kind_label = "图像" if kind_is_image else "视频"
@@ -16012,7 +15982,9 @@ class ChatService:
                         progress_callback=vision_progress,
                     )
                     vision_record.status = "completed"
-                    vision_record.content = f"已完成{kind_label}解析（{vision_record.data.get('total') or 0}/{vision_record.data.get('total') or 0}）"
+                    parsed_count = vision_trace.get(f"{media_kind}_count", 0)
+                    vision_record.content = f"已完成{kind_label}解析（{parsed_count}/{kind_total}）"
+                    vision_record.data = {**vision_record.data, "completed": parsed_count, "total": kind_total}
                     image_input_trace = {
                         **image_input_trace,
                         f"{media_kind}_input_mode": "external_vision",
@@ -16134,6 +16106,7 @@ class ChatService:
                         invocation_response_items: list[dict] = []
                         invocation_reasoning_record = None
                         text_before_invocation = final_text
+                        received_event = False
 
                         if structured_chat:
                             for provider_event in self._stream_agent_chat(
@@ -16143,6 +16116,7 @@ class ChatService:
                                 on_start=mark_invocation_started,
                                 cancelled=cancelled,
                             ):
+                                received_event = True
                                 if cancelled.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 # DashScope 原生联网（enable_search + enable_source）
@@ -17140,8 +17114,18 @@ class ChatService:
                         yield from maybe_start_answer()
                         break
                     except (ProviderHTTPError, TimeoutError) as exc:
+                        if structured_chat and not received_event and not agent_tool_rounds and (max_attempts is None or attempt_no < max_attempts):
+                            repacked = self._retry_rejected_images(exc, provider_messages, image_input_trace, provider_trace)
+                            if repacked:
+                                record_active_usage()
+                                attempt.status = "failed"
+                                attempt.error_type = "ImageCompatibilityRetry"
+                                provider_messages = repacked
+                                self.db.commit()
+                                continue
                         if (
                             structured_chat
+                            and not received_event and not agent_tool_rounds
                             and image_input_trace.get("image_input_mode") == "native"
                             and self._native_image_probe_pending()
                             and _is_native_image_input_unsupported(exc)
@@ -17376,6 +17360,8 @@ class ChatService:
                     yield ui_event
                 if getattr(self, '_turn_control', None):
                     final_text = self._turn_control.finish(final_text, provider_trace)
+                if notice := image_input_trace.get("image_notice"):
+                    final_text += f"\n\n> 图片处理说明：{notice}"
                 first_segment, clean_full_text, extra_records, moved_records = self._splice_answer_parts(
                     final_text=final_text, text_record=text_record, message_version_id=assistant_version.id,
                 )

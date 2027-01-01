@@ -2,11 +2,48 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+import hashlib
+import tempfile
 
 import pytest
 
-from sandboxd.runtime.docker import DockerRuntimeBackend
-from sandboxd.runtime.port import RuntimeExecResult
+from sandboxd.runtime.docker import DockerRuntimeBackend, DockerRuntimeError
+from sandboxd.runtime.port import RuntimeExecResult, StagedFile
+
+
+def test_spooled_docker_file_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setattr('sandboxd.runtime.docker.FILE_MEMORY_LIMIT', 64)
+    runtime = DockerRuntimeBackend(deployment_id='file-stream-test')
+    archive = tmp_path / 'received.tar'
+
+    def put_archive(mount, stream):
+        assert mount == '/workspace'
+        assert stream._rolled
+        with archive.open('wb') as handle:
+            while chunk := stream.read(5000):
+                handle.write(chunk)
+
+    def chunks():
+        with archive.open('rb') as source:
+            while chunk := source.read(7000):
+                yield chunk
+
+    container = SimpleNamespace(id='test', labels={'com.learngraph.workspace_limit_bytes': str(2 << 30)},
+                                put_archive=put_archive, get_archive=lambda _: (chunks(), {}))
+    monkeypatch.setattr(runtime, '_client', lambda: None)
+    monkeypatch.setattr(runtime, '_ensure_running', lambda *_: container)
+    monkeypatch.setattr(runtime, '_workspace_usage_locked', lambda *_: {'bytes': 0, 'files': 0, 'dirs': 0})
+    data = b'media' * 120000
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as dest:
+        source.write(data)
+        source.seek(0)
+        runtime.write_file(None, 'inputs/media.mp4', StagedFile(source, len(data)), mode=0o444)
+        runtime.read_file_into(None, 'inputs/media.mp4', len(data), dest)
+        assert dest.tell() == len(data)
+        dest.seek(0)
+        assert hashlib.file_digest(dest, 'sha256').digest() == hashlib.sha256(data).digest()
+        with pytest.raises(DockerRuntimeError, match='read limit'):
+            runtime.read_file_into(None, 'inputs/media.mp4', len(data) - 1, dest)
 
 
 @pytest.mark.parametrize("browser_exit", [0, 1])

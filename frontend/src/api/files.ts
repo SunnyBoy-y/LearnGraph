@@ -225,20 +225,23 @@ function waitWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function uploadFileChunked(
+export async function stageFileChunks(
   file: File,
   options: ApiRequestOptions & {
     source?: "library_upload" | "chat_attachment";
     onProgress?: (progress: UploadProgress) => void;
     chunkSize?: number;
   } = {},
-): Promise<FileRecord> {
+  draft?: { sha256: string | null; onStart: (uploadId: string) => void; checkOwner: () => void },
+): Promise<ChunkUploadSession> {
   const { source, onProgress, chunkSize: explicitChunkSize, ...requestOptions } = options;
   const storageKey = resumeStorageKey(file, source);
   let session: ChunkUploadSession | null = null;
   let resumed = false;
 
-  const savedId = readSavedUploadId(storageKey);
+  // A draft is owned by its File instance, never by weak filename/mtime keys
+  // that could accidentally join two tabs or two different pasted images.
+  const savedId = draft ? null : readSavedUploadId(storageKey);
   if (savedId) {
     try {
       const existing = await apiClient.get<ChunkUploadSession>(
@@ -255,7 +258,7 @@ async function uploadFileChunked(
   }
 
   if (!session) {
-    const chunkSize = explicitChunkSize ?? adaptiveUploadChunkSize();
+    const chunkSize = explicitChunkSize ?? Math.min(16 * 1024 * 1024, Math.max(adaptiveUploadChunkSize(), Math.ceil(file.size / 2048)));
     session = await apiClient.post<ChunkUploadSession>(
       "/files/uploads/init",
       {
@@ -264,6 +267,7 @@ async function uploadFileChunked(
         chunk_size: chunkSize,
         content_type: file.type || "application/octet-stream",
         source: source ?? "upload",
+        ...(draft?.sha256 ? { sha256: draft.sha256 } : {}),
       },
       requestOptions,
     );
@@ -275,9 +279,10 @@ async function uploadFileChunked(
         totalChunks: session.total_chunks,
         resumed: true,
       });
-      return session.existing_file;
+      return session;
     }
-    saveUploadId(storageKey, session.upload_id);
+    if (draft) draft.onStart(session.upload_id);
+    else saveUploadId(storageKey, session.upload_id);
   }
 
   const uploadedSet = new Set<number>(session.uploaded_chunks);
@@ -310,6 +315,7 @@ async function uploadFileChunked(
 
     let chunkAttempt = 0;
     for (;;) {
+      draft?.checkOwner();
       try {
         await apiClient.putRaw<ChunkUploadPartResponse>(
           `/files/uploads/${encodeURIComponent(session.upload_id)}/chunks/${chunkIndex}`,
@@ -347,7 +353,12 @@ async function uploadFileChunked(
     }
   }
 
-  const record = await apiClient.post<FileRecord>(
+  return session;
+}
+
+export function completeFileChunks(session: ChunkUploadSession, requestOptions: ApiRequestOptions = {}) {
+  if (session.already_exists && session.existing_file) return Promise.resolve(session.existing_file);
+  return apiClient.post<FileRecord>(
     `/files/uploads/${encodeURIComponent(session.upload_id)}/complete`,
     undefined,
     {
@@ -360,15 +371,10 @@ async function uploadFileChunked(
       },
     },
   );
-  clearSavedUploadId(storageKey);
-  onProgress?.({
-    loadedBytes: file.size,
-    totalBytes: file.size,
-    percent: 100,
-    totalChunks: session.total_chunks,
-    resumed,
-  });
-  return record;
+}
+
+export function abortFileChunks(uploadId: string, options: ApiRequestOptions = {}) {
+  return apiClient.delete<ActionResponse>(`/files/uploads/${encodeURIComponent(uploadId)}`, options);
 }
 
 export async function uploadFile(
@@ -382,7 +388,15 @@ export async function uploadFile(
 ): Promise<FileRecord> {
   const { source, onProgress, chunkSize, forceChunked, ...requestOptions } = options;
   if (forceChunked || file.size >= adaptiveChunkUploadThreshold()) {
-    return uploadFileChunked(file, { source, onProgress, chunkSize, ...requestOptions });
+    const storageKey = resumeStorageKey(file, source);
+    const session = await stageFileChunks(file, { source, onProgress, chunkSize, ...requestOptions });
+    const record = await completeFileChunks(session, requestOptions);
+    clearSavedUploadId(storageKey);
+    if (!session.already_exists) onProgress?.({
+      loadedBytes: file.size, totalBytes: file.size, percent: 100,
+      totalChunks: session.total_chunks, resumed: session.uploaded_chunks.length > 0,
+    });
+    return record;
   }
   onProgress?.({ loadedBytes: 0, totalBytes: file.size, percent: 0 });
   const formData = new FormData();

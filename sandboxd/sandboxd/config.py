@@ -129,7 +129,7 @@ class SandboxdConfig:
             egress_proxy_url=egress_proxy_url,
             egress_proxy_container=(os.environ.get("SANDBOXD_EGRESS_PROXY_CONTAINER") or "").strip() or None,
             max_request_bytes=_env_int("SANDBOXD_MAX_REQUEST_BYTES", 16 * 1024 * 1024, minimum=64 * 1024),
-            max_file_bytes=_env_int("SANDBOXD_MAX_FILE_BYTES", 256 * 1024 * 1024, minimum=1024),
+            max_file_bytes=_env_int("SANDBOXD_MAX_FILE_BYTES", 512 * 1024 * 1024, minimum=1024),
             max_stdout_bytes=_env_int("SANDBOXD_MAX_STDOUT_BYTES", 256 * 1024, minimum=16 * 1024),
             max_active=_env_int("SANDBOXD_MAX_ACTIVE", 20, minimum=1, maximum=1024),
             memory_budget_percent=_env_int("SANDBOXD_MEMORY_BUDGET_PERCENT", 70, minimum=1, maximum=100),

@@ -37,7 +37,8 @@ import { ChatWidthHandles } from "./chat-width-handles";
 import { useMobileChatViewport } from "./use-mobile-chat-viewport";
 import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
-import { useComposerField, promoteComposerScope } from "./composer-session-state";
+import { readComposerField, useComposerField, promoteComposerScope } from "./composer-session-state";
+import { cancelChatImage, preuploadChatImage, sendChatImage } from "./chat-image-drafts";
 import { syncComposerTextareaHeight, type ComposerCollapsedMetrics } from "./composer-height";
 import { requestConfirmedStop, type StopState } from "./confirmed-cancellation";
 import { workspaceContextBridge } from "./workspace-context-bridge";
@@ -182,7 +183,7 @@ import {
   type DictationOrchestratorHandle,
 } from "@/lib/dictation-orchestrator";
 import {
-  canSendNativeAudio,
+  canPrepareChatAudio,
   classifyNonAgentAttachment,
   fileExtension,
   isAudioNameOrMime,
@@ -1082,6 +1083,28 @@ export function ChatCanvasPage() {
     resetConversation();
   }, [conversationResetKey, resetConversation, sessionId]);
   const { online: networkOnline } = useNetworkQuality();
+  useEffect(() => {
+    if (!networkOnline) return;
+    for (const part of composerFiles) {
+      if (part.localFile instanceof File) preuploadChatImage(workspaceId, part.localFile, generationMode === "image");
+    }
+    for (const item of pendingSendQueue) {
+      if (item.workspaceId !== workspaceId) continue;
+      for (const part of item.files) {
+        if (part.localFile instanceof File) preuploadChatImage(workspaceId, part.localFile, item.generationMode === "image");
+      }
+    }
+  }, [composerFiles, generationMode, networkOnline, pendingSendQueue, workspaceId]);
+  const updateAttachments = useCallback((next: PromptInputMessage["files"]) => {
+    const queued = readComposerField<PendingSendItem[]>(conversationResetKey, "queue", []);
+    const retained = new Set([...next, ...queued.flatMap(item => item.files)].map(part => part.localFile));
+    setComposerFiles(previous => {
+      for (const part of previous) {
+        if (part.localFile && !retained.has(part.localFile)) cancelChatImage(workspaceId, part.localFile);
+      }
+      return next;
+    });
+  }, [conversationResetKey, setComposerFiles, workspaceId]);
   const [modelSearch, setModelSearch] = useState("");
   // Collapsed = icon + chevron, open = current mode word + chevron, matching
   // the ChatGPT composer trigger. Drives the chip content and Ctrl+Shift+M.
@@ -2201,7 +2224,7 @@ export function ChatCanvasPage() {
     (model) => model.id === selectedModelId,
   );
   const nativeAudioAvailable = useCallback(
-    (name: string, mime?: string | null) => canSendNativeAudio(activeModelProvider, selectedModel, name, mime),
+    (name: string, mime?: string | null) => canPrepareChatAudio(activeModelProvider, selectedModel, name, mime),
     [activeModelProvider, selectedModel],
   );
   const retryProvider = modelProviders.find(
@@ -5421,8 +5444,13 @@ export function ChatCanvasPage() {
   );
 
   const uploadAndIndex = useCallback(
-    async (file: File, options?: { agentMode?: boolean }) => {
+    async (file: File, options?: { agentMode?: boolean; editing?: boolean }) => {
       const agentMode = options?.agentMode ?? effectiveAgentMode;
+      if (isImageNameOrMime(file.name, file.type)) {
+        const image = await sendChatImage(workspaceId, file, Boolean(options?.editing));
+        await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+        return prepareStoredFile(image, agentMode);
+      }
       let stored: FileRecord | null = null;
       try {
         const digest = await hashFileSha256(file);
@@ -5435,7 +5463,17 @@ export function ChatCanvasPage() {
           // Lookup and browser-digest failures fall back to normal upload.
         }
       }
-      if (!stored) stored = await uploadFile(file, { source: "chat_attachment" });
+      if (!stored) {
+        if (isAudioNameOrMime(file.name, file.type) || isVideoNameOrMime(file.name, file.type)) {
+          const { sendChatMedia } = await import('./chat-media-upload');
+          stored = await sendChatMedia(workspaceId, file, () => {
+            const notice = toast.loading(translateUi('正在为上传压缩音视频…', 'Compressing media for upload…'));
+            return () => toast.dismiss(notice);
+          });
+        } else {
+          stored = await uploadFile(file, { source: 'chat_attachment' });
+        }
+      }
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       return prepareStoredFile(stored, agentMode);
     },
@@ -5875,7 +5913,7 @@ export function ChatCanvasPage() {
                   prepareStoredFile(file, effectiveAgentMode),
                 ),
               )
-            : pendingFiles;
+            : effectivePendingFiles;
         const uploaded = await Promise.all(
           files.map(async (part, index) => {
             if (!part.url && !part.localFile)
@@ -5896,10 +5934,10 @@ export function ChatCanvasPage() {
               );
             });
             return uploadAndIndex(
-              new File([blob], part.filename ?? `attachment-${index + 1}`, {
+              blob instanceof File ? blob : new File([blob], part.filename ?? `attachment-${index + 1}`, {
                 type: part.mediaType || blob.type || "application/octet-stream",
               }),
-              { agentMode: effectiveAgentMode },
+              { agentMode: effectiveAgentMode, editing: requestedGenerationMode === "image" },
             );
           }),
         );
@@ -6284,6 +6322,9 @@ export function ChatCanvasPage() {
       } finally {
         void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
       }
+    }
+    for (const part of target?.files ?? []) {
+      if (part.localFile) cancelChatImage(workspaceId, part.localFile);
     }
     setPendingSendQueue((current) =>
       current.filter((entry) => entry.id !== id),
@@ -8495,28 +8536,26 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   const openAttachmentPicker = useCallback(() => {
     openFileDialogRef.current();
   }, []);
-  // 原生拍照即问（仅 APK）：相机照片 → 上传 → 加入待发送附件
+  // Camera photos share the same temporary upload and expiry as pasted images.
   const handleNativePhoto = useCallback(() => {
-    takePhoto(async (dataUrl) => {
+    takePhoto((dataUrl) => {
       if (!dataUrl) {
         // Cancellation returns no image; avoid reporting an unverified failure.
         return;
       }
       try {
         const file = dataUrlToFile(dataUrl, `photo-${Date.now()}.jpg`);
-        const record = await uploadFile(file, { source: "chat_attachment" });
-        setPendingFiles((current) =>
-          current.some((item) => item.id === record.id)
-            ? current
-            : [...current, record],
-        );
+        setComposerFiles(current => [...current, {
+          type: "file", filename: file.name, mediaType: file.type,
+          localFile: file, url: URL.createObjectURL(file), id: createUuid(),
+        }]);
         toast.success(translateUi("照片已添加为附件", "Photo attached"));
         focusComposer();
       } catch {
         toast.error(translateUi("照片处理失败", "Failed to process photo"));
       }
     });
-  }, [focusComposer, setPendingFiles, uiLocale()]);
+  }, [focusComposer, setComposerFiles, uiLocale()]);
 
   // Text, files and queued snapshots are now saved synchronously by composer-session-state.
   const selectComposerMenuCommand = useCallback(
@@ -9847,7 +9886,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           }}
           onFileDialogReady={registerFileDialog}
           attachments={queueEditing ? [] : composerFiles}
-          onAttachmentsChange={queueEditing ? () => {} : setComposerFiles}
+          onAttachmentsChange={queueEditing ? () => {} : updateAttachments}
           onSubmitCapture={queueEditing ? undefined : captureWinterSend}
           onSubmit={queueEditing ? async () => { await saveQueueEdit(); return false; } : submitPrompt}
         >

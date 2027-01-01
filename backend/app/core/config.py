@@ -331,6 +331,9 @@ class Settings(BaseSettings):
     # single upload from exhausting local disk on desktop/self-hosted installs
     # while remaining ample for typical learning materials (PDF/DOCX/PPTX/media).
     max_upload_bytes: int = 512 * 1024 * 1024
+    upload_draft_ttl_seconds: int = Field(default=2 * 3600, ge=60)
+    upload_incomplete_ttl_seconds: int = Field(default=30 * 60, ge=60)
+    upload_cleanup_interval_seconds: int = Field(default=300, ge=1)
     # Per-workspace aggregate storage budget enforced on upload. Set to 0 to
     # disable quota enforcement (not recommended on shared deployments).
     workspace_storage_quota_bytes: int = 10 * 1024 * 1024 * 1024
@@ -592,10 +595,10 @@ class Settings(BaseSettings):
     subapp_preview_port: int | None = None
     # bootstrap to admins; this env flag sets the initial deployment default.
     sandbox_bootstrap_member_allowed: bool = True
-    sandbox_agent_file_bytes: int = 256 * 1024 * 1024
+    sandbox_agent_file_bytes: int = 512 * 1024 * 1024
     # Docker get_archive wraps one file in tar metadata, so keep a bounded margin
     # above the per-file limit while rejecting whole-workspace multi-GiB archives.
-    sandbox_agent_archive_bytes: int = 320 * 1024 * 1024
+    sandbox_agent_archive_bytes: int = 576 * 1024 * 1024
     sandbox_agent_command_args_max: int = 32
     # ── Sandbox toolkit (bash / git / patch / notebook / subagent / network) ──
     sandbox_bash_enabled: bool = True

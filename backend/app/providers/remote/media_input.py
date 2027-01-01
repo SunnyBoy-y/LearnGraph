@@ -10,14 +10,34 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from app.providers.qwen_catalog import is_dashscope_origin
 from app.providers.remote.openai import ProviderResponseError
+from app.providers.qwen_catalog import is_dashscope_api_base_url, is_dashscope_origin
+from app.providers.request_budget import json_request_size, request_byte_limit
 
 logger = logging.getLogger(__name__)
 _AUDIO_MIME = {"mp3": "audio/mpeg", "wav": "audio/wav", "m4a": "audio/mp4",
                "ogg": "audio/ogg", "webm": "audio/webm"}
 _RESPONSES = {"openai_responses", "openai_responses_vision"}
 HOSTED_VIDEO_FORMATS = {"video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm"}
+
+
+def inline_media_budget(provider, ceiling: int, messages=()) -> int:
+    """Reserve history, tools and envelope space before allocating base64 parts."""
+    limit = request_byte_limit(getattr(provider, 'capabilities', None))
+    if is_dashscope_api_base_url(getattr(provider, 'base_url', None)):
+        limit = min(limit or 16 * 1024**2, 16 * 1024**2)
+    elif getattr(provider, 'provider_type', None) == 'gemini_native':
+        limit = min(limit or 20_000_000, 20_000_000)
+    if not limit:
+        return ceiling
+    history = sum(json_request_size([m.content, m.reasoning_content, m.tool_calls, m.response_items, m.content_parts])
+                  for m in messages)
+    return max(0, min(ceiling, limit - min(2 * 1024**2, limit // 8) - history))
+
+
+def av_transfer_limit(provider, ceiling: int) -> int:
+    # DashScope's inline audio/video string must be below 10 MB, even on a larger gateway.
+    return min(ceiling, 7 * 1024**2) if is_dashscope_origin(getattr(provider, 'base_url', None)) else ceiling
 
 
 def _official(provider) -> bool:

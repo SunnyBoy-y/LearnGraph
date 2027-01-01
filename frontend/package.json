@@ -46,6 +46,7 @@
     "esbuild-wasm": "^0.28.2",
     "exceljs": "^4.4.0",
     "lucide-react": "^1.24.0",
+    "mediabunny": "1.66.8",
     "monaco-editor": "^0.57.0",
     "motion": "^12.42.2",
     "nanoid": "^5.1.16",

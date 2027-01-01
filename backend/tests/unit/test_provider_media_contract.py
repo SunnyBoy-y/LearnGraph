@@ -214,10 +214,10 @@ def test_mixed_inline_media_respects_shared_request_limit(monkeypatch):
     image_file = SimpleNamespace(mime_type="image/jpeg", original_name="large.jpg")
     audio_file = SimpleNamespace(original_name="audio.wav", mime_type="audio/wav", size_bytes=1)
     message = ProviderChatMessage("user", "inspect")
-    monkeypatch.setattr(service, "_image_input_parts", lambda _: [{
+    monkeypatch.setattr(service, "_image_input_parts", lambda _, *, max_encoded_bytes: [{
         "image_url": "data:image/jpeg;base64," + "A" * 25_000_000,
     }])
-    monkeypatch.setattr(service, "_audio_input_parts", lambda _: [{
+    monkeypatch.setattr(service, "_audio_input_parts", lambda _, *, max_encoded_bytes: [{
         "type": "input_audio", "input_audio": {"format": "wav", "data": "B" * 12_000_000},
     }])
     monkeypatch.setattr("app.services.chat.MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES", 30_000_000)

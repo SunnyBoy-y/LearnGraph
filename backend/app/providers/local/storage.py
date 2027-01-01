@@ -41,12 +41,14 @@ class LocalObjectStorageProvider:
     ) -> StoredObject:
         object_key = f"{safe_filename(workspace_id)}/{uuid4()}-{safe_filename(original_name)}"
         target = await run_in_threadpool(self._resolve, object_key)
+        partial = await run_in_threadpool(self._resolve, f".upload_writes/{uuid4().hex}.part")
         digest = hashlib.sha256()
         size = 0
 
         def open_target():
             target.parent.mkdir(parents=True, exist_ok=True)
-            return target.open("xb")
+            partial.parent.mkdir(parents=True, exist_ok=True)
+            return partial.open("xb")
 
         output = await run_in_threadpool(open_target)
         def write_chunk(chunk):
@@ -62,8 +64,9 @@ class LocalObjectStorageProvider:
                     await run_in_threadpool(write_chunk, chunk)
             finally:
                 await run_in_threadpool(output.close)
+            await run_in_threadpool(partial.rename, target)
         except BaseException:
-            await run_in_threadpool(target.unlink, missing_ok=True)
+            await run_in_threadpool(partial.unlink, missing_ok=True)
             raise
         return StoredObject(object_key=object_key, size_bytes=size, sha256=digest.hexdigest())
 

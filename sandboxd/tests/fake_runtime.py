@@ -7,6 +7,7 @@ import time
 import uuid
 
 from sandboxd.runtime.port import (
+    StagedFile,
     RuntimeCapability,
     RuntimeCreateSpec,
     RuntimeExecResult,
@@ -89,12 +90,12 @@ class FakeRuntime:
     def list_managed(self, deployment_id: str):
         return [(sid, "") for sid in self.managed if sid.startswith("sb_")]
 
-    def write_file(self, handle: RuntimeHandle, path: str, data: bytes, *, mode: int = 0o644) -> None:
+    def write_file(self, handle: RuntimeHandle, path: str, data: bytes | StagedFile, *, mode: int = 0o644) -> None:
         if self.quota_exceeded:
             from sandboxd.runtime.docker import DockerWorkspaceQuotaExceeded
 
             raise DockerWorkspaceQuotaExceeded("quota exceeded")
-        self.files[(handle.sandbox_id, path)] = data
+        self.files[(handle.sandbox_id, path)] = data.stream.read() if isinstance(data, StagedFile) else data
 
     def delete_file(self, handle: RuntimeHandle, path: str) -> None:
         self.files.pop((handle.sandbox_id, path), None)
@@ -104,6 +105,9 @@ class FakeRuntime:
         if data is None:
             raise RuntimeError("file not found")
         return data[:limit_bytes]
+
+    def read_file_into(self, handle, path, limit_bytes, output):
+        output.write(self.read_file(handle, path, limit_bytes))
 
     def list_files(self, handle: RuntimeHandle, prefix: str, limit: int, cursor: str | None):
         entries = []

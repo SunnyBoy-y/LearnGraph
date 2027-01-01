@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import time
 from typing import Any
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.upload_staging import reserved_upload_bytes, staging_lock
 from app.domain.models import (
     Evidence,
     AudioTranscription,
@@ -35,6 +37,7 @@ from app.domain.models import (
     MessageVersion,
     SessionWorkspaceEntry,
     SourceRecord,
+    Workspace,
     utc_now,
 )
 from app.domain.schemas.files import (
@@ -834,10 +837,12 @@ class FileService:
                 {"extension": uploaded_extension},
             )
 
-        # Workspace storage quota (aggregate, not per-file): reject before
-        # streaming when the workspace is already at/over budget. The quota
-        # check is best-effort (a concurrent writer can race past it); the
-        # per-file ceiling remains the hard cap enforced by storage.store.
+        if getattr(upload, 'size', None) is not None and upload.size > self.settings.max_upload_bytes:
+            raise AppError(413, 'file_too_large', 'File exceeds maximum upload size',
+                           {'max_bytes': self.settings.max_upload_bytes})
+
+        # Fast rejection before streaming; registration rechecks the measured
+        # bytes after deduplication under the workspace writer lock.
         quota_bytes = self.settings.workspace_storage_quota_bytes
         if quota_bytes and quota_bytes > 0:
             used = await run_in_threadpool(lambda: self.db.scalar(
@@ -927,6 +932,17 @@ class FileService:
                 self.db.flush()
             return existing_same
 
+        quota = self.settings.workspace_storage_quota_bytes
+        if quota > 0:
+            if self.db.get_bind().dialect.name == 'postgresql':
+                self.db.execute(select(Workspace.id).where(Workspace.id == self.workspace_id).with_for_update())
+            used = self.db.scalar(select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(
+                FileRecord.workspace_id == self.workspace_id, FileRecord.lifecycle_status != 'deleted',
+            )) or 0
+            if used + stored.size_bytes > quota:
+                raise AppError(413, 'workspace_storage_quota_exceeded', 'Workspace upload quota exceeded',
+                               {'max_bytes': quota, 'remaining_bytes': max(0, quota - used)})
+
         resolved_name = self._unique_original_name(
             self.db,
             self.workspace_id,
@@ -983,7 +999,10 @@ class FileService:
         return record
 
     def _chunk_uploads_root(self) -> Path:
-        root = Path(self.settings.storage_root).expanduser() / ".chunk_uploads" / self.workspace_id
+        base = Path(self.settings.storage_root).expanduser().resolve() / ".chunk_uploads"
+        root = base / self.workspace_id
+        if root.parent != base or root.resolve() != root:
+            raise AppError(400, "invalid_upload_path", "Invalid upload workspace")
         root.mkdir(parents=True, exist_ok=True)
         return root
 
@@ -992,26 +1011,10 @@ class FileService:
         if not safe_id or len(safe_id) > 64 or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for c in safe_id):
             raise AppError(400, "invalid_upload_id", "Invalid chunk upload identifier")
         root = self._chunk_uploads_root().resolve()
-        candidate = (root / safe_id).resolve()
-        try:
-            candidate.relative_to(root)
-        except ValueError as exc:
-            raise AppError(400, "invalid_upload_id", "Invalid chunk upload identifier") from exc
+        candidate = root / safe_id
+        if candidate.resolve() != candidate:
+            raise AppError(400, "invalid_upload_id", "Invalid chunk upload identifier")
         return candidate
-
-    def _cleanup_stale_chunk_uploads(self, max_age_seconds: int = 24 * 3600) -> None:
-        root = self._chunk_uploads_root()
-        cutoff = time.time() - max_age_seconds
-        try:
-            for entry in root.iterdir():
-                if not entry.is_dir():
-                    continue
-                meta_path = entry / "meta.json"
-                mtime = meta_path.stat().st_mtime if meta_path.is_file() else entry.stat().st_mtime
-                if mtime < cutoff:
-                    shutil.rmtree(entry, ignore_errors=True)
-        except OSError:
-            pass
 
     def _read_chunk_meta(self, upload_id: str) -> tuple[Path, dict[str, Any]]:
         session_dir = self._chunk_session_dir(upload_id)
@@ -1020,9 +1023,13 @@ class FileService:
             raise AppError(404, "upload_session_not_found", "Upload session not found or expired")
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise AppError(404, "upload_session_not_found", "Upload session metadata is unreadable") from exc
-        if meta.get("workspace_id") != self.workspace_id or meta.get("actor_id") != self.actor_id:
+        if (not isinstance(meta, dict) or meta.get("upload_id") != session_dir.name
+                or meta.get("workspace_id") != self.workspace_id or meta.get("actor_id") != self.actor_id
+                or not isinstance(meta.get("filename"), str)
+                or not all(isinstance(meta.get(k), int) and meta[k] > 0 for k in ("total_size", "chunk_size", "total_chunks"))
+                or meta["total_chunks"] > 2048):
             raise AppError(404, "upload_session_not_found", "Upload session not found in this workspace")
         return session_dir, meta
 
@@ -1058,6 +1065,7 @@ class FileService:
                 413,
                 "file_too_large",
                 f"File exceeds maximum upload size of {self.settings.max_upload_bytes} bytes",
+                {"max_bytes": self.settings.max_upload_bytes},
             )
         # Reusing existing content consumes no additional storage, even when
         # the workspace's upload quota is already full.
@@ -1068,6 +1076,7 @@ class FileService:
                         "total_size": existing.size_bytes, "chunk_size": chunk_size,
                         "total_chunks": max(1, math.ceil(existing.size_bytes / chunk_size)),
                         "uploaded_chunks": [], "already_exists": True, "existing_file": existing}
+        used = 0
         quota_bytes = self.settings.workspace_storage_quota_bytes
         if quota_bytes and quota_bytes > 0:
             used = self.db.scalar(
@@ -1087,10 +1096,8 @@ class FileService:
         if total_chunks > 2048:
             raise AppError(400, "too_many_chunks", "Chunk count exceeds limit (2048); use a larger chunk_size")
 
-        self._cleanup_stale_chunk_uploads()
         upload_id = uuid4().hex
         session_dir = self._chunk_session_dir(upload_id)
-        session_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "upload_id": upload_id,
             "workspace_id": self.workspace_id,
@@ -1104,7 +1111,15 @@ class FileService:
             "expected_sha256": sha256.strip().casefold() if sha256 else None,
             "created_at": time.time(),
         }
-        (session_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        with staging_lock(session_dir.parent):
+            if quota_bytes > 0 and used + total_size + reserved_upload_bytes(session_dir.parent) > quota_bytes:
+                raise AppError(413, "workspace_storage_quota_exceeded", "Workspace upload quota exceeded")
+            session_dir.mkdir()
+            try:
+                (session_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            except BaseException:
+                shutil.rmtree(session_dir, ignore_errors=True)
+                raise
         return {
             "upload_id": upload_id,
             "filename": uploaded_name,
@@ -1131,6 +1146,10 @@ class FileService:
         }
 
     def store_upload_chunk(self, upload_id: str, chunk_index: int, data: bytes) -> dict[str, Any]:
+        with staging_lock(self._chunk_uploads_root()):
+            return self._store_upload_chunk(upload_id, chunk_index, data)
+
+    def _store_upload_chunk(self, upload_id: str, chunk_index: int, data: bytes) -> dict[str, Any]:
         session_dir, meta = self._read_chunk_meta(upload_id)
         total_chunks = int(meta["total_chunks"])
         total_size = int(meta["total_size"])
@@ -1147,17 +1166,31 @@ class FileService:
             )
         part_path = session_dir / f"part-{chunk_index:06d}.bin"
         tmp_path = session_dir / f"part-{chunk_index:06d}.{uuid4().hex[:8]}.tmp"
-        tmp_path.write_bytes(data)
-        tmp_path.replace(part_path)
+        try:
+            tmp_path.write_bytes(data)
+            tmp_path.replace(part_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        uploaded = self._list_uploaded_chunk_indices(session_dir, total_chunks)
+        if meta.get("source") == "chat_attachment" and len(uploaded) == total_chunks:
+            (session_dir / ".ready").touch()
+        os.utime(session_dir)
         return {
             "upload_id": upload_id,
             "chunk_index": chunk_index,
             "size_bytes": len(data),
-            "uploaded_chunks": self._list_uploaded_chunk_indices(session_dir, total_chunks),
+            "uploaded_chunks": uploaded,
         }
 
     def _prepare_chunk_completion(self, upload_id: str):
         session_dir, meta = self._read_chunk_meta(upload_id)
+        with staging_lock(session_dir.parent):
+            if not session_dir.is_dir():
+                raise AppError(404, "upload_session_not_found", "Upload session not found or expired")
+            return self._claim_chunk_upload(session_dir, meta)
+
+    @staticmethod
+    def _claim_chunk_upload(session_dir: Path, meta: dict[str, Any]):
         total_chunks = int(meta["total_chunks"])
         total_size = int(meta["total_size"])
         missing = [
@@ -1178,7 +1211,10 @@ class FileService:
                 "upload_size_mismatch",
                 f"Uploaded bytes ({actual_total}) do not match declared total_size ({total_size})",
             )
-        return session_dir, meta
+        # The public upload ID no longer resolves while the worker assembles it.
+        # A process crash still leaves a recognizable, expiring staging directory.
+        os.utime(session_dir)
+        return session_dir.rename(session_dir.with_suffix(".assembling")), meta
 
     async def complete_chunk_upload(self, upload_id: str) -> FileRecord:
         session_dir, meta = await run_in_threadpool(self._prepare_chunk_completion, upload_id)
@@ -1186,6 +1222,7 @@ class FileService:
 
         async def assembled_chunks() -> AsyncIterator[bytes]:
             for idx in range(total_chunks):
+                await run_in_threadpool(os.utime, session_dir)
                 part_path = session_dir / f"part-{idx:06d}.bin"
                 handle = await run_in_threadpool(part_path.open, "rb")
                 try:
@@ -1194,13 +1231,13 @@ class FileService:
                 finally:
                     await run_in_threadpool(handle.close)
 
-        stored = await self.storage.store(
-            self.workspace_id,
-            meta["filename"],
-            assembled_chunks(),
-            self.settings.max_upload_bytes,
-        )
         try:
+            stored = await self.storage.store(
+                self.workspace_id,
+                meta["filename"],
+                assembled_chunks(),
+                self.settings.max_upload_bytes,
+            )
             expected_sha = meta.get("expected_sha256")
             if expected_sha and stored.sha256 != expected_sha:
                 await run_in_threadpool(self.storage.delete, stored.object_key)
@@ -1220,8 +1257,13 @@ class FileService:
         return record
 
     def abort_chunk_upload(self, upload_id: str) -> None:
-        session_dir, _ = self._read_chunk_meta(upload_id)
-        shutil.rmtree(session_dir, ignore_errors=True)
+        # Finalization removes the temporary directory even on checksum failure.
+        # An abort retry for an already removed session has nothing left to do.
+        with staging_lock(self._chunk_uploads_root()):
+            if not self._chunk_session_dir(upload_id).exists():
+                return
+            session_dir, _ = self._read_chunk_meta(upload_id)
+            shutil.rmtree(session_dir)
 
     def parse(self, file_id: str) -> FileRecord:
         # Keep the compatibility endpoint, but route it through the same

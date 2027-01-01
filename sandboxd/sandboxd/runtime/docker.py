@@ -25,14 +25,17 @@ import logging
 import re
 import struct
 import tarfile
+import tempfile
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit, urlunsplit
 
 from sandboxd.runtime.port import (
+    FILE_MEMORY_LIMIT,
+    StagedFile,
     RuntimeCapability,
     RuntimeCreateSpec,
     RuntimeExecResult,
@@ -1392,7 +1395,7 @@ class DockerRuntimeBackend:
         finally:
             self._close(client)
 
-    def write_file(self, handle: RuntimeHandle, path: str, data: bytes, *, mode: int = 0o644) -> None:
+    def write_file(self, handle: RuntimeHandle, path: str, data: bytes | StagedFile, *, mode: int = 0o644) -> None:
         safe = validate_relative_path(path)
         client = self._client()
         try:
@@ -1420,9 +1423,10 @@ class DockerRuntimeBackend:
                 with self._usage_lock:
                     self._usage_cache.pop(container.id, None)
                 raise DockerWorkspaceQuotaExceeded("workspace file count quota exceeded")
-            tar_stream = _tar_file_with_dirs(safe.value, data, mode=mode)
             try:
-                container.put_archive(WORKSPACE_MOUNT, tar_stream)
+                with tempfile.SpooledTemporaryFile(max_size=FILE_MEMORY_LIMIT) as tar_stream:
+                    _tar_file_with_dirs(tar_stream, safe.value, data, mode=mode)
+                    container.put_archive(WORKSPACE_MOUNT, tar_stream)
             except Exception as exc:
                 with self._usage_lock:
                     self._usage_cache.pop(container.id, None)
@@ -1456,6 +1460,11 @@ class DockerRuntimeBackend:
             self._close(client)
 
     def read_file(self, handle: RuntimeHandle, path: str, limit_bytes: int) -> bytes:
+        output = io.BytesIO()
+        self.read_file_into(handle, path, limit_bytes, output)
+        return output.getvalue()
+
+    def read_file_into(self, handle: RuntimeHandle, path: str, limit_bytes: int, output: BinaryIO) -> None:
         safe = validate_relative_path(path)
         client = self._client()
         try:
@@ -1464,7 +1473,7 @@ class DockerRuntimeBackend:
                 stream, _ = container.get_archive(f"{WORKSPACE_MOUNT}/{safe.value}")
             except Exception as exc:
                 raise DockerRuntimeError(f"failed to read workspace file: {type(exc).__name__}") from exc
-            data = bytearray()
+            written = 0
             with tarfile.open(fileobj=_StreamReader(stream), mode="r|") as tar:
                 for member in tar:
                     if not member.isfile():
@@ -1479,10 +1488,10 @@ class DockerRuntimeBackend:
                         chunk = fileobj.read(64 * 1024)
                         if not chunk:
                             break
-                        data.extend(chunk)
-                        if len(data) > limit_bytes:
+                        written += len(chunk)
+                        if written > limit_bytes:
                             raise DockerRuntimeError("workspace file exceeds the read limit")
-            return bytes(data)
+                        output.write(chunk)
         finally:
             self._close(client)
 
@@ -1603,7 +1612,7 @@ class _StreamReader(io.RawIOBase):
         return chunk
 
 
-def _tar_file_with_dirs(relative_path: str, data: bytes, *, mode: int) -> io.BytesIO:
+def _tar_file_with_dirs(stream: BinaryIO, relative_path: str, data: bytes | StagedFile, *, mode: int) -> None:
     """Build a strict tar archive: the target file plus every parent directory.
 
     uid/gid are pinned to the runner user (65532) for every member so the
@@ -1614,7 +1623,6 @@ def _tar_file_with_dirs(relative_path: str, data: bytes, *, mode: int) -> io.Byt
     file inside them (python-pptx / openpyxl / zipfile ...).
     """
     parts = [p for p in relative_path.replace("\\", "/").split("/") if p]
-    stream = io.BytesIO()
     now = int(time.time())
     with tarfile.open(fileobj=stream, mode="w") as tar:
         for depth in range(1, len(parts)):
@@ -1636,6 +1644,5 @@ def _tar_file_with_dirs(relative_path: str, data: bytes, *, mode: int) -> io.Byt
         info.gname = "learngraph"
         info.mtime = now
         info.type = tarfile.REGTYPE
-        tar.addfile(info, io.BytesIO(data))
+        tar.addfile(info, data.stream if isinstance(data, StagedFile) else io.BytesIO(data))
     stream.seek(0)
-    return stream

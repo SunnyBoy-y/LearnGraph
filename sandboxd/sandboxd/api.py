@@ -11,9 +11,14 @@ Deployment notes:
 from __future__ import annotations
 
 import logging
+import tempfile
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+
+from sandboxd.runtime.port import FILE_MEMORY_LIMIT, StagedFile
 
 from sandboxd.auth import AdminAuth, ServiceAuth, request_id_header
 from sandboxd.controller import SandboxController, SandboxdError
@@ -237,17 +242,27 @@ class SandboxAPI:
                 size = int(content_length)
             except ValueError:
                 return JSONResponse(status_code=400, content={"error": {"code": "invalid_request", "message": "invalid Content-Length"}})
-            if size > self.controller.config.max_file_bytes:
+            if size < 0 or size > self.controller.config.max_file_bytes:
                 return _error_response(SandboxdError("file_too_large", "file exceeds the daemon file limit"), request_id_header(request))
             if mode not in (0o444, 0o644, 0o600):
                 return JSONResponse(status_code=400, content={"error": {"code": "invalid_request", "message": "unsupported file mode"}})
-            data = await request.body()
-            if len(data) != size:
-                return JSONResponse(status_code=400, content={"error": {"code": "invalid_request", "message": "body length mismatch"}})
-            try:
-                self.controller.write_file(sandbox_id, self._scope(request, x_sandbox_scope), path, data, mode=mode, fence=self._fence(request))
-            except SandboxdError as exc:
-                return _error_response(exc, request_id_header(request))
+            with tempfile.SpooledTemporaryFile(max_size=FILE_MEMORY_LIMIT) as staged:
+                received = 0
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > size:
+                        break
+                    if chunk:
+                        await run_in_threadpool(staged.write, chunk)
+                if received != size:
+                    return JSONResponse(status_code=400, content={"error": {"code": "invalid_request", "message": "body length mismatch"}})
+                staged.seek(0)
+                data = StagedFile(staged, size) if size > FILE_MEMORY_LIMIT else staged.read()
+                try:
+                    await run_in_threadpool(self.controller.write_file, sandbox_id, self._scope(request, x_sandbox_scope),
+                                            path, data, mode=mode, fence=self._fence(request))
+                except SandboxdError as exc:
+                    return _error_response(exc, request_id_header(request))
             return Response(status_code=status.HTTP_204_NO_CONTENT)
 
         @router.get("/sandboxes/{sandbox_id}/files", dependencies=[Depends(self.service_auth)])
@@ -255,15 +270,29 @@ class SandboxAPI:
             sandbox_id: str,
             request: Request,
             path: str,
-            limit: int = 64 * 1024 * 1024,
+            limit: int | None = None,
             x_sandbox_scope: str | None = Header(default=None, alias="X-Sandbox-Scope"),
         ) -> Response:
-            bounded = max(1, min(limit, self.controller.config.max_file_bytes))
+            maximum = self.controller.config.max_file_bytes
+            bounded = maximum if limit is None else max(1, min(limit, maximum))
+            staged = tempfile.SpooledTemporaryFile(max_size=FILE_MEMORY_LIMIT)
             try:
-                data = self.controller.read_file(sandbox_id, self._scope(request, x_sandbox_scope), path, bounded, fence=self._fence(request))
+                self.controller.read_file(sandbox_id, self._scope(request, x_sandbox_scope), path, bounded,
+                                          fence=self._fence(request), output=staged)
+                size = staged.tell()
+                staged.seek(0)
+                if size <= FILE_MEMORY_LIMIT:
+                    with staged:
+                        return Response(content=staged.read(), media_type="application/octet-stream")
+                return StreamingResponse(iter(lambda: staged.read(1024 * 1024), b""),
+                                         media_type="application/octet-stream", headers={"Content-Length": str(size)},
+                                         background=BackgroundTask(staged.close))
             except SandboxdError as exc:
+                staged.close()
                 return _error_response(exc, request_id_header(request))
-            return Response(content=data, media_type="application/octet-stream")
+            except BaseException:
+                staged.close()
+                raise
 
         @router.delete("/sandboxes/{sandbox_id}/files", dependencies=[Depends(self.service_auth)])
         def delete_file(

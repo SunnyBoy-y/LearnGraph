@@ -24,7 +24,16 @@ from app.services.document_parsers import (
 WHITELIST_DOCUMENT_EXTENSIONS = (
     BUILT_IN_DOCUMENT_EXTENSIONS | ISOLATED_DOCUMENT_EXTENSIONS
 )
-OPTIONAL_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"}
+OPTIONAL_IMAGE_EXTENSIONS = {
+    ".png", ".apng", ".jpg", ".jpeg", ".jfif", ".jpe", ".webp", ".gif", ".tif", ".tiff",
+    ".heic", ".heif", ".avif", ".bmp", ".ico",
+}
+RASTER_IMAGE_MIMES = {
+    "image/png", "image/x-png", "image/apng", "image/jpeg", "image/jpg", "image/pjpeg",
+    "image/jfif", "image/webp", "image/gif", "image/tiff", "image/tif", "image/bmp",
+    "image/x-ms-bmp", "image/heif", "image/heic", "image/avif", "image/vnd.microsoft.icon",
+    "image/x-icon", "image/ico", "image/*",
+}
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".amr", ".silk", ".flac", ".aac"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm", ".mkv", ".flv", ".wmv"}
 
@@ -58,6 +67,14 @@ def is_image_attachment(file: FileRecord) -> bool:
     if mime.startswith("image/"):
         return True
     return file_extension(file.original_name) in OPTIONAL_IMAGE_EXTENSIONS
+
+
+def is_raster_image_candidate(file: FileRecord) -> bool:
+    mime = (file.mime_type or "").partition(";")[0].strip().casefold()
+    return mime in RASTER_IMAGE_MIMES or (
+        file_extension(file.original_name) in OPTIONAL_IMAGE_EXTENSIONS
+        and not mime.startswith(("video/", "audio/"))
+    )
 
 
 def is_audio_attachment(file: FileRecord) -> bool:

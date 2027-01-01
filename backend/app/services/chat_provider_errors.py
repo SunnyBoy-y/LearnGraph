@@ -126,6 +126,22 @@ _IMAGE_INPUT_UNSUPPORTED_PATTERNS = (
 )
 
 
+def is_image_payload_rejection(exc: BaseException) -> bool:
+    """An issue with this image, not a permanent model capability observation."""
+    if not isinstance(exc, ProviderHTTPError) or exc.status_code not in {400, 413, 415, 422}:
+        return False
+    message = _safe_provider_error_message(exc, limit=1000).casefold().replace("_", " ")
+    if exc.status_code == 413:
+        return True
+    return any(marker in message for marker in (
+        "invalid image", "unsupported image format", "unsupported image type", "image format is not supported",
+        "image media type", "image mime", "image/png", "image/webp", "image/gif", "image/jpeg",
+        "failed to decode image", "could not process image", "unable to decode image", "image data is invalid",
+        "image too large", "image is too large", "image dimensions", "image exceeds", "image size exceeds",
+        "图片格式", "图像格式", "图片过大", "图片尺寸", "图片解码失败", "图片大小超过",
+    ))
+
+
 def _is_native_image_input_unsupported(exc: BaseException) -> bool:
     """Classify a permanent upstream rejection of image input.
 
@@ -134,7 +150,7 @@ def _is_native_image_input_unsupported(exc: BaseException) -> bool:
     than silently switching models and hiding a broken Provider configuration.
     """
 
-    if not isinstance(exc, ProviderHTTPError):
+    if not isinstance(exc, ProviderHTTPError) or is_image_payload_rejection(exc):
         return False
     if getattr(exc, "status_code", None) not in {400, 404, 415, 422}:
         return False

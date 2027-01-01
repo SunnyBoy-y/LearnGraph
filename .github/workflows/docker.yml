@@ -214,6 +214,18 @@ jobs:
             exit 1
           fi
           docker compose exec -T app python -m app.container_runtime health
+          docker compose exec -T app python - <<'PY'
+          import shutil, subprocess
+          from app.core.config import get_settings
+          settings = get_settings()
+          assert settings.max_upload_bytes == settings.sandbox_agent_file_bytes == 512 * 1024**2
+          assert settings.sandbox_agent_archive_bytes > settings.max_upload_bytes
+          assert settings.workspace_storage_quota_bytes == 10 * 1024**3
+          assert shutil.which('ffprobe')
+          encoders = subprocess.check_output(['ffmpeg', '-v', 'error', '-encoders'], text=True)
+          assert all(codec in encoders for codec in ('libx264', 'libmp3lame', 'aac'))
+          PY
+          docker compose exec -T sandboxd python -c 'from sandboxd.config import SandboxdConfig; assert SandboxdConfig.from_env().max_file_bytes == 512 * 1024**2'
           # The egress network must exist on the host Docker Engine and be
           # internal (dynamic sandbox containers join it by name).
           docker network inspect --format '{{.Internal}} {{.Name}}' learngraph-egress | grep -q 'true'

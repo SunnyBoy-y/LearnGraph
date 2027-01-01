@@ -12,7 +12,19 @@ inside concrete adapters.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import BinaryIO, Protocol
+
+
+FILE_MEMORY_LIMIT = 8 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class StagedFile:
+    stream: BinaryIO
+    size: int
+
+    def __len__(self) -> int:
+        return self.size
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,9 +88,10 @@ class RuntimeBackendPort(Protocol):
     def resume(self, sandbox_id: str, runtime_instance_id: str | None) -> RuntimeHandle: ...
     def stop(self, handle: RuntimeHandle) -> None: ...
     def delete(self, handle: RuntimeHandle) -> None: ...
-    def write_file(self, handle: RuntimeHandle, path: str, data: bytes, *, mode: int = 0o644) -> None: ...
+    def write_file(self, handle: RuntimeHandle, path: str, data: bytes | StagedFile, *, mode: int = 0o644) -> None: ...
     def delete_file(self, handle: RuntimeHandle, path: str) -> None: ...
     def read_file(self, handle: RuntimeHandle, path: str, limit_bytes: int) -> bytes: ...
+    def read_file_into(self, handle: RuntimeHandle, path: str, limit_bytes: int, output: BinaryIO) -> None: ...
     def list_files(
         self, handle: RuntimeHandle, prefix: str, limit: int, cursor: str | None
     ) -> tuple[list[RuntimeFileEntry], str | None]: ...

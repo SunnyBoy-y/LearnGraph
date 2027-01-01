@@ -167,7 +167,7 @@ class Capabilities(BaseModel):
     )
     limits: dict[str, int] = Field(
         default_factory=lambda: {
-            "max_file_bytes": 256 * 1024 * 1024,
+            "max_file_bytes": 512 * 1024 * 1024,
             "max_request_bytes": 16 * 1024 * 1024,
             "max_stdout_bytes": 256 * 1024,
             "max_argv_count": 64,

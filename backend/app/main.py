@@ -35,6 +35,7 @@ from app.core.scheduler import (
 from app.services.durable_queue import (
     supervise_durable_queue,
 )
+from app.core.upload_staging import upload_cleanup_scheduler
 from app.services.memory_outbox_runtime import memory_outbox_scheduler
 from app.services.model_pricing_sync import model_pricing_sync_worker
 from app.services.document_learning import mark_interrupted_document_jobs
@@ -190,6 +191,8 @@ async def lifespan(app: FastAPI):
     from app.services.provider_balance_lifecycle import balance_worker
     balance_stop = asyncio.Event()
     balance_task = asyncio.create_task(balance_worker(balance_stop))
+    upload_stop = asyncio.Event()
+    upload_task = asyncio.create_task(upload_cleanup_scheduler(upload_stop, settings))
     pricing_stop = asyncio.Event()
     pricing_task = asyncio.create_task(model_pricing_sync_worker(pricing_stop)) if settings.models_dev_refresh_enabled else None
     from app.services.scheduled_tasks import scheduled_task_worker
@@ -218,6 +221,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        upload_stop.set()
+        await upload_task
         if wechat_stop is not None and wechat_task is not None:
             wechat_stop.set()
             await wechat_task

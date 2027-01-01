@@ -23,10 +23,11 @@ import shutil
 import subprocess
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from sandboxd.config import SandboxdConfig
 from sandboxd.runtime.port import (
+    StagedFile,
     RuntimeCapability,
     RuntimeCreateSpec,
     RuntimeExecResult,
@@ -516,10 +517,14 @@ class OciRuntimeBackend:
     def _workspace_path(self, handle: RuntimeHandle, path: str) -> Path:
         return self._workspace_dir(handle.sandbox_id) / _safe_relative(path)
 
-    def write_file(self, handle: RuntimeHandle, path: str, data: bytes, *, mode: int = 0o644) -> None:
+    def write_file(self, handle: RuntimeHandle, path: str, data: bytes | StagedFile, *, mode: int = 0o644) -> None:
         target = self._workspace_path(handle, path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        if isinstance(data, StagedFile):
+            with target.open('wb') as output:
+                shutil.copyfileobj(data.stream, output, 1024 * 1024)
+        else:
+            target.write_bytes(data)
         os.chmod(target, mode)
         os.chown(target, int(RUNNER_UID), int(RUNNER_GID))
 
@@ -534,7 +539,17 @@ class OciRuntimeBackend:
         target = self._workspace_path(handle, path)
         if not target.is_file():
             raise OciRuntimeError(f"workspace file not found: {path}")
-        return target.read_bytes()[:limit_bytes]
+        with target.open('rb') as source:
+            return source.read(limit_bytes)
+
+    def read_file_into(self, handle: RuntimeHandle, path: str, limit_bytes: int, output: BinaryIO) -> None:
+        target = self._workspace_path(handle, path)
+        if not target.is_file():
+            raise OciRuntimeError(f"workspace file not found: {path}")
+        with target.open('rb') as source:
+            while limit_bytes and (chunk := source.read(min(1024 * 1024, limit_bytes))):
+                output.write(chunk)
+                limit_bytes -= len(chunk)
 
     def list_files(
         self, handle: RuntimeHandle, prefix: str, limit: int, cursor: str | None

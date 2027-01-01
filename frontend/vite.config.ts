@@ -11,12 +11,14 @@ function deferredLibraryGuard(): Plugin {
     apply: 'build',
     generateBundle(_options, bundle) {
       const highlighterRoots = new Map<string, string>()
+      const encoderChunks = new Set<string>()
       for (const output of Object.values(bundle)) {
         if (output.type !== 'chunk') continue
         for (const moduleId of Object.keys(output.modules)) {
           const id = moduleId.split(String.fromCharCode(92)).join('/')
           const marker = '/node_modules/'
           const relative = id.slice(id.lastIndexOf(marker) + marker.length)
+          if (id.includes(marker) && relative.startsWith('mediabunny/')) encoderChunks.add(output.fileName)
           const name = relative.startsWith('@shikijs/')
             ? relative.split('/').slice(0, 2).join('/')
             : relative.startsWith('shiki/') ? 'shiki' : undefined
@@ -29,6 +31,7 @@ function deferredLibraryGuard(): Plugin {
           highlighterRoots.set(name, root)
         }
       }
+      if (encoderChunks.size > 1) this.error('Media encoder modules must be emitted in a single deferred chunk.')
       const pending = Object.values(bundle)
         .filter((output) => output.type === 'chunk' && output.isEntry)
         .map((output) => output.fileName)
@@ -39,6 +42,7 @@ function deferredLibraryGuard(): Plugin {
         visited.add(fileName)
         const output = bundle[fileName]
         if (!output || output.type !== 'chunk') continue
+        if (encoderChunks.has(fileName)) this.error(`Media encoder loaded before it is needed: ${fileName}`)
         if (Object.keys(output.modules).some((id) => /node_modules[\\/](monaco-editor|pptx-preview)[\\/]/.test(id))) {
           this.error(`Deferred editor/preview code is in the initial static import graph: ${fileName}`)
         }
@@ -164,6 +168,16 @@ export default defineConfig(({ mode }) => {
                 // complete editor family together, like React and motion below.
                 name: 'composer-editor',
                 test: /node_modules[\\/](@tiptap|prosemirror-[a-z0-9-]+|orderedmap|rope-sequence|w3c-keyname|crelt)[\\/]/,
+                priority: 30,
+                entriesAware: false,
+                minSize: 0,
+                maxSize: Number.POSITIVE_INFINITY,
+              },
+              {
+                // Splitting the container readers by size can initialize a
+                // subclass before its base class when the encoder is imported.
+                name: 'media-encoder',
+                test: /node_modules[\\/]mediabunny[\\/]/,
                 priority: 30,
                 entriesAware: false,
                 minSize: 0,

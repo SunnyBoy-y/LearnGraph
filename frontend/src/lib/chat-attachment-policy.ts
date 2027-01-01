@@ -71,12 +71,20 @@ export const WHITELIST_DOCUMENT_EXTENSIONS = new Set([
 
 export const IMAGE_EXTENSIONS = new Set([
   ".png",
+  ".apng",
   ".jpg",
   ".jpeg",
+  ".jpe",
+  ".jfif",
   ".webp",
   ".gif",
   ".tif",
   ".tiff",
+  ".heic",
+  ".heif",
+  ".avif",
+  ".bmp",
+  ".ico",
 ]);
 export const AUDIO_EXTENSIONS = new Set([
   ".mp3",
@@ -170,6 +178,16 @@ export function canSendNativeAudio(
 
 export function isSpecialBinaryName(name: string): boolean {
   return SPECIAL_BINARY_EXTENSIONS.has(fileExtension(name));
+}
+
+export function canPrepareChatAudio(
+  provider: Pick<Provider, 'provider_type' | 'base_url'> | undefined,
+  model: Pick<ProviderModel, 'capabilities'> | undefined,
+  name: string,
+  mime?: string | null,
+) {
+  if (!isAudioNameOrMime(name, mime) || isSpecialBinaryName(name) || fileExtension(name) === '.silk') return false;
+  return canSendNativeAudio(provider, model, name, mime) || canSendNativeAudio(provider, model, 'transfer.mp3', 'audio/mpeg');
 }
 
 export function isFastThinkingWhitelistDocument(name: string): boolean {

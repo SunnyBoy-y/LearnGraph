@@ -16,7 +16,7 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, BinaryIO
 
 from sandboxd.config import (
     PROTOCOL_MAX,
@@ -44,7 +44,7 @@ from sandboxd.protocol import (
     RUNTIME_KINDS,
     SandboxView,
 )
-from sandboxd.runtime.port import RuntimeBackendPort, RuntimeCreateSpec, RuntimeHandle
+from sandboxd.runtime.port import RuntimeBackendPort, RuntimeCreateSpec, RuntimeHandle, StagedFile
 from sandboxd.runtime.docker import (
     DockerOutputLimitExceeded,
     DockerRuntimeError,
@@ -971,7 +971,7 @@ class SandboxController:
 
     # --- files -------------------------------------------------------------
 
-    def write_file(self, sandbox_id: str, scope: str, path: str, data: bytes, *, mode: int = 0o644, fence: int | None = None) -> None:
+    def write_file(self, sandbox_id: str, scope: str, path: str, data: bytes | StagedFile, *, mode: int = 0o644, fence: int | None = None) -> None:
         safe_value = _safe_path(path)
         if len(data) > self.config.max_file_bytes:
             raise SandboxdError("file_too_large", "file exceeds the daemon file limit")
@@ -994,12 +994,16 @@ class SandboxController:
             self.runtime.delete_file(handle, safe_value)
             self._touch(sandbox_id)
 
-    def read_file(self, sandbox_id: str, scope: str, path: str, limit_bytes: int, *, fence: int | None = None) -> bytes:
+    def read_file(self, sandbox_id: str, scope: str, path: str, limit_bytes: int, *, fence: int | None = None, output: BinaryIO | None = None) -> bytes:
         safe_value = _safe_path(path)
         with self._sandbox_lock(sandbox_id):
             record = self._require(sandbox_id, scope, fence=fence)
             handle = self._ensure_runtime(record)
-            data = self.runtime.read_file(handle, safe_value, limit_bytes)
+            if output is None:
+                data = self.runtime.read_file(handle, safe_value, limit_bytes)
+            else:
+                self.runtime.read_file_into(handle, safe_value, limit_bytes, output)
+                data = b""
             self._touch(sandbox_id)
         return data
 
