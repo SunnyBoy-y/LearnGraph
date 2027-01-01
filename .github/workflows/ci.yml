@@ -265,6 +265,12 @@ jobs:
       - name: Desktop offline resource compaction contracts
         run: node --test ../desktop/compact_runtime.test.mjs
       - run: npm run lint
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check incremental lint and architecture budgets
+        working-directory: .
+        run: npm run check:quality
       - name: TypeScript typecheck
         run: npm run typecheck
       - name: Unit and UI tests
@@ -397,7 +403,7 @@ jobs:
       - name: Prepare the owned PostgreSQL test image
         run: docker pull postgres:18-alpine
       - name: Verify scoped concurrency and global ordering
-        run: uv run --locked --extra test --extra voice --extra database-migration pytest tests/integration/test_postgresql_writer_scopes.py tests/integration/test_performance_queries_postgresql.py -q --junitxml=test-results/postgres-writer-scopes.xml
+        run: uv run --locked --extra test --extra voice --extra database-migration pytest tests/integration/test_postgresql_writer_scopes.py tests/integration/test_performance_queries_postgresql.py tests/integration/test_memory_governance_postgresql.py -q --junitxml=test-results/postgres-writer-scopes.xml
       - name: Upload writer ordering results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -12,6 +12,7 @@
     "dev:install": "node ./scripts/dev.mjs --install",
     "check": "node ./scripts/check.mjs",
     "check:git": "node --test scripts/check-git-hygiene.test.mjs && node ./scripts/check-git-hygiene.mjs",
+    "check:quality": "node --test scripts/quality-policy.test.mjs && node scripts/check-quality.mjs",
     "check:install": "node ./scripts/check.mjs --install",
     "check:frontend": "node ./scripts/check.mjs --skip-backend",
     "check:backend": "node ./scripts/check.mjs --skip-frontend",
