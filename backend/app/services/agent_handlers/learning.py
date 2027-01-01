@@ -291,9 +291,12 @@ def propose_graph(
         )
 
     try:
-        proposal = ModelConversationGraphProposal.model_validate(
-            {key: value for key, value in arguments.items() if key not in {"draft_id", "graph_id"}}
-        )
+        fields = {key: value for key, value in arguments.items() if key not in {"draft_id", "graph_id", "draft_version", "replace_refs"}}
+        fields["edges"] = [dict(edge) for edge in fields.get("edges", [])]
+        replacements = {i: edge.pop("replace_in_draft") for i, edge in enumerate(fields["edges"]) if "replace_in_draft" in edge}
+        if (replacements or arguments.get("replace_refs")) and not (arguments.get("draft_id") and arguments.get("draft_version")):
+            raise ValueError("Corrections require draft_id and draft_version")
+        proposal = ModelConversationGraphProposal.model_validate(fields)
     except Exception as exc:
         raise AppError(
             422,
@@ -317,7 +320,8 @@ def propose_graph(
         )
         if draft is None or draft.mode != mode or draft.graph_id != (graph.id if graph else None):
             raise AppError(404, "graph_draft_not_found", "This graph draft is not available in the session")
-        service.append_batch(draft, proposal, graph)
+        service.append_batch(draft, proposal, graph, replace_refs=set(arguments.get("replace_refs", [])),
+                             replace_relations=replacements, expected_version=arguments.get("draft_version"))
         db.commit()
         return runtime._success(
             {
@@ -325,8 +329,9 @@ def propose_graph(
                 "proposal_id": draft.id,
                 "status": draft.status,
                 "review_required": True,
-                "node_count": len(draft.proposal["nodes"]),
-                "material_count": len(draft.proposal.get("materials", [])),
+                "draft_version": draft.proposal["review"]["version"],
+                "node_count": draft.proposal["review"]["active"]["nodes"],
+                "material_count": draft.proposal["review"]["active"]["materials"],
             },
             {
                 "graph_change_set_id": draft.id,
@@ -363,6 +368,7 @@ def propose_graph(
         {
             "proposal_id": item.id,
             "draft_id": item.id,
+            "draft_version": item.proposal["review"]["version"],
             "mode": mode,
             "goal_id": goal.id,
             "graph_id": graph.id if graph else None,

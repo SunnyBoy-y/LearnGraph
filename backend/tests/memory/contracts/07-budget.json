@@ -1,0 +1,11 @@
+{
+  "group":"R", "basis":"01-design.md §13、15、17；test_memory_token_efficiency.py、test_read_mode_cutover.py、test_memory_batch_queue.py。固定预算分项仅用于确定性单元向量，不充当模型实际费用。",
+  "cases":[
+    {"id":"R01","given":"记忆包上限180，固定结构20、要求30、学习55、策略35、原文90；相同分词器计数适配夹具","events":["普通教学请求取前三项","只问原文时按原文查询","完全不相关时不注入"],"expect":{"teaching_tokens":140,"quote_tokens":110,"unrelated_tokens":0,"oversized_item_dropped_whole_package":false,"qualifiers_preserved":true},"proof":["package","usage"]},
+    {"id":"R02","given":"只剩一次调用、1400输入、250输出，但写页额度为零；另测所有维度仅足一项的并发预留","events":["尝试预留1000输入和180输出并需写页的任务","两个 worker 竞争仅可容一项的桶","并发重复结算"],"expect":{"write_budget_violation_admitted":false,"concurrent_reservations":1,"double_settlements":0,"foreground_floor_preserved":true},"proof":["usage","concurrency"]},
+    {"id":"R03","given":"凭据已记录 SENT，模型结果与账单未知，随后租约超时和结算窗口切换","events":["重启任务","跨窗口核账","没有提供方确证时再次尝试"],"expect":{"automatic_resends":0,"retained_charge":true,"released_as_unsent":false,"outcome_unknown":true},"proof":["job","usage","provider"]},
+    {"id":"R04","given":"无可核实的旧成本基线；另有可重放的已落盘抽取结果，及必须同步生效的撤回","events":["触发可选研究、向量和历史扫描","恢复已落盘结果","处理必要撤回"],"expect":{"optional_paid_calls":0,"optional_embedding_calls":0,"optional_archive_sweeps":0,"resend_for_saved_result":false,"revocation_blocked_immediately":true},"proof":["usage","job","read"]},
+    {"id":"R05","given":"两段画像依赖不同根，先无变化刷新，再仅改变一段；旧刷新结果比新结果晚到","events":["比较刷新指纹","更新单一依赖并重建","模拟旧 worker 回填"],"expect":{"unchanged_model_calls":0,"dirty_sections":1,"unchanged_section_rewritten":false,"old_revision_won":false,"summary_is_independent_root":false},"proof":["storage","job","usage"]},
+    {"id":"R06","given":"授权课程有明确主键节点，另有跨范围同名节点；向量不可用或索引过期；聊天与语音共享同一请求快照","events":["检索中文短词主键","调用语音路径","检查实际发送包、数据库访问与提供方"],"expect":{"authorized_short_term_hit":true,"cross_scope_hits":0,"full_table_python_scan":false,"duplicated_query_embedding":false,"history_uuid_list_in_prompt":false,"background_full_reindex":false},"proof":["read","package","provider","usage"]}
+  ]
+}

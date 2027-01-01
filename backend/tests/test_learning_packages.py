@@ -24,6 +24,10 @@ EXAM = {"title":"实践关卡","pass_score":80,"practical_points":30,"questions"
     for i,p in enumerate([20,20,30])]}
 LESSON = {"sections":[{"id":f"s{i}","title":"步骤","body":"先了解热锅的作用，观察食物的变化并判断是否完成。","takeaway":"观察后操作"} for i in range(2)],"svg":'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="80" height="80"/></svg>',"caption":"锅具图解","html":""}
 BLUEPRINT = {"title":"烹饪课","objectives":["掌握顺序"],"sections":["热锅","下菜"],"activity_brief":"烹饪小剧场","image_prompt":"","estimated_minutes":15}
+SCENE = '''<section><h1>烹饪实验</h1><style>.flame{opacity:var(--level)}</style><svg viewBox="0 0 200 100">
+<g data-lg-action="heat"><path d="M10 90H100"/><circle class="flame" data-lg-level="heat" cx="50" cy="70" r="12"/></g>
+<g data-lg-action="cook"><rect width="60" height="24"/><text x="10" y="40" data-lg-value="heat">0</text></g>
+<circle data-lg-when="heat=2" cx="60" cy="12" r="4"/></svg></section>'''
 
 @pytest.fixture
 def db(tmp_path, monkeypatch):
@@ -152,11 +156,25 @@ def test_experiment_completion_records_once_per_learner_enrollment(db):
         return service.progress(enrollment["id"], ProgressPatch(
             expected_revision=enrollment["revision"], action_id=action_id))
 
+    initial = run["progress"]["activity"]
+    run = action(api, run, "cook")
+    run = action(api, run, "cook")
+    blocked = run["progress"]["activity"]
+    assert blocked["values"] == initial["values"] and not blocked["completed"] and blocked["history"] == []
+    assert blocked["attempts"][0]["count"] == 2 and blocked["attempts"][0]["outcome"] == "blocked"
+    assert db.scalars(select(Evidence)).all() == []
+    with pytest.raises(AppError):
+        action(api, run, "unknown")
+    db.rollback()
     run = action(api, run, "heat")
     assert db.scalars(select(Evidence)).all() == []
     previous = run
     run = action(api, run, "cook")
     assert run["progress"]["activity"]["completed"]
+    attempts = run["progress"]["activity"]["attempts"]
+    assert [(a["action_id"], a["outcome"]) for a in attempts] == [
+        ("cook", "blocked"), ("heat", "executed"), ("cook", "executed")]
+    assert attempts[0]["values"] == initial["values"] and attempts[1]["values"] != initial["values"]
     with pytest.raises(AppError) as error:
         action(api, previous, "cook")
     assert error.value.code == "progress_conflict"
@@ -166,8 +184,10 @@ def test_experiment_completion_records_once_per_learner_enrollment(db):
     with pytest.raises(AppError):
         other.progress(run["id"], ProgressPatch(expected_revision=run["revision"], reset_activity=True))
     reset = api.progress(run["id"], ProgressPatch(expected_revision=run["revision"], reset_activity=True))
+    assert not reset["progress"]["activity"].get("attempts")
     action(api, action(api, reset, "heat"), "cook")
     other_run = other.start("n")
+    assert not other_run["progress"]["activity"].get("attempts")
     action(other, action(other, other_run, "heat"), "cook")
     evidence = db.scalars(select(Evidence)).all()
     assert {item.source_ref: item.metadata_json["actor_id"] for item in evidence} == {
@@ -241,12 +261,35 @@ def test_server_grading_requires_practice_and_badge_is_personal(db, monkeypatch,
     assert api.page("n")["achievement"] is not None if complete else api.page("n")["achievement"] is None
     assert svc(db,"other").page("n")["achievement"] is None
 
+def test_fresh_submission_on_identical_paper_does_not_count_as_transfer(db):
+    from app.services.memory_learning import reduce_performance
+    published(db)
+    api = svc(db)
+    for index in range(2):
+        trial = api.start_attempt("n", f"repeat-{index}")
+        api.patch_attempt(trial["id"], trial["revision"], answers={f"q{i}": "0" for i in range(3)})
+        api.submit(trial["id"])
+        job = lease(db, "learning.node_activity.grade")
+        lp.grade_attempt(job.id, job.lease_token, trial["id"])
+        db.expire_all()
+        assert db.get(LearningAttempt, trial["id"]).status == "failed"
+    rows = db.scalars(select(Evidence).order_by(Evidence.created_at)).all()
+    assert len(rows) == 2 and rows[0].source_ref != rows[1].source_ref
+    assert rows[0].source_content_hash == rows[1].source_content_hash
+    for historical in (False, True):
+        if historical:
+            for row in rows:
+                row.metadata_json = {**row.metadata_json, "variant_id": "pkg"}
+        result = reduce_performance(list(reversed(rows)), utc_now())
+        assert result["participation"] == 2 and result["opportunities"] == 1 and not result["transfer"]
+
+
 def test_pipeline_checkpoints_and_engagement_publication_race(db,monkeypatch):
     enable(db); node(db)
     calls=[]
     def generate_checked(_workspace_id,_actor_id,schema,_prompt,validator=None,normalize=None,*,label="",attempts=None,notes=None,**_kwargs):
         calls.append(schema)
-        value=deepcopy({Blueprint:BLUEPRINT,Lesson:LESSON,Activity:ACTIVITY,ActivityScene:{"html":"<main><h1>烹饪实验</h1><p>观察热锅，再选择操作。独立的实验场景。</p></main>"},Exam:EXAM}[schema])
+        value=deepcopy({Blueprint:BLUEPRINT,Lesson:LESSON,Activity:ACTIVITY,ActivityScene:{"html":SCENE},Exam:EXAM}[schema])
         value=schema.model_validate(normalize(value) if normalize else value).model_dump()
         if validator: validator(value)
         return value
@@ -264,6 +307,71 @@ def test_pipeline_checkpoints_and_engagement_publication_race(db,monkeypatch):
     assert db.get(LearningBuild,build.id).status=="skipped"
     assert not db.scalars(select(LearningPackage)).all()
     assert len(calls)==5
+
+
+@pytest.mark.parametrize('html', [
+    '<main><h1>热锅实验</h1><p>观察热锅，再选择操作。</p></main>',
+    SCENE.replace('data-lg-action="cook"', ''),
+    SCENE.replace('data-lg-action="cook"', 'data-lg-action="unknown"'),
+    SCENE.replace('data-lg-level="heat"', 'data-lg-level="unknown"'),
+    SCENE.replace('heat=2', 'heat=9'),
+    SCENE.replace('data-lg-level="heat"', '').replace('data-lg-when="heat=2"', ''),
+    SCENE.replace('<svg ', '<svg onclick="run()" '),
+    SCENE.replace('</section>', '<script>run()</script></section>'),
+    SCENE.replace('</svg>', ''),
+])
+def test_scene_requires_real_bound_graphics(html):
+    with pytest.raises(ValueError):
+        lp.validate_scene({'html': html}, ACTIVITY)
+
+
+def test_training_during_stream_survives_publication(db, monkeypatch):
+    from app.services import learning_generation as lg
+    from app.providers.ports.model import ProviderStreamEvent
+
+    enable(db)
+    node(db)
+    build = svc(db).enqueue('n', 'manual')
+    build.stage = 3
+    build.checkpoints = {'blueprint': BLUEPRINT, 'lesson': LESSON, 'activity': ACTIVITY}
+    db.commit()
+    saved = {}
+
+    class Provider:
+        def stream_chat(self, messages):
+            assert 'solution' not in messages[0].content and 'requires' not in messages[0].content
+            first, last = SCENE.split('<g data-lg-action="cook">')
+            yield ProviderStreamEvent('text_delta', content=first)
+            with lp.SessionLocal() as reader:
+                service = svc(reader)
+                preview = service.page('n')['preview']['activity']
+                assert preview['scene_preview']['styles'] == '.flame{opacity:var(--level)}'
+                assert '<svg' in preview['scene_preview']['body_html'] and 'solution' not in preview
+                assert set(preview['actions'][0]) == {'id', 'label'}
+                record = service.start('n')
+                saved.update(service.progress(record['id'], ProgressPatch(expected_revision=record['revision'], action_id='heat')))
+            yield ProviderStreamEvent('text_delta', content='<g data-lg-action="cook">' + last)
+            yield ProviderStreamEvent('completed', finish_reason='stop')
+
+    def generate(_db, _workspace, _actor, schema, prompt, **kwargs):
+        if schema is ActivityScene:
+            return lg.stream_activity_scene(Provider(), prompt, kwargs['scene_preview'])
+        assert schema is Exam
+        return deepcopy(EXAM)
+
+    monkeypatch.setattr(lg, 'generate_raw', generate)
+    for stage in range(3, 7):
+        job = lease(db, 'learning.node_activity.build')
+        terminal = lp.run_build_stage(job.id, job.lease_token, build.id)
+        db.expire_all()
+        assert terminal == (stage == 6), build.error
+        assert build.checkpoints['training_started'] and 'scene_preview' not in build.checkpoints
+        if not terminal:
+            DurableQueue(db,worker_id=job.lease_owner).rearm(job,now=utc_now()-timedelta(seconds=1))
+    page = svc(db).page('n')
+    assert page['package']['id'] == saved['package_id']
+    assert page['package']['manifest']['activity']['html'] == SCENE
+    assert page['enrollment']['progress']['activity']['values'] == {'heat': 1}
 
 
 def test_malformed_scene_uses_local_interactive_fallback_and_keeps_exam(db, monkeypatch):

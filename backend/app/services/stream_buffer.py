@@ -120,7 +120,7 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
         def observe():
             try:
                 for item in source:
-                    if item.type in ("text_delta", "reasoning_delta") and item.content:
+                    if item.type in ("text_delta", "reasoning_delta") and turn_latency.has_body_text(item.content):
                         trace.mark("first_" + item.type)
                     yield item
             finally:
@@ -162,6 +162,7 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
     reader = threading.Thread(target=copy_context().run, args=(read,), name="chat-provider-io", daemon=True)
     reader.start()
     previous = None
+    body_started = False
     batch: list[str] = []
     size = 0
     deadline = 0.0
@@ -185,6 +186,10 @@ def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, co
                      and isinstance(item.content, str) and item.content)
             same = (delta and previous is not None and item.type == previous.type
                     and item.reasoning_kind == previous.reasoning_kind)
+            if delta and item.type == "text_delta" and not body_started and turn_latency.has_body_text(item.content):
+                # An initial markdown newline must not spend the first-text bypass.
+                body_started = True
+                same = False
             length = len(item.content.encode(errors="surrogatepass")) if delta else 0
             if batch and (not same or size + length > 65536 or time.monotonic() >= deadline):
                 yield replace(previous, content="".join(batch))

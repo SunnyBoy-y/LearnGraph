@@ -330,6 +330,8 @@ class MemoryPolicyUpdateRequest(BaseModel):
     workspace_recall_enabled: bool | None = None
     workspace_learning_enabled: bool | None = None
     auto_confirm_all: bool | None = None
+    dream_enabled: bool | None = None
+    policy_version: int | None = Field(default=None, ge=0)
     session_id: str | None = Field(default=None, min_length=1, max_length=36)
     session_enabled: bool | None = None
     session_recall_enabled: bool | None = None
@@ -345,6 +347,7 @@ class MemoryPolicyUpdateRequest(BaseModel):
                 self.workspace_recall_enabled,
                 self.workspace_learning_enabled,
                 self.auto_confirm_all,
+                self.dream_enabled,
                 self.session_enabled,
                 self.session_recall_enabled,
                 self.session_learning_enabled,
@@ -375,7 +378,11 @@ class MemoryPolicyView(BaseModel):
     effective_enabled: bool
     workspace_recall_enabled: bool = True
     workspace_learning_enabled: bool = True
-    auto_confirm_all: bool = False
+    auto_confirm_all: bool = True
+    dream_enabled: bool = True
+    effective_dream_enabled: bool = False
+    policy_version: int = 0
+    disabled_reasons: list[str] = Field(default_factory=list)
     session_recall_enabled: bool | None = None
     session_learning_enabled: bool | None = None
     effective_recall_enabled: bool = False
@@ -669,6 +676,7 @@ class SpeechModelCatalogView(BaseModel):
 
 class ProviderTypeCatalogView(BaseModel):
     provider_type: str
+    model_protocols: list[str] = Field(default_factory=list)
     role: Literal[
         "model", "image_generation", "vision", "search", "image_search", "fetch", "memory", "transcription", "tts", "embedding", "development"
     ]
@@ -721,7 +729,7 @@ class ProviderView(ORMModel):
 
 
 class ProviderBalanceInfoView(BaseModel):
-    currency: Literal["CNY", "USD"]
+    currency: Literal["CNY", "USD", "JPY"]
     total_balance: str
     granted_balance: str | None = None
     topped_up_balance: str | None = None
@@ -892,6 +900,7 @@ class CodexDeviceLoginPollView(BaseModel):
 
 
 class ProviderUpdateRequest(BaseModel):
+    model_protocol: str | None = Field(default=None, min_length=1, max_length=80)
     api_key: SecretStr | None = Field(default=None, min_length=1)
     model_states: dict[str, bool] | None = None
     billing_currency: Literal["USD", "CNY"] | None = None

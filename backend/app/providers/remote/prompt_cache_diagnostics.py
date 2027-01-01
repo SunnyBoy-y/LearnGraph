@@ -35,17 +35,25 @@ def fingerprint(value: Any) -> str:
 
 
 def observe_request(scope: str, route: tuple[str, str], protocol: str, payload: dict) -> dict:
-    items = payload.get("input" if protocol == "responses" else "messages") or []
+    if protocol == "dashscope_native":
+        items = payload["input"]["messages"]
+        options = payload["parameters"]
+    else:
+        items = payload.get("input" if protocol == "responses" else "messages") or []
+        options = payload
     components = {
         "route": fingerprint([route, protocol, payload.get("model")]),
-        "tools": fingerprint([payload.get("tools"), payload.get("tool_choice"), payload.get("parallel_tool_calls")]),
+        "tools": fingerprint([options.get("tools"), options.get("tool_choice"), options.get("parallel_tool_calls")]),
         "system": fingerprint([payload.get("instructions"), [
             item for item in items if isinstance(item, dict) and item.get("role") in {"system", "developer"}
         ]]),
-        "cache_options": fingerprint([payload.get(k) for k in (
+        "cache_options": fingerprint([options.get(k) for k in (
             "prompt_cache_key", "prompt_cache_options", "prompt_cache_retention",
         )]),
-        "model_options": fingerprint([payload.get(k) for k in ("reasoning", "reasoning_effort", "thinking", "enable_thinking", "text", "response_format")]),
+        "model_options": fingerprint([options.get(k) for k in (
+            "reasoning", "reasoning_effort", "thinking", "enable_thinking", "thinking_budget",
+            "preserve_thinking", "enable_search", "search_options", "text", "response_format",
+        )]),
     }
     hashes = tuple(fingerprint(item) for item in items[:_MAX_ITEMS])
     with _LOCK:

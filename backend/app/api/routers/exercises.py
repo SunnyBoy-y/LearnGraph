@@ -43,6 +43,7 @@ def list_exercises(
     context: CurrentWorkspace,
     settings: AppSettings,
     wrong_only: bool = Query(default=False),
+    personal: bool = Query(default=False),
     node_id: str | None = Query(default=None),
     question_type: str | None = Query(default=None),
     batch_id: str | None = Query(default=None),
@@ -50,15 +51,13 @@ def list_exercises(
     authz = AuthorizationService(db, context.principal)
     items = service(db, context, settings).list(
         wrong_only=wrong_only,
+        personal=personal,
         node_id=node_id,
         question_type=question_type,
         batch_id=batch_id,
     )
-    return [
-        item
-        for item in items
-        if authz.can_access_resource(context.workspace, "exercise", item.id, "read")
-    ]
+    readable = authz.filter_accessible_ids(context.workspace, "exercise", [item.id for item in items], "read")
+    return [item for item in items if item.id in readable]
 
 
 @router.post("/generate", response_model=list[ExerciseView], status_code=status.HTTP_201_CREATED)

@@ -19,24 +19,34 @@ from app.domain.memory_event_models import (
 )
 from app.domain.models import (
     MemoryDeletionRecovery, MemoryDraft, MemoryEmbedding, MemoryEvidence,
-    MemoryExtractionState, MemoryJobState, MemoryJournalEntry, MemoryProfileSnapshot,
+    MemoryExtractionState, MemoryJobState, MemoryJournalEntry, MemoryLearningPause, MemoryProfileSnapshot,
     ChatSession, MemoryRecord, MemoryRevision, Message, Workspace, utc_now,
 )
 from app.services.memory_projector import MemoryProjector
 
 
-def lock_session_memory_sources(db: Session, workspace_id: str, session_ids: list[str]) -> None:
+def lock_session_memory_sources(db: Session, workspace_id: str, session_ids: list[str], *,
+                                resolve_project: bool = False) -> str | None:
     """Serialize memory writes with deletion without holding locks over model calls."""
     ids = set(session_ids)
     if not ids:
         return
     # A no-op UPDATE takes a write lock on SQLite and row locks on PostgreSQL.
     # Unlike a cached ORM lookup, it also notices a concurrently deleted source.
-    result = db.execute(update(ChatSession).where(
-        ChatSession.workspace_id == workspace_id, ChatSession.id.in_(ids),
-    ).values(updated_at=ChatSession.updated_at).execution_options(synchronize_session=False))
-    if result.rowcount != len(ids):
+    scope = (ChatSession.workspace_id == workspace_id, ChatSession.id.in_(ids))
+    statement = update(ChatSession).where(*scope).values(
+        updated_at=ChatSession.updated_at).execution_options(synchronize_session=False)
+    if resolve_project and db.get_bind().dialect.update_returning:
+        projects = db.scalars(statement.returning(ChatSession.project_id)).all()
+        matched = len(projects)
+    else:
+        matched = db.execute(statement).rowcount
+        projects = db.scalars(select(ChatSession.project_id).where(*scope)).all() if resolve_project else []
+    if matched != len(ids):
         raise AppError(404, "session_not_found", "Memory source session was deleted")
+    if len(set(projects)) > 1:
+        raise AppError(409, "memory_project_mismatch", "记忆来源不属于同一项目")
+    return projects[0] if projects else None
 
 
 @dataclass
@@ -218,6 +228,22 @@ class SessionMemoryDeletionService:
         workspace_id = self.workspace.id
         tenant_id = self.workspace.tenant_id
         now = utc_now()
+        from app.domain.memory_event_models import MemoryChoice
+        from app.services.memory_governance import Owner, lock_guard, revoke_root
+        choices = self.db.scalars(select(MemoryChoice).where(MemoryChoice.workspace_id == workspace_id,
+            MemoryChoice.session_id.in_(session_ids),
+            (MemoryChoice.message_id.in_(message_ids) | MemoryChoice.anchor_id.in_(message_ids))
+            if message_ids is not None else True)).all()
+        for key in sorted({choice.subject_user_id for choice in choices}):
+            guard = lock_guard(self.db, Owner(tenant_id, workspace_id, key))
+            guard.privacy_epoch += 1
+            guard.epoch += 1
+        for choice in choices:
+            self.db.delete(choice)
+        roots = message_ids if message_ids is not None else self.db.scalars(select(Message.id).where(
+            Message.workspace_id == workspace_id, Message.session_id.in_(session_ids)))
+        for root in roots:
+            revoke_root(self.db, workspace_id, root)
         records = (
             list(self.db.scalars(select(MemoryRecord).where(
                 MemoryRecord.workspace_id == workspace_id,
@@ -249,6 +275,7 @@ class SessionMemoryDeletionService:
                     record.id, actor_id=self.actor_id, confirmation="FORGET",
                     reason="source_session_deleted", commit=False,
                     invalidate_bulk_projections=False,
+                    whole_attribute=False,
                 )
                 record.canonical_key = ""
 
@@ -307,6 +334,7 @@ class SessionMemoryDeletionService:
             (MemoryDraft, MemoryDraft.id, targets.draft_ids),
             (MemoryEvidence, MemoryEvidence.id, targets.evidence_ids),
             (MemoryExtractionState, MemoryExtractionState.session_id, session_ids),
+            (MemoryLearningPause, MemoryLearningPause.session_id, session_ids),
             (MemoryJobState, MemoryJobState.resource_id, session_ids),
             (MemoryEmbedding, MemoryEmbedding.memory_id, targets.memory_ids),
             (MemoryFeedback, MemoryFeedback.memory_id, targets.memory_ids),

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from app.providers.model_catalog import (
     UNKNOWN_MODEL_CONTEXT_TOKENS,
@@ -11,6 +13,7 @@ from app.providers.qwen_catalog import (
     PROTOCOL_FAMILY_DASHSCOPE,
     strip_dashscope_private_capabilities,
 )
+from app.providers.request_budget import request_byte_limit
 
 
 ThinkingMode = Literal["off", "low", "medium", "high", "xhigh", "max"]
@@ -41,6 +44,36 @@ DEFAULT_MAX_OUTPUT_TOKENS = 142_000
 # 输出上限之外至少要给输入留出的空间。chat 侧还要再从剩余里扣 4,096 估算输入预算，
 # 所以这里必须留够，否则"抬高默认输出上限"会顺手把对话的输入预算压到 8000 地板。
 MIN_INPUT_HEADROOM_TOKENS = 12_288
+
+
+def runtime_context_limits(effective: dict[str, Any], *, default_window: int) -> tuple[int, int]:
+    """Keep the physical window for the catalogue and the capped one for the adapter."""
+    window = int(effective.get("context_window_tokens") or default_window)
+    limit = int(effective.get("context_limit_tokens") or window)
+    return window, min(window, max(1, limit))
+
+
+def chat_adapter_capabilities(effective: dict[str, Any], *, connection_revision: str) -> dict[str, Any]:
+    """Project a model snapshot without changing the shared catalogue or vision defaults."""
+    window, limit = runtime_context_limits(effective, default_window=256_000)
+    output = int(effective.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS)
+    image_mode = effective.get("image_input_mode") or "auto"
+    if image_mode not in {"native", "external_vision", "auto"}:
+        image_mode = "auto"
+    return {
+        **effective,
+        "connection_revision": connection_revision,
+        "supports_image_input": effective.get("supports_image_input") is True,
+        "supports_video_input": effective.get("supports_video_input") is True,
+        "image_input_mode": image_mode,
+        "context_window_tokens": window,
+        "context_limit_tokens": limit,
+        # Chat recomputes its headroom after assembling the prompt. Independent
+        # structured generators need a conservative cap before they start.
+        "chat_max_output_tokens": output,
+        "max_request_bytes": request_byte_limit(effective),
+        "max_output_tokens": clamp_max_output_tokens(output, limit),
+    }
 
 
 def clamp_max_output_tokens(max_output_tokens: int, context_window_tokens: int) -> int:
@@ -174,12 +207,41 @@ def _model_capabilities(capabilities: dict[str, Any], model_id: str) -> dict[str
     return merged
 
 
+def openai_chat_tool_policy(base_url: str | None, model_id: str) -> str | None:
+    """Official Chat only. Private aliases and relays have independent contracts."""
+    try:
+        origin = urlsplit(base_url or '')
+        if origin.scheme != 'https' or origin.hostname != 'api.openai.com' or origin.port not in (None, 443):
+            return None
+    except ValueError:
+        return None
+    model = re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model_id.lower().removeprefix('openai/'))
+    # Versions alone do not define the contract: 6 Sol and 6.1 Sol differ.
+    if model in {
+        'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.4-nano', 'gpt-5.5', 'gpt-5.6',
+        'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-6-luna', 'gpt-6-sol',
+    }:
+        return 'no_reasoning'
+    if model in {
+        'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra',
+    }:
+        return 'responses_only'
+    return None
+
+
 def model_capabilities_for_model(
-    capabilities: dict[str, Any], model_id: str
+    capabilities: dict[str, Any], model_id: str, *, base_url: str | None = None,
 ) -> dict[str, Any]:
     """Return the effective, versioned capability snapshot for one model."""
 
-    return _model_capabilities(capabilities, model_id)
+    effective = _model_capabilities(capabilities, model_id)
+    if effective.get('provider_family') == 'openai_compatible_chat':
+        policy = openai_chat_tool_policy(base_url, model_id)
+        if policy == 'responses_only':
+            effective['supports_agent_tools'] = False
+        if policy:
+            effective['chat_tool_policy'] = policy
+    return effective
 
 
 def resolve_model_call_options(

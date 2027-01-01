@@ -34,7 +34,7 @@ from app.services.voice_context import VOICE_MEMORY_AGENT_ID
 
 
 @pytest.fixture
-def store(monkeypatch):
+def store(monkeypatch, seed_index_sources):
     """(session, session factory) over one in-memory workspace with one memory."""
 
     monkeypatch.setattr(
@@ -98,6 +98,7 @@ def store(monkeypatch):
                 content_hash="hash-trace",
             )
         )
+        seed_index_sources(session)
         session.commit()
         yield session, Session
     engine.dispose()

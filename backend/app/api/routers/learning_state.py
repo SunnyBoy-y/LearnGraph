@@ -41,6 +41,7 @@ def record_learning_evidence(
     existing = db.scalar(
         select(Evidence).where(
             Evidence.workspace_id == context.workspace.id,
+            Evidence.metadata_json["subject_user_id"].as_string() == context.principal.user_id,
             Evidence.source_ref == payload.source_ref,
             Evidence.source_content_hash == payload.source_content_hash,
             Evidence.node_id == payload.node_id,
@@ -54,7 +55,8 @@ def record_learning_evidence(
             summary=payload.summary,
             confidence=payload.confidence,
             status="accepted",
-            metadata_json=payload.metadata,
+            metadata_json={"subject_user_id": context.principal.user_id, "user_metadata": payload.metadata,
+                           "grade_status": "self_report", "opportunity_id": event.event_id},
             result=payload.result,
             difficulty=payload.difficulty,
             assistance_level=payload.assistance_level,
@@ -104,7 +106,14 @@ def get_learning_state(
     if state is None:
         from app.core.errors import AppError
         raise AppError(404, "learning_state_not_found", "Learning state was not found")
-    return _view(state)
+    from app.services.memory_behavior import learning_experience
+    from app.services.memory_governance import Owner
+    view = _view(state)
+    owner = Owner(state.tenant_id, state.workspace_id, state.subject_user_id)
+    experience = learning_experience(db, owner, node_id)
+    if experience:
+        view.performance["teaching_experience"] = experience
+    return view
 
 
 def _view(state: LearningNodeState) -> LearningNodeStateView:
@@ -119,4 +128,5 @@ def _view(state: LearningNodeState) -> LearningNodeStateView:
         next_review_at=state.next_review_at,
         evidence_ids=state.source_evidence_ids_json,
         algorithm_version=state.algorithm_version,
+        performance={k: v for k, v in state.performance_json.items() if k not in {"roots", "statistics"} and not k.startswith("_")},
     )

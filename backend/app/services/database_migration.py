@@ -36,6 +36,7 @@ from app.core.database_routing import (
 from app.core.errors import AppError
 from app.core.sqlite_capture import SQLiteCapture, quoted
 from app.core.secret_store import MasterKeyNotFound, secret_store_from_settings
+from app.core.usage_days import DAY_TRIGGERS
 
 
 _controllers: dict[str, "DatabaseMigrationController"] = {}
@@ -228,7 +229,8 @@ def _online_snapshot(source: Path, destination: Path, progress=None) -> None:
         # backup API may restart every page batch under sustained source writes.
         live.execute("BEGIN")
         live.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        live.backup(copy, pages=256, progress=progress, sleep=0.01)
+        from app.core.sqlite_shards import backup_into
+        backup_into(live, copy, source, pages=256, progress=progress, sleep=0.01)
     destination.chmod(0o600)
 
 
@@ -305,7 +307,16 @@ class DatabaseMigrationController:
             unknown = set(columns) - set(self.metadata.tables) - set(_ARCHIVES)
             missing = set(self.metadata.tables) - set(columns)
             mismatched = [name for name, names in columns.items() if name in self.metadata.tables and set(names) != set(self.metadata.tables[name].c.keys())]
-            extra_triggers = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'") if row[0] not in _FTS_TRIGGERS and not row[0].startswith("_lg_capture_")]
+            from app.core.sqlite_shards import owner, trigger_definitions
+            from app.core.timeline_tokens import _TRIGGERS as timeline_triggers
+            expected_triggers = {**DAY_TRIGGERS, **timeline_triggers}
+            if owner(connection):
+                expected_triggers.update(trigger_definitions(connection))
+            extra_triggers = [
+                name for name, sql in connection.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'")
+                if name not in _FTS_TRIGGERS and not name.startswith("_lg_capture_")
+                and expected_triggers.get(name) != sql
+            ]
             views = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='view'")]
             unmapped_checks = []
             for name in columns:

@@ -7,7 +7,9 @@ from app.services.web_evidence import public_source_url
 
 
 class ResponseCitations:
-    def __init__(self) -> None:
+    def __init__(self, *, collect_search_sources: bool = False) -> None:
+        self._collect_search_sources = collect_search_sources
+        self._search_sources: dict[str, str] = {}
         self._text_runs: list[tuple[tuple[int, int], list[str]]] = []
         self._annotations: dict[tuple[int, int], list[dict[str, Any]]] = {}
         self._snapshots: dict[tuple[int, int], str] = {}
@@ -46,7 +48,19 @@ class ResponseCitations:
                 self._annotation(key, value)
 
     def _item(self, output: int, item: Any) -> None:
-        if not isinstance(item, dict) or item.get("type") != "message":
+        if not isinstance(item, dict):
+            return
+        if self._collect_search_sources and item.get("type") == "web_search_call":
+            action = item.get("action")
+            sources = action.get("sources") if isinstance(action, dict) else None
+            if isinstance(sources, list) and item.get("status", "completed") == "completed":
+                for source in sources:
+                    if not isinstance(source, dict) or source.get("type", "url") != "url":
+                        continue
+                    url = public_source_url(source.get("url"))
+                    if url:
+                        self._search_sources.setdefault(url, str(source.get("title") or url)[:1000])
+        if item.get("type") != "message":
             return
         content = item.get("content")
         if isinstance(content, list):
@@ -108,4 +122,10 @@ class ResponseCitations:
                 end += base
                 if end not in entry["end_indexes"]:
                     entry["end_indexes"].append(end)
+        # A search hit is not evidence of a particular claim or of reading the page.
+        for url, title in self._search_sources.items():
+            sources.setdefault(url, {
+                "url": url, "title": title, "index": len(sources) + 1, "end_indexes": [],
+                "evidence_kind": "search_result", "page_read": False,
+            })
         return "".join(chunks), list(sources.values())

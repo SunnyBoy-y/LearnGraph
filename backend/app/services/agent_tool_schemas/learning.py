@@ -112,7 +112,7 @@ def learning_orchestration_tool_definitions() -> list[dict[str, Any]]:
         ],
         "additionalProperties": False,
     }
-    from app.domain.schemas.graphs import ConversationGraphMaterial
+    from app.domain.schemas.graphs import ConversationGraphMaterial, RelationSource
 
     material_schema = ConversationGraphMaterial.model_json_schema()
     edge_schema = {
@@ -128,8 +128,15 @@ def learning_orchestration_tool_definitions() -> list[dict[str, Any]]:
                     "related",
                     "contrast",
                     "application",
+                    "analogy",
                 ],
             },
+            "origin": {"type": "string", "enum": ["explicit", "inferred", "model"]},
+            "conditions": {"type": "string", "maxLength": 1000},
+            "evidence": {"type": "array", "items": RelationSource.model_json_schema(), "maxItems": 8},
+            "replace_edge_id": {"type": "string", "maxLength": 36},
+            "previous_relation": {"type": "string", "description": "Required with replace_edge_id for a reviewed change to a live non-contains edge"},
+            "replace_in_draft": {"type": "string", "description": "Prior pending relation on these same endpoints to replace, not append"},
             "rationale": {
                 "type": "string",
                 "minLength": 1,
@@ -168,6 +175,8 @@ def learning_orchestration_tool_definitions() -> list[dict[str, Any]]:
                     "type": "object",
                     "properties": {
                         "draft_id": {"type": "string", "maxLength": 36},
+                        "draft_version": {"type": "integer", "minimum": 1},
+                        "replace_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
                         "materials": {"type": "array", "items": material_schema, "maxItems": 24},
                         "graph_title": {
                             "type": "string",
@@ -212,6 +221,8 @@ def learning_orchestration_tool_definitions() -> list[dict[str, Any]]:
                     "session, falling back to the session Goal's latest "
                     "graph. Read the current graph first with lg_graph_read; "
                     "Append another batch to the pending review with its draft_id. Use materials to attach verified source chunks to existing nodes. "
+                    "For corrections supply draft_version and replace_refs or replace_in_draft. For relationship-only requests keep nodes empty, never alter contains. "
+                    "Use analogy for structural correspondence, not prerequisite. Cite both endpoint excerpts with side, file_id, chunk_id, start, length and conditions. Distinguish explicit from inferred. "
                     "Keep exactly one root and reuse existing concepts. Every new "
                     "node needs one contains parent. A new subtree may attach to "
                     "the existing tree through one parent. Avoid prerequisite or "
@@ -228,6 +239,8 @@ def learning_orchestration_tool_definitions() -> list[dict[str, Any]]:
                             "description": "Optional explicit graph to update; defaults to the graph bound to this session or the Goal's latest graph.",
                         },
                         "draft_id": {"type": "string", "maxLength": 36},
+                        "draft_version": {"type": "integer", "minimum": 1},
+                        "replace_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
                         "materials": {"type": "array", "items": material_schema, "maxItems": 24},
                         "graph_title": {
                             "type": "string",

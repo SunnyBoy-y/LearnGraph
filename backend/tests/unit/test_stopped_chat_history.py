@@ -6,7 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.providers.remote.openai import OpenAIResponsesProvider
+from app.providers.remote.dashscope import DashScopeNativeProvider
+from app.providers.remote.openai import OpenAIResponsesProvider, QwenChatProvider
 from app.services.chat import ChatService
 from app.services.context_compaction import message_execution_digest
 from app.services.model_history import model_identity, stopped_tool_exchange
@@ -23,10 +24,10 @@ def part(kind, data=None, content="", status="completed", pid="step"):
               content=content, data=data or {})
 
 
-def history_service(status="cancelled", *, parts=None, version_status=None):
+def history_service(status="cancelled", *, parts=None, version_status=None, protocol="openai_responses"):
     service = object.__new__(ChatService)
     service.workspace_id = "test-workspace"
-    service.model_provider = NS(provider_id="provider", provider_type="openai_responses", model_id="model")
+    service.model_provider = NS(provider_id="provider", provider_type=protocol, model_id="model")
     message = NS(id="answer", status=status, role="assistant", content="", parts=[])
     service._session_timeline = lambda _: [message]
     version = NS(id="version", message_id=message.id, status=version_status or status,
@@ -36,12 +37,39 @@ def history_service(status="cancelled", *, parts=None, version_status=None):
             "tool_calls": [call()], "reasoning_part_id": "reason"},
             "tool_results": [{"tool_call_id": "read-1", "content": 'saved work/report.json; 9 PPTs read'}]}),
             part("reasoning_content", content="PRIVATE REASONING", pid="reason")]
-    state = NS(message_version_id=version.id, provider_id="provider", provider_type="openai_responses",
+    state = NS(message_version_id=version.id, provider_id="provider", provider_type=protocol,
                response_items=[{"type": "reasoning", "encrypted_content": "PRIVATE STATE"}],
                agent_response_items={"step": [{"type": "reasoning", "encrypted_content": "PRIVATE STEP STATE"}]})
     service.db = MagicMock()
     service.db.scalars.side_effect = [NS(all=lambda rows=rows: rows) for rows in ([version], parts, [state])]
     return service
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    (before, after) for before in ("openai_responses", "qwen", "dashscope_native")
+    for after in ("openai_responses", "qwen", "dashscope_native") if before != after
+])
+def test_completed_history_switch_preserves_only_portable_tool_exchange(before, after):
+    service = history_service("completed", protocol=before)
+    service.model_provider.provider_type = after
+    history = service._structured_history_messages("session")
+    assert all(not m.reasoning_content and not m.response_items for m in history)
+    assert service.db.scalars.call_count == 2  # No private continuation lookup.
+    if after == "openai_responses":
+        wire = OpenAIResponsesProvider._response_input_from_messages(history)
+        assert [item["call_id"] for item in wire if item["type"] == "function_call"] == ["read-1"]
+        assert [item["call_id"] for item in wire if item["type"] == "function_call_output"] == ["read-1"]
+    else:
+        adapter = DashScopeNativeProvider if after == "dashscope_native" else QwenChatProvider
+        provider = adapter(provider_id="provider", model_id="model", api_key="fixture",
+                           base_url="https://dashscope.aliyuncs.com/compatible-mode/v1")
+        payload = provider._chat_payload(history, None)
+        wire = (provider._native_body(payload)["input"] if after == "dashscope_native" else payload)["messages"]
+        assert [c["id"] for m in wire for c in m.get("tool_calls", [])] == ["read-1"]
+        assert [m["tool_call_id"] for m in wire if m["role"] == "tool"] == ["read-1"]
+    serialized = json.dumps(wire)
+    assert serialized.count("9 PPTs read") == serialized.count("sandbox_exec") == 1
+    assert "PRIVATE" not in serialized
 
 
 def test_history_only_materializes_the_latest_version_and_matching_provider_state():
@@ -77,6 +105,28 @@ def test_history_only_materializes_the_latest_version_and_matching_provider_stat
         history = service._structured_history_messages("session")
         assert history[-1].content == "answer 20" and not history[-1].response_items
         assert loaded == [MessageVersion, MessagePartRecord]
+        db.add_all(MessagePartRecord(**scope, message_version_id="v20", ordinal=index,
+                   part_type=kind, content="private" * 5000, status="completed")
+                   for index, kind in enumerate(("agent_step", "tool_result", "tool_call", "reasoning_content"), 1))
+        db.commit()
+        db.expunge_all()
+        loaded.clear()
+        sql = []
+        event.listen(engine, "before_cursor_execute", lambda conn, cursor, query, *args: sql.append(query))
+        history = service._structured_history_messages("session", include_execution_state=False)
+        assert history[-1].content == "answer 20"
+        assert loaded == [MessageVersion, MessagePartRecord]
+        assert len(sql) == 2 and "provider_trace" not in sql[0]
+
+
+def test_context_estimate_skips_tool_serialization_for_compacted_prefix():
+    service = object.__new__(ChatService)
+    match = (NS(summary="summary"), {"old"})
+    old = NS(role="assistant", id="old", status="completed", parts=[])
+    new = NS(role="user", id="new", status="completed", parts=[])
+    service._message_context_estimate_text = MagicMock(return_value="recent")
+    assert service._effective_context_estimate([old, new], match) == (4, 1)
+    service._message_context_estimate_text.assert_called_once_with(new)
 
 
 @pytest.mark.parametrize("status", ["cancelled", "interrupted", "failed"])

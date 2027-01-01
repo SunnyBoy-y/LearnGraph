@@ -295,19 +295,41 @@ def test_message_pages_load_only_the_requested_window_including_old_branch_ancho
     chat.messages = ScopedRepository(db, Message, "w")
     loaded = []
     event.listen(db, "loaded_as_persistent", lambda session, obj: loaded.append(obj.id) if isinstance(obj, Message) else None)
+    page_sizes = []
+    counts = []
+
+    @event.listens_for(db, 'do_orm_execute', retval=True)
+    def observe_page(state):
+        if state.is_select and 'parts' in state.statement.selected_columns:
+            # Check actual projected rows, not just the final Python slice.
+            result = state.invoke_statement().freeze()
+            page_sizes.append(len(result.data))
+            return result()
+        if state.is_select and 'count(' in str(state.statement).lower():
+            counts.append(state.statement)
+
     latest = chat.list_messages_page("root", limit=20)
-    assert len(loaded) == 21
+    assert page_sizes == [21] and not loaded
     assert latest["total_count"] == 1200 and len(latest["items"]) == 20
-    db.expunge_all(); loaded.clear()
+    page_sizes.clear()
     older = chat.list_messages_page("root", limit=20, before_id="m-00100")
-    assert len(loaded) == 21
+    assert page_sizes == [21] and not loaded
+    assert older['total_count'] == 1200
     assert older["items"][0]["id"] == "m-00080"
-    db.expunge_all(); loaded.clear()
+    page_sizes.clear()
     branch = chat.list_messages_page("branch", limit=20)
-    assert len(loaded) <= 22
+    assert page_sizes == [1, 20] and not loaded
     assert branch["total_count"] == 102
     assert branch["items"][-1]["id"] == "child"
     assert branch["items"][-2]["id"] == "m-00100"
+    assert counts
+    counts.clear()
+    full = chat.list_messages_page('branch', limit=102, compact=False)
+    assert full['total_count'] == len(full['items']) == 102
+    assert not full['has_more_before'] and not counts and not loaded
+    raw = chat.timeline_page_source('branch', limit=102, before_id=None)
+    assert raw.total == 102 and not raw.has_more and not counts
+    assert chat.render_message_window(raw.messages(), raw.total, raw.has_more, compact=False) == full
 
 
 def test_file_browser_bounds_orm_rows_and_filters_before_paging(env):

@@ -1,4 +1,7 @@
-from typing import Any
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any, Literal
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.errors import AppError
@@ -106,6 +109,76 @@ def _jittered_delay(base_seconds: float, ratio: float) -> float:
         return 0.0
     spread = base_seconds * ratio
     return max(0.0, base_seconds + random.uniform(-spread, spread))
+
+
+@dataclass(frozen=True, slots=True)
+class StreamRetryPlan:
+    """One failed invocation. None means exhausted; zero means retry immediately."""
+
+    attempt_no: int
+    max_retries: int
+    max_attempts: int | None
+    error_category: str
+    delay: float | None
+
+    def exhausted_payload(self) -> dict[str, Any]:
+        return {
+            "attempt_no": self.attempt_no,
+            "max_retries": self.max_retries,
+            "max_attempts": self.max_attempts,
+            "error_category": self.error_category,
+        }
+
+    def started_payload(self) -> dict[str, Any]:
+        return {
+            "attempt_no": self.attempt_no + 1,
+            "max_retries": self.max_retries,
+            "max_attempts": self.max_attempts,
+        }
+
+    def schedule(self, trace: dict[str, Any], error: BaseException) -> dict[str, Any]:
+        if self.delay is None:
+            raise ValueError("Cannot schedule an exhausted retry")
+        entry = _record_retry_attempt_trace(
+            trace,
+            attempt_no=self.attempt_no + 1,
+            max_retries=self.max_retries,
+            error_category=self.error_category,
+            backoff_ms=int(self.delay * 1000),
+            error_message=_safe_provider_error_message(error, limit=180),
+        )
+        # max_attempts belongs to the wire event, not the persisted trace entry.
+        return {**self.started_payload(), **entry}
+
+    def backoff_heartbeats(self) -> Iterator[str]:
+        if not self.delay:
+            return
+        deadline = time.monotonic() + self.delay
+        while (remaining := deadline - time.monotonic()) > 0:
+            yield ": provider-retry-backoff\n\n"
+            time.sleep(min(5.0, remaining))
+
+
+def plan_stream_retry(
+    *,
+    operation: Literal["send", "regenerate"],
+    attempt_no: int,
+    max_attempts: int | None,
+    retries_used: int,
+    delays: tuple[float, ...],
+    jitter_ratio: float,
+    error_category: str,
+) -> StreamRetryPlan:
+    # Tool rounds increment attempt_no but do not consume the transport budget.
+    max_retries = len(delays)
+    delay = None
+    if max_attempts is not None and attempt_no >= max_attempts:
+        # The initial-send endpoint historically reports the overall cap here.
+        if operation == "send":
+            max_retries = max(0, max_attempts - 1)
+    elif retries_used < max_retries:
+        delay = _jittered_delay(delays[retries_used], jitter_ratio)
+    return StreamRetryPlan(attempt_no, max_retries, max_attempts, error_category, delay)
 
 
 _IMAGE_INPUT_UNSUPPORTED_PATTERNS = (

@@ -17,51 +17,6 @@ from sqlalchemy import text
 from app.core.database import SessionLocal
 
 
-def _create_org_and_member(client, register_user, auth_headers):
-    """建组织（A 为 Admin）+ B 以 Member 加入。返回 (ws, token_a, token_b, org_id)。"""
-    token_a, _, _, _ = register_user("histA")
-    token_b, _, _, _ = register_user("histB")
-    me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
-    me_b = client.get("/api/v1/auth/me", headers=auth_headers(token_b)).json()
-    tenant_a = me_a["tenant_id"]
-    with SessionLocal() as db:
-        db.execute(
-            text("UPDATE users SET tenant_id=:t WHERE id=:uid"),
-            {"t": tenant_a, "uid": me_b["id"]},
-        )
-        db.commit()
-    login_b = client.post(
-        "/api/v1/auth/login",
-        json={"username": me_b["username"], "password": "ApiTest@Pass2026!x"},
-    )
-    assert login_b.status_code == 200, login_b.text
-    token_b = login_b.json()["access_token"]
-    r = client.post(
-        "/api/v1/organizations",
-        headers=auth_headers(token_a),
-        json={"name": f"审批历史组织 {uuid.uuid4().hex[:6]}", "workspace_name": "共享空间"},
-    )
-    assert r.status_code == 201, r.text
-    org_id = r.json()["id"]
-    with SessionLocal() as db:
-        ws = db.execute(
-            text("SELECT id FROM workspaces WHERE organization_id=:oid"),
-            {"oid": org_id},
-        ).scalar_one()
-    roles = client.get(
-        f"/api/v1/organizations/{org_id}/roles", headers=auth_headers(token_a)
-    ).json()
-    member_role = next((x["id"] for x in roles if x["name"] == "Member"), None)
-    assert member_role, roles
-    r = client.post(
-        f"/api/v1/organizations/{org_id}/memberships",
-        headers=auth_headers(token_a),
-        json={"user_id": me_b["id"], "role_id": member_role},
-    )
-    assert r.status_code == 201, r.text
-    return ws, token_a, token_b, org_id
-
-
 def _new_session(client, headers, ws):
     r = client.post("/api/v1/sessions", headers=headers, json={"title": "审批历史会话"})
     assert r.status_code in (200, 201), r.text
@@ -128,9 +83,9 @@ def _list(client, token, ws, **query):
     return resp.json()
 
 
-def test_fetch_approval_history_lists_persisted_records(client, register_user, auth_headers):
+def test_fetch_approval_history_lists_persisted_records(client, legacy_shared_workspace, auth_headers):
     """列表返回持久化审批记录，字段映射与倒序正确。"""
-    ws, token_a, _, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     _insert_fetch_auth(
         client, auth_headers(token_a, ws), ws, me_a["id"],
@@ -153,8 +108,8 @@ def test_fetch_approval_history_lists_persisted_records(client, register_user, a
     assert approved["status"] == "approved"
 
 
-def test_fetch_approval_history_status_filter(client, register_user, auth_headers):
-    ws, token_a, _, _ = _create_org_and_member(client, register_user, auth_headers)
+def test_fetch_approval_history_status_filter(client, legacy_shared_workspace, auth_headers):
+    ws, token_a, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     _insert_fetch_auth(
         client, auth_headers(token_a, ws), ws, me_a["id"],
@@ -170,9 +125,9 @@ def test_fetch_approval_history_status_filter(client, register_user, auth_header
     assert body["items"][0]["decision"] == "allow_once"
 
 
-def test_fetch_approval_history_member_sees_only_own(client, register_user, auth_headers):
+def test_fetch_approval_history_member_sees_only_own(client, legacy_shared_workspace, auth_headers):
     """普通成员列表只见自己的记录；owner（manager）可见全部。"""
-    ws, token_a, token_b, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, token_b, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     me_b = client.get("/api/v1/auth/me", headers=auth_headers(token_b)).json()
     _insert_fetch_auth(
@@ -193,9 +148,9 @@ def test_fetch_approval_history_member_sees_only_own(client, register_user, auth
     assert {item["hostname"] for item in body_a["items"]} == {"owner.com", "member.com"}
 
 
-def test_fetch_user_policy_get_put_roundtrip(client, register_user, auth_headers):
+def test_fetch_user_policy_get_put_roundtrip(client, legacy_shared_workspace, auth_headers):
     """个人白名单读写：默认空 → PUT 写入 → GET 返回 → 清空。"""
-    ws, token_a, _, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, *_ = legacy_shared_workspace
     headers = auth_headers(token_a, ws)
     r = client.get("/api/v1/fetch-authorizations/user-policy", headers=headers)
     assert r.status_code == 200, r.text
@@ -225,9 +180,9 @@ def test_fetch_user_policy_get_put_roundtrip(client, register_user, auth_headers
     assert r.json()["allowed_domains"] == []
 
 
-def test_fetch_user_policy_is_personal(client, register_user, auth_headers):
+def test_fetch_user_policy_is_personal(client, legacy_shared_workspace, auth_headers):
     """个人白名单按用户隔离：A 写入不影响 B。"""
-    ws, token_a, token_b, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, token_b, *_ = legacy_shared_workspace
     r = client.put(
         "/api/v1/fetch-authorizations/user-policy",
         headers=auth_headers(token_a, ws),

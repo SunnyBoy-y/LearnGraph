@@ -201,7 +201,9 @@ class UsageService:
         if snapshot is not None and key in snapshot[1]:
             snapshot[1].move_to_end(key)
             return UsageSummary.model_validate_json(snapshot[1][key])
-        rows, components = usage_aggregates(self.db, query, _CacheCounts)
+        rows, components = usage_aggregates(
+            self.db, query, _CacheCounts, committed_key=key if snapshot is not None else None
+        )
         groups = {name: defaultdict(_Breakdown) for name in ("provider_id", "model_id", "feature", "day")}
         totals, cache = _Breakdown(), _CacheCounts()
         providers = set()

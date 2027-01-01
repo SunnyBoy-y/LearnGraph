@@ -9,12 +9,10 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.core.errors import AppError
-from app.domain.models import ContextSummary
 from app.domain.models import Workspace
 from app.domain.schemas.management import (
     ContextSummaryView,
@@ -244,6 +242,7 @@ def update_memory_policy(
     if any(value is not None for value in (
         payload.workspace_enabled, payload.workspace_recall_enabled,
         payload.workspace_learning_enabled, payload.all_sessions_shared,
+        payload.auto_confirm_all, payload.dream_enabled,
     )):
         context.require_permission("workspace.manage")
     if payload.session_id:
@@ -433,6 +432,9 @@ def get_effective_memory_package(
     goal_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
     node_id: Annotated[list[str] | None, Query()] = None,
 ) -> EffectiveMemoryPackageView:
+    if session_id:
+        from app.api.routers.chat import require_session_access
+        require_session_access(session_id, "read", db, context)
     return service(db, context, settings).effective_memory_package(
         session_id=session_id,
         goal_id=goal_id,
@@ -480,10 +482,12 @@ def update_memory_enhancement(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MemoryEnhancementView:
+    context.require_permission("workspace.manage")
     _config, cache_invalidated = save_enhancement_config(
         db,
         context.workspace_id,
         payload.model_dump(exclude_none=True),
+        actor_id=context.principal.user_id,
     )
     return _enhancement_view(
         db, context.workspace_id, cache_invalidated=cache_invalidated
@@ -498,6 +502,7 @@ def reindex_memory_embedding_index(
     prune_stale: Annotated[bool, Query()] = False,
     background: Annotated[bool, Query()] = False,
 ) -> dict:
+    context.require_permission("workspace.manage")
     if background:
         return enqueue_memory_embedding_reindex(
             db, context.workspace_id, prune_stale=prune_stale
@@ -514,6 +519,7 @@ def reset_memory_embedding_circuit(
     settings: AppSettings,
 ) -> dict:
     """Clear embedding circuit breaker cooldown for the workspace."""
+    context.require_permission("workspace.manage")
     reset_embedding_circuit_breaker(workspace_id=context.workspace_id)
     return {"reset": True}
 
@@ -525,6 +531,7 @@ def prune_memory_embedding_cache(
     settings: AppSettings,
 ) -> dict:
     """Delete cached vectors for embedding models other than the configured one."""
+    context.require_permission("workspace.manage")
     return prune_stale_embeddings(db, context.workspace_id)
 
 
@@ -539,6 +546,8 @@ def extract_memories_now(
         description="Explicitly retry an extraction whose remote outcome was unknown and may already have been billed.",
     ),
 ) -> dict:
+    from app.api.routers.chat import require_session_access
+    require_session_access(session_id, "write", db, context)
     return extract_session_memories(
         db,
         context.workspace,
@@ -557,16 +566,10 @@ def get_session_context_summary(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> ContextSummaryView | None:
-    row = db.scalar(
-        select(ContextSummary)
-        .where(
-            ContextSummary.workspace_id == context.workspace_id,
-            ContextSummary.session_id == session_id,
-            ContextSummary.kind.in_(("model", "background")),
-        )
-        .order_by(ContextSummary.version.desc())
-        .limit(1)
-    )
+    from app.api.routers.chat import require_session_access
+    from app.services.memory_enhancement import current_memory_summary
+    require_session_access(session_id, "read", db, context)
+    row = current_memory_summary(db, context.workspace, session_id, context.principal.user_id)
     if row is None:
         return None
     return ContextSummaryView.model_validate(row)
@@ -579,6 +582,8 @@ def summarize_session_now(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> dict:
+    from app.api.routers.chat import require_session_access
+    require_session_access(session_id, "write", db, context)
     return summarize_session_context(
         db,
         context.workspace,
@@ -603,9 +608,7 @@ def list_memory_drafts(
 ) -> list[MemoryDraftView]:
     """List memory drafts (INTERNAL API).
 
-    Memory drafts are the human-confirmation gate of the memory extraction
-    pipeline: agents/extraction only *propose* drafts, and only committed
-    drafts become MemoryRecord entries (mirrored into the v2 event stream).
+    Proposals pass automatic review; only committed drafts become records.
 
     This endpoint family is primarily consumed by the extraction pipeline and
     memory governance tooling. The frontend confirmation surface should read
@@ -613,6 +616,9 @@ def list_memory_drafts(
     PENDING drafts through ``/drafts/{id}/decision``; do not expose raw draft
     CRUD as a general-purpose UI contract.
     """
+    if session_id:
+        from app.api.routers.chat import require_session_access
+        require_session_access(session_id, "read", db, context)
     return service(db, context, settings).list_drafts(
         status=status_filter,
         session_id=session_id,
@@ -628,7 +634,16 @@ def create_memory_draft(
     settings: AppSettings,
 ) -> MemoryDraftView:
     """Create a memory draft (INTERNAL API — used by the extraction pipeline)."""
+    from app.api.routers.chat import require_session_access
+    for key in {payload.session_id, payload.branch_session_id} - {None}:
+        require_session_access(key, "write", db, context)
     return service(db, context, settings).create_draft(payload)
+
+
+@router.post("/drafts/{draft_id}/undo-merge")
+def undo_memory_merge(draft_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> dict:
+    context.require_permission("workspace.manage")
+    return {"restored": service(db, context, settings).undo_merge(draft_id)}
 
 
 @router.post("/drafts/batch-decision", response_model=MemoryDraftBatchDecisionResult)
@@ -741,6 +756,9 @@ def create_memory(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MemoryView:
+    if payload.session_id:
+        from app.api.routers.chat import require_session_access
+        require_session_access(payload.session_id, "write", db, context)
     return service(db, context, settings).create(payload)
 
 
@@ -752,7 +770,7 @@ def update_memory(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MemoryView:
-    return service(db, context, settings).update(memory_id, payload)
+    return service(db, context, settings).update(memory_id, payload, user_action=True)
 
 
 @router.get("/{memory_id}/revisions", response_model=list[MemoryRevisionView])

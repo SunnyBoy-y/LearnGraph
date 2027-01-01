@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Literal
+from datetime import datetime, timezone
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, SecretStr, field_validator
 
 from app.domain.schemas.common import ORMModel
 
@@ -102,16 +102,27 @@ class AuthSessionView(ORMModel):
     current: bool = False
 
 
-class UserCreateRequest(BaseModel):
-    username: str = Field(min_length=3, max_length=120, pattern=r"^[A-Za-z0-9_.@-]+$")
-    email: str | None = Field(default=None, max_length=320)
-    display_name: str = Field(min_length=1, max_length=160)
-    password: str = Field(min_length=8, max_length=1024)
+class UserCreateRequest(RegisterRequest):
     is_system_admin: bool = False
 
 
 class UserStatusUpdate(BaseModel):
     status: Literal["active", "disabled"]
+
+
+class UserAdminUpdate(BaseModel):
+    is_system_admin: bool
+
+
+class UserPasswordReset(BaseModel):
+    current_password: SecretStr = Field(min_length=1, max_length=1024)
+    new_password: SecretStr = Field(min_length=8, max_length=1024)
+
+
+# SQLite returns the UTC timestamps of directory entries without an offset.
+DirectoryTime = Annotated[datetime, AfterValidator(
+    lambda value: value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+)]
 
 
 class UserView(ORMModel):
@@ -123,74 +134,20 @@ class UserView(ORMModel):
     status: str
     is_system_admin: bool
     must_change_password: bool
-    created_at: datetime
+    created_at: DirectoryTime
 
 
-class OrganizationCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=160)
-    workspace_name: str | None = Field(default=None, min_length=1, max_length=160)
-
-
-class OrganizationView(ORMModel):
-    id: str
-    tenant_id: str
-    name: str
-    owner_user_id: str
-    status: str
-    created_at: datetime
+class UserDetailView(UserView):
+    last_login_at: DirectoryTime | None
+    active_session_count: int
+    file_count: int
+    file_bytes: int
 
 
 class PermissionView(ORMModel):
     id: str
     key: str
     description: str
-
-
-class RoleCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
-    description: str = Field(default="", max_length=300)
-    permission_keys: list[str] = Field(default_factory=list, max_length=50)
-
-
-class RoleUpdateRequest(BaseModel):
-    description: str | None = Field(default=None, max_length=300)
-    permission_keys: list[str] | None = Field(default=None, max_length=50)
-
-
-class RoleView(BaseModel):
-    id: str
-    tenant_id: str
-    organization_id: str
-    name: str
-    description: str
-    is_system: bool
-    permission_keys: list[str]
-    created_at: datetime
-
-
-class MembershipCreateRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=64)
-    role_id: str = Field(min_length=1, max_length=64)
-
-
-class MembershipUpdateRequest(BaseModel):
-    role_id: str | None = Field(default=None, min_length=1, max_length=64)
-    status: Literal["active", "revoked"] | None = None
-
-
-class MembershipView(BaseModel):
-    id: str
-    tenant_id: str
-    organization_id: str
-    user_id: str
-    username: str
-    display_name: str
-    role_id: str
-    role_name: str
-    status: str
-    joined_at: datetime | None
-    revoked_at: datetime | None
-    created_at: datetime
 
 
 class ACLGrantRequest(BaseModel):

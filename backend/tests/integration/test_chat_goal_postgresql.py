@@ -1120,9 +1120,12 @@ def test_message_version_is_locked_until_the_goal_verdict_commits(pg_goal, monke
 
 @pytest.mark.parametrize("resource", ["session", "project"])
 def test_session_cleanup_and_goal_settlement_do_not_invert_source_locks(pg_goal, monkeypatch, resource):
+    from app.domain.models import ContentBlob, SessionWorkspaceEntry
     from app.services import workflow
 
-    models = (workflow.FileReference, workflow.GraphChangeSet, workflow.FetchAuthorizationRequest,
+    # detach_session_paths serializes storage and checks the directory even
+    # when no attachments exist. Neither table is reachable from message FKs.
+    models = (ContentBlob, SessionWorkspaceEntry, workflow.FileReference, workflow.GraphChangeSet, workflow.FetchAuthorizationRequest,
               workflow.ImageGenerationTask, workflow.MessageControl, workflow.MessageStreamEvent,
               workflow.ProviderAttempt, workflow.ProviderResponseState, workflow.ContextSummary, workflow.CompositeDraft,
               workflow.Project, workflow.ActionItem, workflow.SourceLink)

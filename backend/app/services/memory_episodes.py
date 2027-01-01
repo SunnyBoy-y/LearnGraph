@@ -493,7 +493,9 @@ class MemoryEpisodeService:
     def search(
         self, scope: MemoryScopeContext, request: EpisodeSearchRequest
     ) -> list[EpisodeView]:
+        from app.services.memory_safety import episode_access_sql
         statement = select(ConversationEpisode).where(
+            episode_access_sql(self.db, conversation_id=request.conversation_id),
             ConversationEpisode.tenant_id == scope.tenant_id,
             ConversationEpisode.workspace_id == scope.workspace_id,
             (ConversationEpisode.subject_user_id == scope.principal_user_id)

@@ -1,0 +1,12 @@
+{
+  "group":"C", "basis":"01-design.md §07、17；test_memory_occurrence.py、test_temporal_normalizer.py、test_memory_temporal_http.py",
+  "cases":[
+    {"id":"C01","given":"America/Toronto，两个事件都指同一场数据库考试，批任务在 2027-01-03 执行","events":["2026-12-29 23:55 明天考数据库","2026-12-30 00:10 同一场改到后天","按两个声明时点分别问原计划和新计划，再问结果"],"expect":{"first_local_date":"2026-12-30","second_local_date":"2027-01-01","old_current":false,"completion":"unknown","plan_count":1},"proof":["event","storage","read"]},
+    {"id":"C02","given":"当地日历精度，America/Toronto，分别使用春秋时钟切换日及无可靠时区样本","events":["归一化 2026-03-08 和 2026-11-01 的整日","处理无时区锚点的明天以及不存在的 02:30"],"expect":{"day_hours":[23,25],"unknown_zone_activated":false,"nonexistent_time_accepted":false,"invented_hour":false},"proof":["decision","storage"]},
+    {"id":"C03","given":"相同初始值 A，两个隔离样本分别是纠错和真实变化","events":["样本一：此前说错了，其实是 B","样本二：从今天起由 A 改成 B","查询过去实际值、过去系统认知和现在"],"expect":{"correction_old_truth_is_a":false,"correction_previously_believed_a":true,"change_old_truth_is_a":true,"current_values":["B","B"]},"proof":["event","storage","read"]},
+    {"id":"C04","given":"同月 1 日起基线 A，3 至 5 日整天临时 B；6 日后才补录 4 日起基线 C","events":["提交临时覆盖","补录只改变基线的 C","按有效时间查 2、3、4、5、6 日"],"expect":{"timeline":["A","B","B","B","C"],"overlapping_current_cells":0,"read_time_adjudications":0},"proof":["storage","read"]},
+    {"id":"C05","given":"同权限的单值槽，两个 worker 同时提交互斥值且无可证明先后","events":["并发提交","重投相同幂等键","按两个合法到达次序重放并比较"],"expect":{"intersection":"blocked","active_conflicting_values":0,"replay_semantics_equal":true,"duplicate_decisions":0},"proof":["event","storage","concurrency"]},
+    {"id":"C06","given":"备考时简洁、数据库课详细，均无明确交叉优先级","events":["分别查询普通备考、普通数据库课、数据库备考","核对持久化分区及发送包"],"expect":{"exam_only":"brief","database_only":"detailed","intersection":null,"conflict_in_package":false,"model_arbitration_calls":0},"proof":["storage","package","usage"]},
+    {"id":"C07","given":"同一明确要求今天 A，下周才改 B，另有到期未验收任务","events":["在变更前一刻读取","在生效时刻读取","在截止日之后查询任务状态"],"expect":{"before":"A","at_start":"B","expired_means_done":false,"missing_result":"unknown"},"proof":["storage","read"]}
+  ]
+}

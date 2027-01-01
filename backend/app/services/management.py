@@ -20,6 +20,7 @@ from app.core.database import retry_sqlite_locked
 from app.core.errors import AppError
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.core.security import SecretCipher, mask_secret
+from app.providers import model_directory
 from app.providers.provider_plan_cache import invalidate_provider_plan_cache
 from app.domain.models import (
     ProviderConfig,
@@ -64,6 +65,7 @@ from app.providers.catalog import (
 )
 from app.providers.speech_models import speech_model_spec
 from app.providers.model_catalog import unified_model_defaults
+from app.providers.dialects import is_official_deepseek_origin
 from app.providers.remote.fetch import (
     Crawl4AIHTTPFetchProvider,
     FetchProviderError,
@@ -76,12 +78,11 @@ from app.providers.remote.openai import (
     ProviderResponseError,
     ProviderTimeoutError,
     discover_remote_models,
+    validate_http_base_url,
 )
 from app.providers.remote.deepseek import (
     DeepSeekBalanceError,
     fetch_deepseek_balance,
-    is_deepseek_chat_configuration,
-    is_official_deepseek_api_base_url,
 )
 from app.providers.remote.copilot import (
     ProviderHTTPError as CopilotProviderHTTPError,
@@ -111,6 +112,7 @@ from app.providers.remote.balance import (
     BalanceInfo,
     BalanceReport,
     ProviderBalanceError,
+    billing_base_url,
     detect_balance_vendor,
     fetch_dashscope_balance,
     fetch_gateway_billing_balance,
@@ -138,6 +140,7 @@ from app.providers.model_options import (
     validate_model_capability_update,
 )
 from app.providers.qwen_catalog import (
+    dashscope_base_url,
     protocol_family_for,
 )
 from app.services.provider_secrets import (
@@ -181,24 +184,6 @@ def _asr_purposes(capabilities: dict[str, object]) -> set[str]:
         for purpose, key in _ASR_PURPOSE_KEYS
         if str(capabilities.get(key) or "").strip()
     }
-
-
-# DashScope official hosts.  API keys cannot read account balance there; a
-# workspace-configured Aliyun AccessKey (secret reference, purpose
-# ``aliyun_access_key``) is required for the BSS RPC.
-_DASHSCOPE_BALANCE_HOSTS = frozenset(
-    {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"}
-)
-
-
-def _is_dashscope_host(base_url: str | None) -> bool:
-    if not base_url:
-        return False
-    try:
-        host = (urlsplit(base_url.strip()).hostname or "").casefold()
-    except ValueError:
-        return False
-    return host in _DASHSCOPE_BALANCE_HOSTS or host.endswith(".maas.aliyuncs.com")
 
 
 def _tcp_reachable(url: str, *, timeout_seconds: float = 2.0) -> bool:
@@ -320,6 +305,67 @@ class ProviderService:
             for record in records
         }
 
+    @staticmethod
+    def _adapter_defaults(provider_type: str, *, deepseek: bool = False) -> dict:
+        if provider_type == "deepseek_chat" or (provider_type == "openai_compatible_chat" and deepseek):
+            family = "deepseek"
+        elif provider_type == "anthropic_messages":
+            family = "anthropic"
+        else:
+            family = None
+        if family:
+            return {
+                "reasoning_efforts": [], "thinking_mapping": {"off": None},
+                "default_thinking_mode": "off", "reasoning_parameter": "reasoning_effort",
+                "hosted_web_search": True, "default_search_route": "auto",
+                "capability_source": "official_catalog", "supports_agent_tools": True,
+                "model_family": family, "brand_id": family,
+            }
+        if provider_type in {"qwen", "dashscope_native"}:
+            return {
+                "provider_family": provider_type, "brand_id": "qwen", "structured_output_mode": "json_object",
+                "supports_agent_tools": True, "capability_source": "official_catalog",
+                "companion_capabilities": ["web_search", "web_fetch", "image_search", "image_understanding", "video_understanding"],
+            }
+        if provider_type in {"ollama", "ollama_cloud"}:
+            return {
+                "brand_id": "ollama", "model_family": "ollama", "provider_family": "ollama",
+                "capability_source": "official_catalog", "supports_agent_tools": True,
+                "reasoning_efforts": [], "thinking_mapping": {"off": False},
+                "default_thinking_mode": "off", "reasoning_parameter": "thinking",
+                "hosted_web_search": False, "default_search_route": "external",
+                **({"structured_output_mode": "json_object"} if provider_type == "ollama" else {"supports_structured_output": False}),
+            }
+        if provider_type == "gemini_native":
+            return {"brand_id": "gemini", "structured_output_mode": "json_schema"}
+        return {}
+
+    @staticmethod
+    def _set_model_protocol(provider_type: str, capabilities: dict, protocol: str | None) -> None:
+        spec = provider_type_spec(provider_type)
+        if not spec or protocol not in spec.model_protocols:
+            raise AppError(422, "provider_protocol_incompatible", "Unsupported protocol for this connection")
+        if protocol == spec.model_protocols[0]:
+            capabilities.pop("model_protocol", None)
+        else:
+            capabilities["model_protocol"] = protocol
+
+    @staticmethod
+    def _check_responses_mappings(capabilities: dict) -> None:
+        # Resolve group and model overrides in the same order as inference. Never
+        # reinterpret a user's token budget as an OpenAI effort level.
+        states = capabilities.get("model_states") or {}
+        active = {model for model, enabled in states.items() if enabled}
+        if capabilities.get("default_model"):
+            active.add(capabilities["default_model"])
+        for model in sorted(active):
+            effective = model_capabilities_for_model(capabilities, model)
+            if effective.get("reasoning_parameter") in ("thinking_budget", "enable_thinking", "thinking"):
+                raise AppError(
+                    422, "provider_reasoning_incompatible",
+                    f"{model} 的思考参数与 Responses 不兼容，请先恢复模型或分组的默认思考设置。",
+                )
+
     def create(self, payload: ProviderCreateRequest, *, auto_probe: bool = True, commit: bool = True) -> ProviderConfig:
         spec = provider_type_spec(payload.provider_type)
         if spec is None or not spec.create_allowed:
@@ -345,6 +391,10 @@ class ProviderService:
         if existing is not None:
             raise AppError(409, "provider_name_conflict", "Provider display name already exists")
         configured_base_url = payload.base_url
+        if payload.provider_type == "dashscope_native":
+            configured_base_url = self._dashscope_endpoint(configured_base_url or spec.default_base_url, native=True)
+        if payload.provider_type == "gemini_native":
+            configured_base_url = self._gemini_endpoint(configured_base_url or spec.default_base_url)
         if payload.provider_type == "context_dev":
             if configured_base_url and configured_base_url.rstrip("/") != spec.default_base_url:
                 raise AppError(422, "provider_base_url_invalid", "Context.dev requires its default endpoint")
@@ -366,58 +416,9 @@ class ProviderService:
         fingerprint: str | None = None
         if secret:
             masked, fingerprint = mask_secret(secret)
-        deepseek_defaults: dict[str, object] = {}
-        if payload.provider_type == "deepseek_chat" or (
-            payload.provider_type == "openai_compatible_chat"
-            and (
-                (payload.capabilities or {}).get("model_family") == "deepseek"
-                or (payload.capabilities or {}).get("brand_id") == "deepseek"
-            )
-        ):
-            deepseek_defaults = {
-                "reasoning_efforts": [],
-                "thinking_mapping": {"off": None},
-                "default_thinking_mode": "off",
-                "reasoning_parameter": "reasoning_effort",
-                "hosted_web_search": True,
-                "default_search_route": "auto",
-                "capability_source": "official_catalog",
-                "supports_agent_tools": True,
-                "model_family": "deepseek",
-                "brand_id": "deepseek",
-            }
-        anthropic_defaults: dict[str, object] = {}
-        if payload.provider_type == "anthropic_messages":
-            anthropic_defaults = {
-                "reasoning_efforts": [],
-                "thinking_mapping": {"off": None},
-                "default_thinking_mode": "off",
-                "reasoning_parameter": "reasoning_effort",
-                "hosted_web_search": True,
-                "default_search_route": "auto",
-                "capability_source": "official_catalog",
-                "supports_agent_tools": True,
-                "model_family": "anthropic",
-                "brand_id": "anthropic",
-            }
-        qwen_defaults: dict[str, object] = {}
-        if payload.provider_type == "qwen":
-            qwen_defaults = {
-                "provider_family": "qwen",
-                "brand_id": "qwen",
-                "structured_output_mode": "json_object",
-                "supports_agent_tools": True,
-                "capability_source": "official_catalog",
-                # Per-model hosted tools and modalities are filled by the
-                # unified defaults interface after discovery.
-                "companion_capabilities": [
-                    "web_search",
-                    "web_fetch",
-                    "image_search",
-                    "image_understanding",
-                    "video_understanding",
-                ],
-            }
+        adapter_defaults = self._adapter_defaults(payload.provider_type, deepseek=(
+            payload.capabilities.get("model_family") == "deepseek" or payload.capabilities.get("brand_id") == "deepseek"
+        ))
         codex_defaults: dict[str, object] = {}
         if payload.provider_type == "codex_chatgpt":
             codex_defaults = {
@@ -427,23 +428,6 @@ class ProviderService:
                 "supports_agent_tools": True,
             }
         ollama_defaults: dict[str, object] = {}
-        if payload.provider_type == "ollama":
-            ollama_defaults = {
-                "brand_id": "ollama",
-                "model_family": "ollama",
-                "provider_family": "ollama",
-                "capability_source": "official_catalog",
-                "supports_agent_tools": True,
-                "structured_output_mode": "json_object",
-                # Thinking models (DeepSeek-R1, Qwen3, GPT-OSS, …) can opt in via
-                # the capability editor; default keeps fast mode available.
-                "reasoning_efforts": [],
-                "thinking_mapping": {"off": False},
-                "default_thinking_mode": "off",
-                "reasoning_parameter": "thinking",
-                "hosted_web_search": False,
-                "default_search_route": "external",
-            }
         if payload.provider_type == "ollama_embedding":
             ollama_defaults = {
                 "brand_id": "ollama",
@@ -451,22 +435,6 @@ class ProviderService:
                 "provider_family": "ollama",
                 "capability_source": "official_catalog",
                 "provider_role": "embedding",
-            }
-        if payload.provider_type == "ollama_cloud":
-            ollama_defaults = {
-                "brand_id": "ollama",
-                "model_family": "ollama",
-                "provider_family": "ollama",
-                "capability_source": "official_catalog",
-                "supports_agent_tools": True,
-                # Ollama Cloud currently does not support structured outputs.
-                "supports_structured_output": False,
-                "reasoning_efforts": [],
-                "thinking_mapping": {"off": False},
-                "default_thinking_mode": "off",
-                "reasoning_parameter": "thinking",
-                "hosted_web_search": False,
-                "default_search_route": "external",
             }
         copilot_defaults: dict[str, object] = {}
         if payload.provider_type == "github_copilot":
@@ -543,12 +511,10 @@ class ProviderService:
                 configured_base_url = selected_speech_model.default_base_url
         if "extra_headers" in incoming_capabilities:
             incoming_capabilities["extra_headers"] = self._sanitize_extra_headers(
-                incoming_capabilities.get("extra_headers")
+                incoming_capabilities.get("extra_headers"), provider_type=payload.provider_type,
             )
         capabilities = {
-            **deepseek_defaults,
-            **anthropic_defaults,
-            **qwen_defaults,
+            **adapter_defaults,
             **codex_defaults,
             **ollama_defaults,
             **copilot_defaults,
@@ -557,6 +523,8 @@ class ProviderService:
             "declaration_status": "unverified_user_input",
             "remote_calls_enabled": False,
         }
+        if "model_protocol" in capabilities:
+            self._set_model_protocol(payload.provider_type, capabilities, capabilities["model_protocol"])
         # All currently supported model protocols implement the structured
         # function-call loop used by Agent mode.  Persist the declaration for
         # the client as well; otherwise generic OpenAI-compatible providers
@@ -1282,7 +1250,15 @@ class ProviderService:
         was_enabled = provider.enabled
         capabilities = dict(provider.capabilities or {})
         fields_set = payload.model_fields_set
-        connection_before = (provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {})
+        previous_type = provider.provider_type
+        previous_protocol = capabilities.get("model_protocol")
+        connection_before = (previous_type, provider.base_url, capabilities.get("extra_headers") or {}, previous_protocol)
+        previous_binding = None
+        if (payload.provider_type and payload.provider_type != previous_type and payload.api_key is None
+                and previous_type in self._GATEWAY_BILLING_PROVIDER_TYPES
+                and payload.provider_type in self._GATEWAY_BILLING_PROVIDER_TYPES):
+            from app.services.provider_balance_lifecycle import binding_for
+            previous_binding = binding_for(self.db, provider)
         if payload.api_key is not None:
             self._stage_secret(provider, payload.api_key)
         if payload.model_states is not None:
@@ -1319,8 +1295,10 @@ class ProviderService:
                     "Switch to this protocol by creating a Provider through its device-login flow",
                 )
             provider.provider_type = payload.provider_type
-            for key in ("model_family", "brand_id", "structured_output_mode", "companion_capabilities"):
+            for key in ("model_family", "brand_id", "structured_output_mode", "companion_capabilities", "model_protocol"):
                 capabilities.pop(key, None)
+        if "model_protocol" in fields_set:
+            self._set_model_protocol(provider.provider_type, capabilities, payload.model_protocol)
         if "base_url" in fields_set:
             updated_base_url = (
                 payload.base_url.strip().rstrip("/")
@@ -1347,14 +1325,79 @@ class ProviderService:
                     "A TTS Provider base URL must use ws:// or wss://",
                 )
             provider.base_url = updated_base_url
-        if "extra_headers" in fields_set:
-            capabilities["extra_headers"] = self._sanitize_extra_headers(
-                payload.extra_headers
+        if provider.provider_type == "dashscope_native":
+            provider.base_url = self._dashscope_endpoint(provider.base_url, native=True)
+        elif previous_type == "dashscope_native" and "base_url" not in fields_set:
+            if provider.provider_type in {"qwen", "openai_compatible_chat", "openai_responses"}:
+                provider.base_url = self._dashscope_endpoint(provider.base_url, native=False)
+            else:
+                raise AppError(422, "provider_base_url_required", "Enter the base URL for the selected protocol")
+        protocol_changed = (previous_type, previous_protocol) != (provider.provider_type, capabilities.get("model_protocol"))
+        if protocol_changed and provider.provider_type in MODEL_PROVIDER_TYPES:
+            try:
+                parsed = urlsplit(validate_http_base_url(provider.base_url or ""))
+                _ = parsed.port
+            except (ProviderInvalidUrlError, ValueError):
+                raise AppError(422, "provider_base_url_invalid", "Enter a valid HTTP(S) base URL for this protocol") from None
+            if (payload.api_key is None and connection_before[1] and provider.base_url != connection_before[1]
+                    and self._active_secret_record(provider.id) is not None):
+                def origin(url: str) -> tuple:
+                    endpoint = urlsplit(url)
+                    return endpoint.scheme, endpoint.hostname, endpoint.port or (443 if endpoint.scheme == "https" else 80)
+
+                try:
+                    same_origin = origin(connection_before[1]) == origin(provider.base_url)
+                except ValueError:
+                    same_origin = False
+                if not same_origin:
+                    raise AppError(409, "provider_protocol_new_secret_required", "Enter a new API key when changing service and protocol together")
+            if (was_enabled and payload.enabled is not False and provider.provider_type != "ollama"
+                    and self._active_secret_record(provider.id) is None):
+                raise AppError(409, "provider_not_configured", "The selected protocol requires an API key")
+            if previous_type != provider.provider_type:
+                # Retire only inherited adapter defaults. Keep the directory, explicit
+                # overrides, limits, and user-disabled tools intact across a switch.
+                previous_defaults = self._adapter_defaults(previous_type, deepseek=(
+                    (provider.capabilities or {}).get("model_family") == "deepseek" or
+                    (provider.capabilities or {}).get("brand_id") == "deepseek"
+                ))
+                for key, value in previous_defaults.items():
+                    if capabilities.get(key) == value:
+                        capabilities.pop(key, None)
+                defaults = self._adapter_defaults(provider.provider_type, deepseek=is_official_deepseek_origin(provider.base_url))
+                capabilities = {**defaults, **capabilities}
+                capabilities.setdefault("supports_agent_tools", True)
+                # A discovery snapshot belongs to the previous transport. Recompute
+                # automatic fields without performing discovery or undoing selections.
+                models = capabilities.get("models")
+                if isinstance(models, dict):
+                    hosted = protocol_family_for(provider.provider_type, provider.base_url) == "dashscope"
+                    refreshed = dict(models)
+                    for model_id, snapshot in models.items():
+                        if not isinstance(snapshot, dict) or snapshot.get("capability_source") != "official_catalog" or snapshot.get("override_fields"):
+                            continue
+                        automatic = catalog_capability_snapshot(model_id, provider_type=provider.provider_type, dashscope_hosted=hosted)
+                        try:
+                            refreshed[model_id] = validate_model_capability_update(automatic)
+                        except ModelCapabilityError:
+                            # Unknown catalogue entries use runtime defaults, never the old wire mapping.
+                            refreshed[model_id] = {"capability_source": "official_catalog"}
+                    capabilities["models"] = refreshed
+        if provider.provider_type == "gemini_native":
+            provider.base_url = self._gemini_endpoint(provider.base_url)
+            capabilities.setdefault("brand_id", "gemini")
+            capabilities.setdefault("structured_output_mode", "json_schema")
+        if "extra_headers" in fields_set or provider.provider_type == "gemini_native":
+            sanitized_headers = self._sanitize_extra_headers(
+                payload.extra_headers if "extra_headers" in fields_set else capabilities.get("extra_headers"),
+                provider_type=provider.provider_type,
             )
+            if sanitized_headers or "extra_headers" in capabilities:
+                capabilities["extra_headers"] = sanitized_headers
         if provider.provider_type in {"github_copilot", "codex_chatgpt"}:
             provider.base_url = provider_type_spec(provider.provider_type).default_base_url
         if payload.api_key is not None or connection_before != (
-            provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {}
+            provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {}, capabilities.get("model_protocol")
         ):
             capabilities["connection_revision"] = uuid4().hex
             if payload.api_key is not None and provider.provider_type == "github_copilot":
@@ -1429,6 +1472,8 @@ class ProviderService:
             capabilities.setdefault("default_model", payload.default_vision_model_id)
         if payload.model_defaults_enabled is not None:
             capabilities["model_defaults_enabled"] = payload.model_defaults_enabled
+        if protocol_changed and provider.provider_type == "openai_responses":
+            self._check_responses_mappings(capabilities)
         if payload.provider_priority is not None:
             capabilities["provider_priority"] = payload.provider_priority
         embedding_profile_changed = False
@@ -1466,6 +1511,15 @@ class ProviderService:
                     enqueue_memory_embedding_reindex(self.db, self.workspace_id, prune_stale=True)
             except Exception:
                 pass
+        if provider.provider_type in MODEL_PROVIDER_TYPES and (
+            payload.api_key is not None or connection_before[:3] != (
+                provider.provider_type, provider.base_url, capabilities.get("extra_headers") or {}
+            )
+        ):
+            from app.services.provider_balance_lifecycle import update_connection_binding
+            provider.capabilities = capabilities
+            update_connection_binding(self, provider, previous_binding, previous_type, connection_before[1], connection_before[2])
+            capabilities = dict(provider.capabilities or {})
         if "enabled" not in fields_set:
             provider.capabilities = capabilities
             self.audit.record(
@@ -1475,7 +1529,7 @@ class ProviderService:
                 resource_id=provider.id,
                 details={
                     "base_url_changed": "base_url" in fields_set,
-                    "provider_type_changed": "provider_type" in fields_set,
+                    "provider_type_changed": protocol_changed,
                     "extra_headers_changed": "extra_headers" in fields_set,
                     "default_model": capabilities.get("default_model"),
                     "default_image_generation_model_id": capabilities.get(
@@ -2133,107 +2187,6 @@ class ProviderService:
         }:
             capabilities["default_model"] = model_id
 
-    @staticmethod
-    def _reconcile_directory(capabilities: dict, discovered: list[str] | dict[str, str]) -> list[str]:
-        """Keep local pins separate from a successful, nonempty vendor snapshot."""
-        if isinstance(discovered, dict):
-            previous_routes = capabilities.get("copilot_endpoints") or {}
-            if any(previous_routes.get(key, "chat") != route for key, route in discovered.items()):
-                capabilities["connection_revision"] = uuid4().hex
-            capabilities["copilot_endpoints"] = discovered
-        hidden = set(capabilities.get("hidden_model_ids") or [])
-        ids = list(dict.fromkeys(item.strip() for item in discovered if item.strip() and item.strip() not in hidden))
-        if not discovered:
-            # An empty response is not enough evidence to discard saved overrides.
-            return []
-        models = dict(capabilities.get("models") or {})
-        previous = set(capabilities.get("remote_model_ids") or [])
-        pins = set(capabilities.get("manual_model_ids") or [])
-        retired = (set(capabilities.get("retired_model_ids") or []) | previous) - set(ids) - pins
-        archived = dict(capabilities.get("retired_model_overrides") or {})
-        for key in retired:
-            saved = models.pop(key, None)
-            if saved and saved.get("capability_source") != "official_catalog":
-                archived[key] = saved
-        for key in ids:
-            if key in archived:
-                models.setdefault(key, archived.pop(key))
-        capabilities.update(models=models, remote_model_ids=ids, retired_model_ids=sorted(retired),
-                            retired_model_overrides=archived)
-        for field in ("default_model", "default_embedding_model_id", "default_vision_model_id",
-                      "default_image_generation_model_id"):
-            if capabilities.get(field) in retired:
-                capabilities.pop(field)
-        return ids
-
-    @staticmethod
-    def _known_model_ids(capabilities: dict, discovered: list[str]) -> list[str]:
-        """Every model id a workspace may toggle or configure.
-
-        The discovery snapshot is authoritative for what the vendor reported,
-        but workspaces also pin models manually through a catalog-defaults sync
-        (``capabilities.models`` keys) or a typed default model.  Those must
-        stay toggleable even though the vendor never listed them.
-        """
-        snapshot_keys = [
-            str(item).strip()
-            for item in (dict(capabilities.get("models") or {}))
-            if str(item).strip()
-        ]
-        default_id = str(capabilities.get("default_model") or "").strip()
-        return [
-            item
-            for item in dict.fromkeys([*discovered, default_id, *snapshot_keys])
-            if item
-        ]
-
-    @classmethod
-    def _merge_discovered_model_states(
-        cls, capabilities: dict, model_ids: list[str], *, mark_new_models: bool,
-    ) -> tuple[dict[str, bool], list[str]]:
-        previous_discovered = [
-            str(item).strip() for item in capabilities.get("discovered_model_ids") or [] if str(item).strip()
-        ]
-        previous_states = {
-            str(key).strip(): value is not False
-            for key, value in dict(capabilities.get("model_states") or {}).items()
-            if str(key).strip()
-        }
-        previous_models = dict(capabilities.get("models") or {})
-        previous_known = set(cls._known_model_ids(capabilities, previous_discovered)) | set(previous_states.keys())
-        had_prior_catalog = bool(previous_discovered or previous_states or previous_models)
-        known_ids = cls._known_model_ids(capabilities, model_ids)
-        known_set = set(known_ids)
-        newly_discovered = (
-            [model_id for model_id in model_ids if model_id not in previous_known]
-            if mark_new_models and had_prior_catalog else []
-        )
-        states: dict[str, bool] = {}
-        for model_id in known_ids:
-            if model_id in previous_states:
-                states[model_id] = previous_states[model_id]
-            elif model_id in previous_known:
-                states[model_id] = True
-            else:
-                states[model_id] = False
-        existing_new_ids = [
-            str(item).strip() for item in capabilities.get("new_model_ids") or [] if str(item).strip()
-        ]
-        surviving_new = [
-            model_id for model_id in existing_new_ids
-            if model_id in known_set and not states.get(model_id, False)
-        ]
-        new_model_ids = list(dict.fromkeys([*newly_discovered, *surviving_new])) if mark_new_models else surviving_new
-        return states, new_model_ids
-
-    @staticmethod
-    def _set_new_model_ids(capabilities: dict, new_model_ids: list[str]) -> None:
-        cleaned = list(dict.fromkeys(str(item).strip() for item in new_model_ids if str(item).strip()))
-        if cleaned:
-            capabilities["new_model_ids"] = cleaned
-        else:
-            capabilities.pop("new_model_ids", None)
-
     def delete_model(self, provider_id: str, model_id: str) -> dict:
         """Remove a workspace-pinned model from the provider's unified model list."""
 
@@ -2283,13 +2236,13 @@ class ProviderService:
         capabilities["discovered_model_ids"] = discovered
         capabilities["discovered_model_count"] = len(discovered)
         capabilities["model_states"] = states
-        self._set_new_model_ids(
+        model_directory.set_new_model_ids(
             capabilities,
             [item for item in capabilities.get("new_model_ids") or [] if str(item).strip() != normalized_model_id],
         )
         default_field = self._model_default_field(provider)
         configured_default = self._read_model_default(capabilities, default_field)
-        known_ids = self._known_model_ids(capabilities, discovered)
+        known_ids = model_directory.known_model_ids(capabilities, discovered)
         if configured_default == normalized_model_id:
             next_default = next(
                 (item for item in known_ids if states.get(item, False)), ""
@@ -2341,7 +2294,7 @@ class ProviderService:
         ]
         default_field = self._model_default_field(provider)
         configured_default = self._read_model_default(capabilities, default_field)
-        if normalized_model_id not in self._known_model_ids(
+        if normalized_model_id not in model_directory.known_model_ids(
             capabilities, discovered
         ):
             raise AppError(
@@ -2357,7 +2310,7 @@ class ProviderService:
         }
         states[normalized_model_id] = enabled
         capabilities["model_states"] = states
-        self._set_new_model_ids(
+        model_directory.set_new_model_ids(
             capabilities,
             [item for item in capabilities.get("new_model_ids") or [] if str(item).strip() != normalized_model_id],
         )
@@ -2368,7 +2321,7 @@ class ProviderService:
             next_default = next(
                 (
                     item
-                    for item in self._known_model_ids(capabilities, discovered)
+                    for item in model_directory.known_model_ids(capabilities, discovered)
                     if states.get(item, False)
                 ),
                 "",
@@ -2434,7 +2387,7 @@ class ProviderService:
             for item in capabilities.get("discovered_model_ids") or []
             if str(item).strip()
         ]
-        known_ids = self._known_model_ids(capabilities, discovered)
+        known_ids = model_directory.known_model_ids(capabilities, discovered)
         unknown = sorted(set(requested_states) - set(known_ids))
         if unknown:
             raise AppError(
@@ -2460,7 +2413,7 @@ class ProviderService:
         }
         capabilities["model_states"] = states
         reviewed_ids = {str(key).strip() for key in requested_states}
-        self._set_new_model_ids(
+        model_directory.set_new_model_ids(
             capabilities,
             [
                 item for item in capabilities.get("new_model_ids") or []
@@ -2533,15 +2486,9 @@ class ProviderService:
             str(key): value is not False
             for key, value in dict(capabilities.get("model_states") or {}).items()
         }
-        model_ids = self._reconcile_directory(capabilities, model_ids)
-        known_ids = self._known_model_ids(capabilities, model_ids)
-        states, new_model_ids = self._merge_discovered_model_states(
+        model_ids, known_ids, states, new_model_ids = model_directory.apply_catalogue_refresh(
             capabilities, model_ids, mark_new_models=True,
         )
-        capabilities["discovered_model_ids"] = list(model_ids)
-        capabilities["discovered_model_count"] = len(model_ids)
-        capabilities["model_states"] = states
-        self._set_new_model_ids(capabilities, new_model_ids)
         default_field = self._model_default_field(provider)
         configured_default = self._read_model_default(capabilities, default_field)
         if (
@@ -2888,22 +2835,23 @@ class ProviderService:
         capabilities = dict(provider.capabilities or {})
         capabilities["provider_family"] = provider.provider_type
         capabilities["protocol_family"] = protocol_family_for(provider.provider_type, provider.base_url)
-        effective = model_capabilities_for_model(capabilities, model_id)
+        effective = model_capabilities_for_model(capabilities, model_id, base_url=provider.base_url)
         return {
             "provider_id": provider.id,
             "model_id": model_id,
             "capabilities": effective,
         }
 
-    # Relay stations get configured under any OpenAI/Anthropic-compatible
-    # protocol; all of them may implement the one-api billing convention.
+    # Relay billing is independent of the inference protocol.
     _GATEWAY_BILLING_PROVIDER_TYPES = frozenset(
         {
             "openai_compatible_chat",
             "openai_responses",
             "qwen",
+            "dashscope_native",
             "deepseek_chat",
             "anthropic_messages",
+            "gemini_native",
             "openai_images",
             "openai_compatible_vision",
             "openai_responses_vision",
@@ -3189,30 +3137,22 @@ class ProviderService:
         provider = self.providers.require(provider_id, "provider")
         capabilities = dict(provider.capabilities or {})
         extra_headers = self._sanitize_extra_headers(capabilities.get("extra_headers"))
-        default_model = str(capabilities.get("default_model") or "")
-        is_deepseek_family = (
-            provider.provider_type == "deepseek_chat"
-            or capabilities.get("model_family") == "deepseek"
-            or capabilities.get("brand_id") == "deepseek"
-            or default_model.casefold().startswith("deepseek")
-            or "deepseek" in default_model.casefold().split("/")[-1]
-            or is_deepseek_chat_configuration(provider.provider_type, provider.base_url)
-        )
         if provider.provider_type == "codex_chatgpt":
             return self._codex_usage(provider, transport=transport)
         if not provider.base_url:
             raise AppError(409, "provider_not_configured", "Provider base URL is missing")
-        if _is_dashscope_host(provider.base_url):
+        vendor = detect_balance_vendor(provider.base_url)
+        if vendor == "dashscope":
             return self._dashscope_balance(provider, transport=transport)
         # Balance requests carry the saved key, so each vendor implementation
         # only ever talks to its verified official origin; everything else may
         # at most use the relay-station billing convention against the same
         # host that already receives the key for inference.
-        if is_deepseek_family and is_official_deepseek_api_base_url(provider.base_url):
+        if vendor == "deepseek":
             api_key = self._decrypt_secret(provider.id)
             try:
                 is_available, balance_infos = fetch_deepseek_balance(
-                    base_url=provider.base_url,
+                    base_url=billing_base_url(provider.base_url, provider.provider_type),
                     api_key=api_key,
                     extra_headers=extra_headers,
                     timeout_seconds=5.0, transport=transport,
@@ -3239,7 +3179,6 @@ class ProviderService:
                 ],
             )
         else:
-            vendor = detect_balance_vendor(provider.base_url)
             if vendor is None:
                 notice = official_no_balance_notice(provider.base_url)
                 if notice:
@@ -3263,7 +3202,7 @@ class ProviderService:
             api_key = self._decrypt_secret(provider.id)
             try:
                 report = fetcher(
-                    base_url=provider.base_url,
+                    base_url=billing_base_url(provider.base_url, provider.provider_type),
                     api_key=api_key,
                     extra_headers=extra_headers,
                     timeout_seconds=5.0, transport=transport,
@@ -3524,7 +3463,7 @@ class ProviderService:
         default_id = self._read_model_default(capabilities, self._model_default_field(provider))
         if default_id:
             saved_ids.append(default_id)
-        model_ids = self._known_model_ids(capabilities, saved_ids)
+        model_ids = model_directory.known_model_ids(capabilities, saved_ids)
         model_ids = [model_id for model_id in model_ids if model_id not in excluded]
         return self._model_directory_view(provider, model_ids, status="cached")
 
@@ -3565,15 +3504,9 @@ class ProviderService:
             )
         model_ids = self._discover(provider)
         capabilities = dict(provider.capabilities or {})
-        model_ids = self._reconcile_directory(capabilities, model_ids)
-        known_ids = self._known_model_ids(capabilities, model_ids)
-        states, new_model_ids = self._merge_discovered_model_states(
+        model_ids, known_ids, states, _ = model_directory.apply_catalogue_refresh(
             capabilities, model_ids, mark_new_models=mark_new_models,
         )
-        capabilities["discovered_model_ids"] = list(model_ids)
-        capabilities["discovered_model_count"] = len(model_ids)
-        capabilities["model_states"] = states
-        self._set_new_model_ids(capabilities, new_model_ids)
         configured_default = str(
             (
                 capabilities.get("default_embedding_model_id")
@@ -3667,6 +3600,7 @@ class ProviderService:
                             "protocol_family": protocol_family_for(provider.provider_type, provider.base_url),
                         },
                         model_id,
+                        base_url=provider.base_url,
                     ),
                 }
                 for model_id in ordered_model_ids
@@ -3792,14 +3726,14 @@ class ProviderService:
             *IMAGE_GENERATION_PROVIDER_TYPES,
             *VISION_PROVIDER_TYPES,
         }:
-            discovered_model_ids = self._reconcile_directory(capabilities, discovered_model_ids)
-            states, new_model_ids = self._merge_discovered_model_states(
+            discovered_model_ids = model_directory.reconcile_directory(capabilities, discovered_model_ids)
+            states, new_model_ids = model_directory.merge_discovered_model_states(
                 capabilities, discovered_model_ids, mark_new_models=mark_new_models,
             )
             capabilities["discovered_model_count"] = details["discovered_model_count"]
             capabilities["discovered_model_ids"] = discovered_model_ids
             capabilities["model_states"] = states
-            self._set_new_model_ids(capabilities, new_model_ids)
+            model_directory.set_new_model_ids(capabilities, new_model_ids)
         if provider.provider_type in MODEL_PROVIDER_TYPES:
             states = dict(capabilities.get("model_states") or {})
             configured_default = str(capabilities.get("default_model") or "").strip()
@@ -3807,7 +3741,7 @@ class ProviderService:
                 capabilities["default_model"] = next(
                     (
                         model_id
-                        for model_id in self._known_model_ids(
+                        for model_id in model_directory.known_model_ids(
                             capabilities, discovered_model_ids
                         )
                         if states.get(model_id, False)
@@ -4033,6 +3967,12 @@ class ProviderService:
                     github_token=api_key,
                     extra_headers=extra_headers,
                 )
+            if provider.provider_type == "gemini_native":
+                from app.providers.remote.gemini import discover_gemini_models
+
+                return discover_gemini_models(
+                    base_url=resolved_base_url, api_key=api_key, extra_headers=probe_headers,
+                )
             if provider.provider_type == "anthropic_messages":
                 from app.providers.remote.anthropic import discover_anthropic_models
 
@@ -4041,6 +3981,8 @@ class ProviderService:
                     api_key=api_key,
                     extra_headers=probe_headers,
                 )
+            if provider.provider_type == "dashscope_native":
+                resolved_base_url = self._dashscope_endpoint(resolved_base_url, native=False)
             return discover_remote_models(
                 base_url=resolved_base_url,
                 api_key=api_key,
@@ -4066,7 +4008,23 @@ class ProviderService:
             raise AppError(502, "provider_http_error", str(exc)) from exc
 
     @staticmethod
-    def _sanitize_extra_headers(raw: object) -> dict[str, str]:
+    def _dashscope_endpoint(url: str | None, *, native: bool) -> str:
+        try:
+            return dashscope_base_url(url or "", native=native)
+        except ValueError as exc:
+            raise AppError(422, "provider_base_url_invalid", "请填写百炼官方或工作空间的 API 地址。") from exc
+
+    @staticmethod
+    def _gemini_endpoint(url: str | None) -> str:
+        from app.providers.remote.gemini import gemini_base_url
+
+        try:
+            return gemini_base_url(url or "")
+        except ProviderInvalidUrlError as exc:
+            raise AppError(422, "provider_base_url_invalid", str(exc)) from exc
+
+    @staticmethod
+    def _sanitize_extra_headers(raw: object, *, provider_type: str | None = None) -> dict[str, str]:
         if raw is None:
             return {}
         if not isinstance(raw, dict):
@@ -4087,7 +4045,7 @@ class ProviderService:
                     "invalid_extra_headers",
                     "extra_headers names/values exceed the allowed length",
                 )
-            if name.casefold() in {
+            if (provider_type == "gemini_native" and name.casefold() == "x-goog-api-key") or name.casefold() in {
                 "authorization",
                 "x-api-key",
                 "api-key",

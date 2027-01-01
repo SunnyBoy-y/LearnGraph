@@ -192,6 +192,19 @@ def test_precheck_is_empty_and_takes_no_snapshot_when_schema_is_current():
     assert _STREAMING_MARKER in (_stored_trigger_sql(_FTS_UPDATE_TRIGGER) or "")
 
 
+def test_precheck_repairs_only_applicable_memory_indexes():
+    init_database()
+    path = _database_path()
+    with _connect(path) as raw:
+        assert not raw.execute("SELECT 1 FROM sqlite_master WHERE name='ix_memory_drafts_operation'").fetchone()
+        raw.execute("DROP INDEX ix_memory_ready")
+    try:
+        assert describe_pending_sqlite_migrations() == ["create index ix_memory_ready"]
+    finally:
+        init_database()
+    assert describe_pending_sqlite_migrations() == []
+
+
 def test_precheck_reports_every_kind_of_pending_change():
     """旧库的待办要能被只读预检逐项报出来（供升级前 dry-run / 决定是否备份）。"""
 

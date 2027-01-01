@@ -1,0 +1,11 @@
+{
+  "group":"B", "basis":"01-design.md §10、17 中的自主选择、策略和竞争解释对照；test_memory_usage.py、test_producers.py。",
+  "cases":[
+    {"id":"B01","given":"八次自动展示图示，没有明确的自主选择","events":["累计曝光并重放默认推荐","检查选择倾向和授权"],"expect":{"eligible_choices":0,"implicit_preference":false,"claimed_user_statement":false,"new_permissions":0},"proof":["event","decision"]},
+    {"id":"B02","given":"三次以上独立会话、位置有变化的八个同条件二选一机会，其中七次主动选图示；按参考参数","events":["累计选择","继续默认展示三次","检查后验与教学效果标志"],"expect":{"eligible_choices":8,"posterior_mean":0.8,"probability_above_half":0.980469,"inference_only":true,"proven_learning_effect":false,"user_explicitly_said_so":false},"proof":["event","decision","package"]},
+    {"id":"B03","given":"低基础层 A=3/5、B=2/5；高基础层 A=4/5、B=4/5，均为后续独立机会","events":["同层对照后计算加权差","加入没有后续观察的另一策略","检查结论"],"expect":{"matched_difference":0.1,"causal_claim":false,"unobserved_as_failure":false,"verified_strategy":false},"proof":["learning","decision"]},
+    {"id":"B04","given":"该课程曾有图示倾向，学生明确表示别再用这种讲法","events":["接收明确反对","同一主题继续提问","检查包和策略权限"],"expect":{"old_adaptation_active":false,"opposite_preference_invented":false,"automatic_external_actions":0},"proof":["decision","package"]},
+    {"id":"B05","given":"同类工具策略的独立权威验收，参考 Wilson z=1.96","events":["样本甲两次成功九十八次失败","样本乙两次成功零失败","两个样本都检查是否晋升 verified"],"expect":{"a_verified":false,"b_verified":false,"a_denominator":100,"b_denominator":2,"a_lower":0.005502,"b_lower":0.342372},"proof":["event","decision"]},
+    {"id":"B06","given":"原题稳定、新题表现较差，但新题同时更难且评分规约变化，没有同层对照","events":["观察异常","比较题型、难度、评分版本与提示依赖","没有新的同层证据"],"expect":{"candidate_problem":true,"competing_explanations":true,"student_deficit_as_fact":false,"unsolicited_test_tasks":0,"unsupported_causal_claim":false},"proof":["decision","job","package"]}
+  ]
+}

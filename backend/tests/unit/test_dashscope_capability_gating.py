@@ -160,13 +160,7 @@ def test_wire_emits_enable_search_on_dashscope():
         responses=False,
     )
     assert payload.get("enable_search") is True
-    assert payload.get("search_options") == {
-        "search_strategy": "turbo",
-        "enable_source": True,
-        # 角标标注：仅 DashScope 协议支持；turbo/max 策略可下发。
-        "enable_citation": True,
-        "citation_format": "[ref_<number>]",
-    }
+    assert payload.get("search_options") == {"search_strategy": "turbo"}
 
 
 def test_wire_agent_strategy_omits_citation():
@@ -178,7 +172,4 @@ def test_wire_agent_strategy_omits_citation():
         {"model": "qwen3.8-max", "messages": [], "stream": True},
         responses=False,
     )
-    assert payload.get("search_options") == {
-        "search_strategy": "agent",
-        "enable_source": True,
-    }
+    assert payload.get("search_options") == {"search_strategy": "agent"}

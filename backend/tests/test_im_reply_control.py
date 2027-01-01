@@ -380,6 +380,27 @@ def test_stop_cancels_a_buffered_burst_not_only_its_last_fragment(channel):
     assert first.status == second.status == "cancelled"
 
 
+def test_stop_command_does_not_split_a_burst_on_same_clock_tick(channel):
+    from sqlalchemy import event
+
+    db, binding = channel
+    tick = utc_now()
+
+    def same_tick(mapper, connection, row):
+        row.created_at = tick
+        row.id = {"first": "a", "second": "c", "stop": "b"}[row.message_id]
+
+    event.listen(IMInbound, "before_insert", same_tick)
+    try:
+        first = receive(db, binding, "first", "first part of the question")
+        second = receive(db, binding, "second", "second part of the same question")
+        stop = receive(db, binding, "stop", "/abort")
+        assert stop.status == "processed"
+        assert first.status == second.status == "cancelled"
+    finally:
+        event.remove(IMInbound, "before_insert", same_tick)
+
+
 def test_stopping_a_burst_preserves_an_older_separate_question(channel):
     db, binding = channel
     older = receive(db, binding, "older", "earlier separate question")

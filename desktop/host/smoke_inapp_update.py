@@ -15,7 +15,6 @@ import ipaddress
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import sqlite3
 import ssl
@@ -344,7 +343,8 @@ def exercise(root, source, package, setup, mode):
                 return done and log.is_file() and 'workspace visible' in log.read_bytes()[before:].decode(errors='replace')
             wait_for(completed, 420, f'{mode} updater did not replace and restart the app')
             assert (host / 'VERSION').read_text().strip().lstrip('vV') == version
-            assert list((profile / 'update-backups').glob('*.db'))
+            assert not list((profile / 'update-backups').glob('*.db'))
+            assert len(list((profile / 'learngraph.db.shards').glob('chat-*.db'))) == 4
             assert attachment.read_text() == 'preserve attachments'
             assert unrelated.read_text() == 'preserve unrelated files'
             if identity is not None:

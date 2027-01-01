@@ -37,7 +37,7 @@ def queue_stopped_card(db: Session, row: IMInbound, *, phase: str) -> None:
         )
 
 
-def _buffered_burst(db: Session, row: IMInbound, binding: IMBinding) -> list[IMInbound]:
+def _buffered_burst(db: Session, row: IMInbound, binding: IMBinding, control_id: str) -> list[IMInbound]:
     """Use the processing pipeline's forward partition, including its hard cap and audience barriers."""
     from app.services import im_channel_task_adapter as adapter, im_channels as im
     from app.services.channel_task_runner import may_route
@@ -47,7 +47,9 @@ def _buffered_burst(db: Session, row: IMInbound, binding: IMBinding) -> list[IMI
     has_text = has_task = False
     previous = db.scalars(select(IMInbound).where(
         IMInbound.binding_id == binding.id, IMInbound.workspace_id == binding.workspace_id,
-        IMInbound.status == "queued",
+        # On a coarse clock the stop command's random id can sort between
+        # the two fragments. Only earlier commands are partition barriers.
+        IMInbound.status == "queued", IMInbound.id != control_id,
         (IMInbound.created_at < row.created_at)
         | ((IMInbound.created_at == row.created_at) & (IMInbound.id <= row.id)),
     ).order_by(IMInbound.created_at.asc(), IMInbound.id.asc()))
@@ -153,7 +155,7 @@ def request_reply_stop(db: Session, *, control: IMInbound | IMCardAction, bindin
     if chosen is None:
         return IN_FLIGHT_TEXT if sending is not None else NO_REPLY_TEXT
     candidate, outbound_state, submission = chosen
-    burst = _buffered_burst(db, candidate, binding) if buffered else []
+    burst = _buffered_burst(db, candidate, binding, control.id) if buffered else []
     if outbound_state == "queued":
         changed = db.execute(update(IMOutbound).where(
             IMOutbound.id == candidate.id, IMOutbound.status == "queued",

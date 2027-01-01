@@ -16,7 +16,9 @@ def install_error_handlers(app: FastAPI) -> None:
     async def handle_validation(request: Request, exc: RequestValidationError) -> JSONResponse:
         body = exc.body
         path = request.url.path.rstrip("/")
-        if (path.endswith(("/location/weather", "/auth/register", "/mcp/servers", "/native-launch-spec", "/usage/prices/sub2api"))
+        if (path.endswith(("/location/weather", "/auth/register", "/auth/login", "/auth/change-password",
+                           "/auth/delete-account", "/users", "/reset-password", "/mcp/servers",
+                           "/native-launch-spec", "/usage/prices/sub2api"))
                 or "/mcp/servers/" in path or isinstance(body, dict) and "client_location" in body):
             # Validation inputs can include a parent object with location or credentials.
             details = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]

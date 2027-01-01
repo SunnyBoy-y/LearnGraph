@@ -105,8 +105,9 @@ def test_exclusion_reason_codes_cover_six_cases() -> None:
     assert "BUDGET_EXCEEDED" not in ContextBuilder._reason_codes_for(budget)
 
 
-def test_budget_excluded_manifest_records_real_receipt(db: Session) -> None:
+def test_budget_excluded_manifest_records_real_receipt(db: Session, seed_index_sources) -> None:
     _doc(db, doc_id="doc-budget", target_id="mem-budget", content="Rust 所有权" * 300)
+    seed_index_sources(db)
     scope = MemoryScopeContext(
         tenant_id=TENANT,
         principal_user_id=ACTOR,
@@ -132,8 +133,9 @@ def test_budget_excluded_manifest_records_real_receipt(db: Session) -> None:
     assert built.view.excluded_count >= 1
 
 
-def test_fts_still_recalls_when_embedding_is_disabled(db: Session) -> None:
+def test_fts_still_recalls_when_embedding_is_disabled(db: Session, seed_index_sources) -> None:
     _doc(db, doc_id="doc-fts", target_id="mem-fts")
+    seed_index_sources(db)
     scope = MemoryScopeContext(
         tenant_id=TENANT,
         principal_user_id=ACTOR,

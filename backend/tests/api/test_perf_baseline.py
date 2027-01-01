@@ -1,13 +1,12 @@
 """性能回归基线（带阈值断言）。
 
 原则：
-- 测试必须"绿"以进 CI，因此断言为"防灾难劣化"阈值（当前实测值的 2 倍或预算宽松线）。
-- 达到正式预算（性能预算：登录 P95<800ms、首 token<2s）用 xfail(strict) 锚点记录，
-  修复后转 XPASS 强制提醒更新。
-- 使用 StubModelProvider 测管线延迟（不含真实上游），保证确定性。
+- 流式请求使用 StubModelProvider；TestClient 会缓冲整个响应。
+- 2s 是本地完整请求的回归阈值，不能用来报告真实模型或浏览器的首字延迟。
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 
@@ -79,10 +78,13 @@ def test_login_concurrency_budget_anchor(client, register_user, auth_headers):
     assert p95 < 800, f"并发 10 登录 P95={p95:.0f}ms 超过预算 800ms（Argon2id 后应达标）"
 
 
-def test_stream_first_event_latency_pipeline(
-    client, register_user, auth_headers, stub_chat_service
+def test_stream_completed_pipeline_latency_and_persisted_text(
+    client, register_user, auth_headers, monkeypatch
 ):
-    """管线首事件延迟（StubModelProvider，不含真实上游）：preflight+SSE 首 data < 2s。"""
+    """Use the production service factory and replace only the remote chat model."""
+    from app.services import chat_service_factory
+
+    monkeypatch.setattr(chat_service_factory, 'model_provider_for_workspace', lambda *a, **kw: StubModelProvider())
     token, ws, _, _ = register_user("perfS")
     headers = auth_headers(token, ws)
     sid = _create_session(client, headers)
@@ -93,9 +95,17 @@ def test_stream_first_event_latency_pipeline(
         json={"content": "管线延迟测试"},
     )
     assert r.status_code == 200, r.text
-    first_event_ms = (time.perf_counter() - t0) * 1000
-    # 响应流本身在 200 返回时可能已含事件；这里测"请求发出到收到完整响应"的管线时间
-    assert first_event_ms < 2000, f"流式管线首事件 {first_event_ms:.0f}ms 超过 2s"
+    completed_ms = (time.perf_counter() - t0) * 1000
+    assert completed_ms < 2000, f"流式管线完整请求 {completed_ms:.0f}ms 超过 2s"
+    events = [json.loads(line[5:]) for line in r.iter_lines() if line.startswith('data:')]
+    assert events[-1]['type'] == 'message.completed'
+    parts = [e['part'] for e in events if e['type'] == 'part.delta' and e.get('part')]
+    text = ''.join(p['content_delta'] for p in parts if p['type'] == 'text')
+    assert text == '你好，世界'
+    history = client.get(f'/api/v1/sessions/{sid}/messages?limit=20', headers=headers)
+    assert history.status_code == 200
+    saved = next(m for m in history.json()['items'] if m['id'] == events[-1]['message_id'])
+    assert saved['status'] == 'completed' and saved['content'] == text
 
 
 def test_messages_pagination_latency_with_history(

@@ -8,6 +8,32 @@ from app.core.config import Settings
 from app.providers import factory, model_options, models_dev
 from app.providers.model_catalog import unified_model_defaults
 from app.providers.model_options import catalog_capability_snapshot, model_capabilities_for_model, resolve_model_call_options
+from app.providers.ports.model import supports_structured_chat
+
+
+def test_runtime_projection_preserves_independent_chat_budget_and_catalogue():
+    source = {"context_window_tokens": 128_000, "context_limit_tokens": 32_000,
+              "max_output_tokens": 80_000, "max_request_bytes": 0,
+              "supports_image_input": 1, "supports_video_input": True, "image_input_mode": "external_vision"}
+    original = source.copy()
+    snapshot = model_options.chat_adapter_capabilities(source, connection_revision="rev1")
+    assert source == original
+    assert snapshot == {**original, "connection_revision": "rev1", "chat_max_output_tokens": 80_000,
+                        "max_output_tokens": 19_712, "supports_image_input": False}
+    assert snapshot["supports_image_input"] is False
+    assert snapshot["supports_video_input"] is True
+    for cap, expected in [(-1, 1), (0, 128_000), (256_000, 128_000)]:
+        effective = {**source, "context_limit_tokens": cap}
+        assert model_options.runtime_context_limits(effective, default_window=256_000) == (128_000, expected)
+
+
+def test_structured_input_is_an_explicit_runtime_capability():
+    provider = NS(stream_chat=Mock())
+    assert not supports_structured_chat(provider)
+    for declared in (None, False, True, False):
+        provider.supports_structured_chat = declared
+        assert supports_structured_chat(provider) is bool(declared)
+    provider.stream_chat.assert_not_called()
 
 
 def test_none_effort_is_preserved_and_unknown_prefix_is_not_a_catalogue_match(monkeypatch):
@@ -106,6 +132,25 @@ def test_every_factory_adapter_keeps_user_context_cap_and_model_tool_gate(monkey
     assert provider.supports_agent_tools is False
     if provider_type == "openai_compatible_chat":
         assert type(provider).__name__ == "OpenAICompatibleChatProvider"
+
+
+@pytest.mark.parametrize("vision,window,output", [(False, 256_000, 142_000), (True, 128_000, 2_048)])
+def test_runtime_defaults_are_role_specific_without_catalog_limits(monkeypatch, vision, window, output):
+    provider_type = "openai_compatible_vision" if vision else "openai_compatible_chat"
+    key = "default_vision_model_id" if vision else "default_model"
+    row = NS(id="p", provider_type=provider_type, base_url="https://relay.invalid/v1", remote_capability=True,
+             capabilities={key: "private-audit"})
+    monkeypatch.setattr(factory, "cached_first_provider_row", lambda *a, **k: row)
+    monkeypatch.setattr(factory, "_secret_for_provider", lambda *a, **k: "test-key-not-real")
+    monkeypatch.setattr(factory, "model_capabilities_for_model", lambda *a, **k: {"image_input_mode": "legacy"})
+    create = factory.vision_provider_for_workspace if vision else factory.model_provider_for_workspace
+    provider = create(None, "audit", Settings(_env_file=None), provider_id="p")
+    assert provider.available
+    assert provider.context_window_tokens == provider.capabilities["context_limit_tokens"] == window
+    assert provider.capabilities["context_window_tokens"] == window
+    assert provider.max_output_tokens == output
+    assert provider.supports_image_input is vision
+    assert provider.capabilities["image_input_mode"] == ("native" if vision else "auto")
 
 
 @pytest.mark.parametrize("provider_type", ["openai_compatible_vision", "openai_responses_vision"])

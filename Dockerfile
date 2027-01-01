@@ -204,6 +204,7 @@ LABEL org.opencontainers.image.version=$APP_VERSION \
       org.opencontainers.image.source=$SOURCE_REPOSITORY \
       io.learngraph.update-compatibility=$UPDATE_COMPATIBILITY \
       io.learngraph.app-topology=combined-preview-v1 \
+      io.learngraph.sqlite-layout=shards-v1 \
       io.learngraph.primary-database=sqlite-postgresql-v1
 ENV LEARNGRAPH_APP_VERSION=$APP_VERSION
 COPY --link --from=release-version /VERSION /app/VERSION

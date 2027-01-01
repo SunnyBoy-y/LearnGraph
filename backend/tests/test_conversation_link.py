@@ -13,7 +13,9 @@ from app.services.agent_tool_batch import ToolExecutionClass, tool_execution_cla
 
 @pytest.fixture
 def target(service):
-    session = m.ChatSession(id="prior-session", workspace_id="w", title="Prior [discussion]")
+    session = m.ChatSession(id="prior-session", workspace_id="w", title="Prior [discussion]", memory_enabled=True)
+    service.db.add_all([m.WorkspaceSetting(workspace_id="w", key="memory.shared_policy", value={"workspace_enabled": True}),
+                        m.ChatSession(id="current-session", workspace_id="w", title="Current", memory_enabled=True)])
     message = m.Message(id="exact-message", workspace_id="w", session_id=session.id,
                         role="assistant", content="An exact\nanswer " + "x" * 500)
     service.db.add_all([session, message])
@@ -194,6 +196,15 @@ def test_dispatch_rejects_missing_invalid_arguments(runtime, arguments):
     content, meta, _ = invoke(runtime, arguments)
     assert meta["status"] == "failed"
     assert json.loads(content)["error"] == "invalid_tool_arguments"
+
+
+def test_dispatch_rejects_valid_link_when_caller_lost_access(runtime, service, target):
+    service.db.get(m.ChatSession, "current-session").memory_recall_enabled = False
+    service.db.commit()
+    content, meta, sources = invoke(runtime, {"session_id": target[0].id, "message_id": target[1].id})
+    assert meta["status"] == "failed" and not sources
+    assert json.loads(content)["error"] == "session_not_found"
+    assert "excerpt" not in content and "markdown_link" not in content
 
 
 @pytest.mark.parametrize("memory_enabled,available,agent_mode", [

@@ -4,6 +4,7 @@ from types import SimpleNamespace as NS
 from PIL import Image
 import pytest
 
+from app.core.errors import AppError
 from app.providers.remote.sandbox import SandboxCapabilityMismatch, validate_agent_argv
 from app.services.chat import ChatService
 from app.services.execution_control import Control
@@ -68,6 +69,41 @@ def test_validate_agent_command_argv_allows_long_shell_scripts_up_to_16384():
         validate_agent_argv(("bash", "-lc", "a" * 16_385))
     with pytest.raises(SandboxCapabilityMismatch):
         validate_agent_argv(("python", "a" * 4_097))
+
+
+@pytest.mark.parametrize(
+    ("image_format", "declared", "expected"),
+    [
+        ("PNG", "image/jpeg", "image/png"),
+        ("JPEG", "image/png", "image/jpeg"),
+        ("WEBP", "image/jpeg", "image/png"),
+        ("GIF", "image/png", "image/png"),
+    ],
+)
+def test_prepare_multimodal_image_uses_actual_format(image_format, declared, expected):
+    buf = BytesIO()
+    Image.new("RGB", (32, 24)).save(buf, format=image_format)
+    file = NS(id="image", original_name="photo.jpg", mime_type=declared)
+    original = buf.getvalue()
+    mime, data = ChatService._prepare_multimodal_image(file, original + b"trailing-metadata")
+    assert mime == expected and b"trailing-metadata" not in data
+    with Image.open(BytesIO(data)) as decoded:
+        assert Image.MIME[decoded.format] == mime
+        assert decoded.size == (32, 24) and decoded.convert("RGB").getpixel((5, 4)) == (0, 0, 0)
+    assert file.mime_type == declared
+
+
+@pytest.mark.parametrize("kind", ["non-image", "truncated", "unsupported"])
+def test_prepare_multimodal_image_rejects_invalid_or_unsupported_content(kind):
+    file = NS(id="image", original_name="photo.jpg", mime_type="image/jpeg")
+    data = b"not an image"
+    if kind != "non-image":
+        buf = BytesIO()
+        Image.new("RGB", (32, 24)).save(buf, format="PPM" if kind == "unsupported" else "PNG")
+        data = buf.getvalue() if kind == "unsupported" else buf.getvalue()[:-16]
+    with pytest.raises(AppError) as error:
+        ChatService._prepare_multimodal_image(file, data)
+    assert error.value.code == "invalid_image_attachment"
 
 
 def test_prepare_multimodal_image_reencodes_large_motion_photo_jpeg():

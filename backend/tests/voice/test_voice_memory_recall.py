@@ -393,27 +393,27 @@ def test_topic_change_preserves_dialogue_without_old_task_or_error_injection(mon
 # ------------------------------------------------------------- the memory read path
 
 
-def test_voice_memory_block_falls_back_to_the_legacy_loader_outside_events_mode(monkeypatch):
-    fake = chat_module.ChatService(None, "workspace", "user", None,
+def test_voice_memory_block_falls_back_to_the_legacy_loader_outside_events_mode(monkeypatch, recall_db):
+    fake = chat_module.ChatService(recall_db, "ws-recall", "u-recall", None, tenant_id="tenant-recall",
                                    memory_context_loader=lambda *a, **k: "LEGACY")
     monkeypatch.setattr(fake, "_memory_prompt_token_budget", lambda: 1234)
     monkeypatch.setattr(fake, "_build_v2_memory_context", lambda *a, **k: (None, {}))
     monkeypatch.setattr(
         chat_module, "get_settings", lambda: SimpleNamespace(memory_read_mode="shadow", memory_context_builder_v2=True)
     )
-    block, telemetry = fake.voice_memory_block("sess", "问题")
+    block, telemetry = fake.voice_memory_block("cs-recall", "问题")
     assert block == "LEGACY"
     assert telemetry["read_mode"] == "shadow"
 
 
-def test_voice_memory_block_uses_the_event_builder_in_events_mode(monkeypatch):
-    fake = chat_module.ChatService(None, "workspace", "user", None,
+def test_voice_memory_block_uses_the_event_builder_in_events_mode(monkeypatch, recall_db):
+    fake = chat_module.ChatService(recall_db, "ws-recall", "u-recall", None, tenant_id="tenant-recall",
                                    memory_context_loader=lambda *a, **k: pytest.fail("legacy recall is not needed"))
     monkeypatch.setattr(fake, "_build_v2_memory_context", lambda *a, **k: ("V2", {"context_build_id": "ctx_1"}))
     monkeypatch.setattr(
         chat_module, "get_settings", lambda: SimpleNamespace(memory_read_mode="events", memory_context_builder_v2=True)
     )
-    block, telemetry = fake.voice_memory_block("sess", "问题")
+    block, telemetry = fake.voice_memory_block("cs-recall", "问题")
     assert block == "V2"
     assert telemetry["context_build_id"] == "ctx_1"
 
@@ -762,7 +762,7 @@ def test_recall_skips_an_empty_result_and_an_empty_question(monkeypatch):
 
 
 @pytest.fixture
-def recall_db(monkeypatch):
+def recall_db(monkeypatch, seed_index_sources):
     """Workspace + user + chat session + one remembered fact, in memory.
 
     ``_write_shadow_telemetry`` is stubbed out: it spawns a daemon thread with its
@@ -772,6 +772,7 @@ def recall_db(monkeypatch):
     path under test is untouched.
     """
 
+    from app.domain import im_models  # noqa: F401 - register the channel check before create_all
     from app.domain.memory_event_models import MemorySearchDocument
     from app.domain.models import ChatSession, User, Workspace
     from app.services.chat import ChatService
@@ -837,6 +838,7 @@ def recall_db(monkeypatch):
                 content_hash="hash-doc-recall",
             )
         )
+        seed_index_sources(session)
         session.commit()
         yield session
     engine.dispose()

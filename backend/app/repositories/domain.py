@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.models import (
     AnswerRecord,
+    AuditEvent,
     BudgetAlert,
     BudgetPolicy,
     ChatSession,
@@ -119,28 +120,29 @@ class SessionRepository(ScopedRepository[ChatSession]):
         return list(self.db.scalars(statement).all())
 
 
+def next_message_time(latest: datetime | None) -> datetime:
+    """Keep insertion order even when the wall clock repeats or moves back."""
+    now = utc_now()
+    if latest is not None:
+        latest_utc = latest if latest.tzinfo is not None else latest.replace(tzinfo=timezone.utc)
+        if now <= latest_utc:
+            return latest_utc + timedelta(microseconds=1)
+    return now
+
+
 class MessageRepository(ScopedRepository[Message]):
     def __init__(self, db: Session, workspace_id: str) -> None:
         super().__init__(db, Message, workspace_id)
 
     def add(self, instance: Message) -> Message:
         if instance.created_at is None:
-            now = utc_now()
             latest = self.db.scalar(
                 select(func.max(Message.created_at)).where(
                     Message.workspace_id == self.workspace_id,
                     Message.session_id == instance.session_id,
                 )
             )
-            if latest is not None:
-                latest_utc = (
-                    latest
-                    if latest.tzinfo is not None
-                    else latest.replace(tzinfo=timezone.utc)
-                )
-                if now <= latest_utc:
-                    now = latest_utc + timedelta(microseconds=1)
-            instance.created_at = now
+            instance.created_at = next_message_time(latest)
         return super().add(instance)
 
 
@@ -249,8 +251,36 @@ class MemoryRepository(ScopedRepository[MemoryRecord]):
 
 
 class MemoryDraftRepository(ScopedRepository[MemoryDraft]):
-    def __init__(self, db: Session, workspace_id: str) -> None:
-        super().__init__(db, MemoryDraft, workspace_id)
+    def __init__(self, db: Session, workspace, actor: str) -> None:
+        super().__init__(db, MemoryDraft, workspace.id)
+        self.subject = workspace.owner_user_id if actor.startswith("system:") else actor
+        self.legacy_personal = (getattr(workspace, "workspace_kind", None) == "personal"
+                                and self.subject == workspace.owner_user_id)
+
+    def ownership(self):
+        mine = MemoryDraft.subject_user_id == self.subject
+        # The producer label (created_by) is not a user id. In a shared legacy
+        # workspace only a unique successful creation actor can recover access.
+        legacy = MemoryDraft.subject_user_id.is_(None)
+        creation = select(AuditEvent.actor_id).where(
+            AuditEvent.workspace_id == self.workspace_id, AuditEvent.resource_type == "memory_draft",
+            AuditEvent.resource_id == MemoryDraft.id, AuditEvent.action == "memory.draft.create",
+            AuditEvent.outcome == "success").correlate(MemoryDraft)
+        if self.legacy_personal:
+            # Old personal workspaces predate audit logging. An affirmative
+            # audit for a different human overrides the owner fallback.
+            return mine | (legacy & ~creation.where(
+                AuditEvent.actor_id != self.subject, ~AuditEvent.actor_id.startswith("system:")
+            ).exists())
+        return mine | (legacy & creation.where(AuditEvent.actor_id == self.subject).exists()
+                       & ~creation.where(AuditEvent.actor_id != self.subject).exists())
+
+    def query(self):
+        return super().query().where(self.ownership())
+
+    def add(self, instance: MemoryDraft) -> MemoryDraft:
+        instance.subject_user_id = self.subject
+        return super().add(instance)
 
 
 class MemoryRevisionRepository(ScopedRepository[MemoryRevision]):

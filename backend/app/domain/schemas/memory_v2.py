@@ -58,6 +58,7 @@ class MemoryEventView(BaseModel):
 class MemoryForgetRequest(BaseModel):
     confirmation: str = Field(min_length=1, max_length=240)
     reason: str = Field(default="user_requested_forget", max_length=500)
+    permanent_suppression: bool = False
 
 
 class MemoryFeedbackRequest(BaseModel):

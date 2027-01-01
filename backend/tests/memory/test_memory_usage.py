@@ -80,6 +80,13 @@ def test_disable_personalization_also_excludes_presentation_preferences():
     assert not memory_usage("做个动画，不要按我的偏好", "用户喜欢简洁讲解。", memory_type="learning_preference").allowed
 
 
+def test_personal_identifier_does_not_answer_a_preference_even_with_high_cosine():
+    fact = '我的笔记代号是星芒。'
+    assert not memory_usage('我提过自己喜欢潜水吗？',fact,semantic=.99).allowed
+    assert memory_usage('我的笔记叫什么代号？我喜欢什么？',fact,semantic=.99).allowed
+    assert memory_usage('我还提过星芒这个代号吗？',fact,semantic=.99).allowed
+
+
 def test_referenced_document_is_not_the_users_preference():
     assert memory_usage("用户偏好研究", "本文讨论用户偏好，作者喜欢赛车", memory_type="external_reference", preference_verified=False).allowed
 

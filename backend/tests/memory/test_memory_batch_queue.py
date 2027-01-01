@@ -8,7 +8,8 @@ from sqlalchemy import create_engine, select, func
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import Base
-from app.domain.models import Workspace, WorkspaceSetting, ChatSession, Message, MemoryExtractionState, MemoryJobState, DurableJob, utc_now
+from app.domain.models import (ChatSession, DurableJob, MemoryExtractionState, MemoryJobState,
+                               MemoryLearningPause, Message, Workspace, WorkspaceSetting, utc_now)
 from app.domain.task_reliability_models import DurableJobAttempt
 from app.services import durable_queue as queue_module
 from app.services.memory_job_guard import job_id_for
@@ -18,7 +19,8 @@ from app.services.memory_job_guard import job_id_for
 def queue_env(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{(tmp_path / 'queue.db').as_posix()}")
     Base.metadata.create_all(engine, tables=[model.__table__ for model in (
-        Workspace, WorkspaceSetting, ChatSession, Message, MemoryExtractionState, MemoryJobState, DurableJob, DurableJobAttempt,
+        Workspace, WorkspaceSetting, ChatSession, Message, MemoryExtractionState, MemoryLearningPause,
+        MemoryJobState, DurableJob, DurableJobAttempt,
     )])
     factory = sessionmaker(engine, expire_on_commit=False)
     settings = SimpleNamespace(durable_queue_lease_seconds=300, durable_queue_max_attempts=3,
@@ -49,6 +51,35 @@ def test_ten_turns_coalesce_into_one_ready_job(queue_env):
     with queue_env() as db:
         assert db.scalar(select(func.count()).select_from(DurableJob)) == 1
         assert queue_module.DurableQueue(db).claim_next() is not None
+
+
+def test_paused_turn_cannot_trigger_or_fill_the_next_batch(queue_env):
+    now = utc_now()
+    with queue_env() as db:
+        db.add(MemoryLearningPause(workspace_id="w", session_id="s", since=now-timedelta(hours=1),
+                                   until=now-timedelta(minutes=1)))
+        db.add(Message(id="held", workspace_id="w", session_id="s", role="user", status="completed",
+                       content="此条在暂停期间产生。", created_at=now-timedelta(minutes=2)))
+        db.commit()
+    assert queue_module.enqueue_memory_extraction("w", "s", "u", "held") is None
+    for index in range(9):
+        assert _turn(queue_env, index) is not None
+    with queue_env() as db:
+        assert queue_module.DurableQueue(db).claim_next() is None
+    tenth = _turn(queue_env, 9)
+    with queue_env() as db:
+        assert queue_module.DurableQueue(db).claim_next().id == tenth.id
+
+
+def test_no_queue_or_body_read_when_automatic_admission_is_off(queue_env, monkeypatch):
+    from app.services import memory_enhancement
+    with queue_env() as db:
+        db.scalar(select(WorkspaceSetting)).value = {"workspace_enabled": True, "auto_confirm_all": False}
+        db.commit()
+    monkeypatch.setattr(memory_enhancement, "_new_messages_since", lambda *a: pytest.fail("unauthorized read"))
+    assert _turn(queue_env, 0) is None
+    with queue_env() as db:
+        assert db.scalar(select(DurableJob)) is None
 
 
 def test_small_batch_has_a_durable_idle_wakeup(queue_env):

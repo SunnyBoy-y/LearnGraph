@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from uuid import uuid4
 
 from fastapi import APIRouter
 from sqlalchemy import select
@@ -25,6 +26,7 @@ from app.domain.schemas.memory_v2 import (
 from app.services.context_builder import ContextBuilder
 from app.services.context_telemetry import ContextTelemetryWriter
 from app.services.memory_commands import MemoryCommandService
+from app.services.memory_governance import Owner, read_fence
 from app.services.memory_cutover import MemoryCutoverService
 from app.services.memory_event_ingestor import EventActor, MemoryEventIngestor
 from app.services.memory_projector import MemoryProjector
@@ -69,7 +71,7 @@ def export_event_manifest(
     settings: AppSettings,
 ) -> dict:
     context.require_permission("workspace.manage")
-    return MemoryCutoverService(db, settings).export_manifest(context.workspace.id)
+    return MemoryCutoverService(db, settings).export_manifest(context.workspace.id, actor_id=context.principal.user_id)
 
 
 @router.post("/events", response_model=MemoryEventView)
@@ -79,13 +81,7 @@ def append_event(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> MemoryEventView:
-    """INTERNAL（决策 D-20260808-04）：事件溯源底层写入管道，仅限 workspace.manage。
-
-    本端点直接写入 memory_events 事件流 + 投影，但**不镜像 MemoryRecord**，
-    因此写入的事件不会出现在 /memory 列表，也不参与 MemoryRecord 双写检索。
-    对外/用户侧记忆写入一律走 MemoryService（create/update/delete 双写链）；
-    本端点保留给内部迁移、运维重建、事件回放与测试使用，前端不应直接调用。
-    """
+    """Management envelopes only. Personal content must use the governed command routes."""
     context.require_permission("workspace.manage")
     scope = memory_scope(
         context,
@@ -100,12 +96,15 @@ def append_event(
         raise AppError(403, "memory_scope_mismatch", "Event workspace does not match principal")
     if payload.scope.subject_user_id and payload.scope.subject_user_id != scope.principal_user_id:
         raise AppError(403, "memory_scope_mismatch", "Event subject does not match principal")
+    if payload.aggregate_type == "memory_atom" or payload.event_type.startswith("memory."):
+        raise AppError(409, "memory_command_required", "请通过记忆管理接口写入或更新记忆")
+    if payload.producer != "api":
+        raise AppError(403, "memory_event_producer_restricted", "该来源仅供内部使用")
     result = MemoryEventIngestor(event_store(db, settings)).ingest(
         scope,
         EventActor("user", context.principal.user_id),
         payload,
     )
-    MemoryProjector(db).apply(result.event, payload.payload)
     db.commit()
     return MemoryEventView(
         event_id=result.event.event_id,
@@ -145,6 +144,10 @@ def search_memory(
         agent_id=payload.agent_id,
         allowed_sensitivity=_allowed_sensitivity(payload),
     )
+    owner = Owner(scope.tenant_id, scope.workspace_id, scope.principal_user_id)
+    if not read_fence(db, owner, payload.conversation_id):
+        return {"route": [], "candidates": [], "conflicts": [], "explanations": [], "excluded": {},
+                "degraded_modes": ["policy_disabled"], "policy_version": ContextBuilder.POLICY_VERSION}
     routed = MemoryRouter(MemoryHybridRetriever(db), db=db).route(scope, payload.query)
     return {
         "route": list(routed.routes),
@@ -192,6 +195,10 @@ def build_context(
         agent_id=payload.agent_id,
         allowed_sensitivity=_allowed_sensitivity(payload),
     )
+    owner = Owner(scope.tenant_id, scope.workspace_id, scope.principal_user_id)
+    if not read_fence(db, owner, payload.conversation_id):
+        return ContextBuildView(context_build_id=str(uuid4()), manifest_status="policy_disabled",
+                                total_tokens=0, package_hash="", degraded_modes=["policy_disabled"])
     built = ContextBuilder(db, MemoryRouter(MemoryHybridRetriever(db), db=db)).build(scope, payload)
     ContextTelemetryWriter(db).write(scope, payload, built.view)
     return built.view
@@ -259,6 +266,46 @@ def list_context_manifests(
     ]
 
 
+def _apply_feedback(db, context, settings, ids, request, correction=None):
+    from app.api.routers.memory import service
+    from app.domain.schemas.management import MemoryUpdateRequest
+
+    writer = service(db, context, settings)
+    commands = MemoryCommandService(db, event_store(db, settings))
+    scope = memory_scope(context)
+    with writer.atomic_write():
+        for memory_id in sorted(ids):
+            record = writer._inspectable(memory_id)
+            revision = record.revision
+            row = commands.feedback(scope, memory_id, actor_id=context.principal.user_id,
+                feedback_type=request.feedback_type, payload=request.payload, commit=False)
+            if revision != record.revision:
+                raise AppError(409, "memory_revision_conflict", "记忆已更新，请刷新再确认")
+            if correction is not None:
+                record.assertion_type = "explicit"
+                record.lifecycle_status = "active"
+            if correction is not None or request.feedback_type in {"correct", "project_only"}:
+                confirmation = request.feedback_type == "correct"
+                change = correction
+                if change is None:
+                    active = commands._active_revision(scope.workspace_id, memory_id)
+                    if not active or active.revision != revision or not active.content or active.content_hash != record.content_hash:
+                        raise AppError(409, "memory_revision_conflict", "当前记忆内容已不可验证")
+                    change = MemoryUpdateRequest(content=active.content, expected_revision=revision,
+                                                 reason="user_confirm" if confirmation else "project_only")
+                writer.update(memory_id, change,
+                    user_action=confirmation or correction is not None, confirm_content=confirmation)
+                if settings.memory_write_mode == "legacy":
+                    active = commands._active_revision(scope.workspace_id, memory_id)
+                    event = commands.mirror_legacy_record(scope, record, content=active.content,
+                        operation="UPDATE", actor_id=context.principal.user_id, atomic_index=True)
+                    MemoryProjector(db).apply(event, commands._payload(record, active.content))
+            else:
+                writer._mark_profile_stale("memory_feedback")
+        return {"feedback_id": row.id, "applied_event_id": record.head_event_id,
+                "memory_id": record.id, "revision": record.revision}
+
+
 @router.post("/batch-feedback")
 def record_feedback_batch(
     payload: MemoryBatchFeedbackRequest,
@@ -280,22 +327,7 @@ def record_feedback_batch(
             raise AppError(404, "memory_not_found", "Memory was not found")
         if record.subject_user_id is None or payload.feedback_type == "project_only":
             context.require_permission("workspace.manage")
-    commands = MemoryCommandService(db, event_store(db, settings))
-    scope = memory_scope(context)
-    try:
-        for memory_id in ids:
-            commands.feedback(
-                scope,
-                memory_id,
-                actor_id=context.principal.user_id,
-                feedback_type=payload.feedback_type,
-                payload=payload.payload,
-                commit=False,
-            )
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+    _apply_feedback(db, context, settings, ids, payload)
     return {"processed_count": len(ids), "feedback_type": payload.feedback_type}
 
 
@@ -362,7 +394,6 @@ def record_feedback(
         "replacement_content" in payload.payload or "replacement_title" in payload.payload
     ):
         from pydantic import ValidationError
-        from app.api.routers.memory import service
         from app.domain.schemas.management import MemoryUpdateRequest
         title = payload.payload.get("replacement_title", record.title)
         content = payload.payload.get("replacement_content")
@@ -373,29 +404,8 @@ def record_feedback(
                 expected_revision=payload.payload.get("expected_revision", record.revision), reason="user_edit")
         except ValidationError as exc:
             raise AppError(422, "memory_replacement_invalid", "Invalid replacement fields") from exc
-        writer = service(db, context, settings)
-        commands = MemoryCommandService(db, event_store(db, settings))
-        with writer.atomic_write():
-            row = commands.feedback(memory_scope(context), memory_id, actor_id=context.principal.user_id,
-                feedback_type="wrong", payload=payload.payload, commit=False)
-            record.assertion_type = "explicit"
-            record.lifecycle_status = "active"
-            updated = writer.update(memory_id, correction)
-            if settings.memory_write_mode == "legacy":
-                from app.services.memory_projector import MemoryProjector
-                event = commands.mirror_legacy_record(memory_scope(context), record,
-                    content=content.rstrip(), operation="UPDATE", actor_id=context.principal.user_id)
-                MemoryProjector(db).apply(event, commands._payload(record, content.rstrip()))
-        return {"feedback_id": row.id, "applied_event_id": record.head_event_id,
-                "memory_id": updated.id, "revision": updated.revision}
-    row = MemoryCommandService(db, event_store(db, settings)).feedback(
-        memory_scope(context),
-        memory_id,
-        actor_id=context.principal.user_id,
-        feedback_type=payload.feedback_type,
-        payload=payload.payload,
-    )
-    return {"feedback_id": row.id, "applied_event_id": row.applied_event_id}
+        return _apply_feedback(db, context, settings, [memory_id], payload, correction)
+    return _apply_feedback(db, context, settings, [memory_id], payload)
 
 
 @router.post("/{memory_id}/retract")
@@ -431,6 +441,7 @@ def forget_memory(
         actor_id=context.principal.user_id,
         confirmation=payload.confirmation,
         reason=payload.reason,
+        permanent_suppression=payload.permanent_suppression,
     )
     return asdict(report)
 

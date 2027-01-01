@@ -49,9 +49,57 @@ from app.services.graph_cover import resolve_graph_cover
 from app.services.graph_cover_ai import GraphCoverAIService
 from app.services.graph_cover_management import GraphCoverService
 from app.services.node_resources import NodeResourceService
+from app.services.knowledge_discovery import KnowledgeDiscovery, ScanRequest
 
 
 router = APIRouter(prefix="/graphs", tags=["graphs"])
+
+
+def discovery(db: DB, context: CurrentWorkspace) -> KnowledgeDiscovery:
+    return KnowledgeDiscovery(db, context.workspace_id, context.principal.user_id)
+
+
+@router.post("/knowledge/scans", status_code=201)
+def start_knowledge_scan(payload: ScanRequest, db: DB, context: CurrentWorkspace):
+    context.require_permission("workspace.write")
+    return discovery(db, context).start(payload)
+
+
+@router.get("/knowledge/scans")
+def recent_knowledge_scans(db: DB, context: CurrentWorkspace, graph_id: str | None = None, file_id: str | None = None):
+    return discovery(db, context).recent(graph_id, file_id)
+
+
+@router.get("/knowledge/scans/{scan_id}")
+def knowledge_scan(scan_id: str, db: DB, context: CurrentWorkspace):
+    svc = discovery(db, context)
+    return svc.view(svc.get(scan_id))
+
+
+@router.post("/knowledge/scans/{scan_id}/advance")
+def advance_knowledge_scan(scan_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                           cursor: int = Query(ge=0)):
+    from app.services.chat_service_factory import build_chat_service
+
+    context.require_permission("workspace.write")
+    chat = build_chat_service(db, workspace_context=context, settings=settings, agent_mode=False)
+    return discovery(db, context).advance(scan_id, cursor, chat)
+
+
+@router.post("/knowledge/scans/{scan_id}/proposal")
+def knowledge_scan_proposal(scan_id: str, db: DB, context: CurrentWorkspace):
+    context.require_permission("workspace.write")
+    return discovery(db, context).propose(scan_id)
+
+
+@router.get("/{graph_id}/nodes/{node_id}/relations")
+def node_relations(graph_id: str, node_id: str, db: DB, context: CurrentWorkspace):
+    svc = discovery(db, context)
+    svc.graph(graph_id)
+    node = db.get(GraphNode, node_id)
+    if not node or node.workspace_id != context.workspace_id or node.graph_id != graph_id:
+        raise AppError(404, "graph_node_not_found", "节点不存在。")
+    return svc.reader.judgements(graph_id, [node_id])
 
 
 def service(db: DB, context: CurrentWorkspace, settings: AppSettings) -> GraphService:

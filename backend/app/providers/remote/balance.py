@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote, urlsplit
@@ -11,6 +12,8 @@ from uuid import uuid4
 
 import httpx
 
+from app.providers.qwen_catalog import is_dashscope_origin
+from app.providers.remote.deepseek import is_official_deepseek_api_base_url
 from app.providers.remote.openai import merge_provider_request_headers
 
 
@@ -40,11 +43,31 @@ def _https_host(base_url: str | None) -> str:
         return ""
     try:
         parsed = urlsplit(base_url.strip())
+        _ = parsed.port
     except ValueError:
         return ""
-    if parsed.scheme.casefold() != "https" or parsed.username or parsed.password:
+    if (parsed.scheme.casefold() != "https" or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment):
         return ""
     return (parsed.hostname or "").casefold()
+
+
+def _official_billing_base_url(base_url: str | None) -> str | None:
+    """Map only known official inference aliases to the same account root."""
+    host = _https_host(base_url)
+    if not host:
+        return base_url
+    parsed = urlsplit(base_url.strip())
+    if parsed.port is not None:
+        return base_url
+    path = parsed.path.rstrip('/')
+    if host in {'api.deepseek.com', 'api.moonshot.cn', 'api.moonshot.ai'} and path in {
+        '', '/v1', '/anthropic', '/anthropic/v1',
+    }:
+        return f'https://{host}'
+    if is_dashscope_origin(base_url) and path in {'/api/v1', '/compatible-mode/v1', '/apps/anthropic', '/apps/anthropic/v1'}:
+        return f'https://{host}'
+    return base_url
 
 
 # Official platforms that are verified (2026-07) to NOT expose an
@@ -58,7 +81,7 @@ _NO_BALANCE_NOTICES: tuple[tuple[tuple[str, ...], str], ...] = (
         "成本需组织 Admin Key 走 Costs API）。请在 platform.openai.com 控制台查看。",
     ),
     (
-        ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"),
+        ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"),
         "阿里云百炼不提供 API Key 余额查询；账户余额需阿里云 AccessKey 调用 "
         "BSS OpenAPI（QueryAccountBalance）或在费用中心查看。",
     ),
@@ -91,8 +114,10 @@ def official_no_balance_notice(base_url: str | None) -> str | None:
     for hosts, notice in _NO_BALANCE_NOTICES:
         if host in hosts:
             return notice
-    if host.endswith(".maas.aliyuncs.com"):
+    if is_dashscope_origin(base_url):
         return _NO_BALANCE_NOTICES[1][1]
+    if host == 'api.deepseek.com' and not is_official_deepseek_api_base_url(_official_billing_base_url(base_url)):
+        return 'DeepSeek 余额查询需要使用官方 API 地址。'
     return None
 
 
@@ -106,6 +131,10 @@ def detect_balance_vendor(base_url: str | None) -> str | None:
     """Map an official origin to its balance implementation, if one exists."""
 
     host = _https_host(base_url)
+    if host and is_dashscope_origin(base_url):
+        return 'dashscope'
+    if host == 'api.deepseek.com' and is_official_deepseek_api_base_url(_official_billing_base_url(base_url)):
+        return 'deepseek'
     if host in {"api.moonshot.cn", "api.moonshot.ai"}:
         return "moonshot"
     if host in {"api.siliconflow.cn", "api.siliconflow.com"}:
@@ -113,6 +142,19 @@ def detect_balance_vendor(base_url: str | None) -> str | None:
     if host == "openrouter.ai":
         return "openrouter"
     return None
+
+
+def billing_base_url(base_url: str | None, provider_type: str) -> str | None:
+    if not base_url or not supports_gateway_billing(base_url):
+        return base_url
+    if detect_balance_vendor(base_url) or official_no_balance_notice(base_url):
+        return _official_billing_base_url(base_url)
+    # Gemini normalizes a versionless relay URL to /v1beta. Only replace its
+    # final API version, never a tenant prefix or a custom script's baseUrl.
+    root = base_url.rstrip('/')
+    if provider_type == 'gemini_native' and root.endswith(('/v1alpha', '/v1beta')):
+        return root.rsplit('/', 1)[0] + '/v1'
+    return _v1_root(root)
 
 
 def _get_json(
@@ -155,9 +197,12 @@ def _as_amount(value: object, *, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         raise ProviderBalanceError(f"Balance response had an invalid {label}")
     try:
-        return float(value)
-    except ValueError as exc:
+        amount = float(value)
+    except (ValueError, OverflowError) as exc:
         raise ProviderBalanceError(f"Balance response had an invalid {label}") from exc
+    if not math.isfinite(amount):
+        raise ProviderBalanceError(f"Balance response had an invalid {label}")
+    return amount
 
 
 def _fmt(value: float) -> str:
@@ -454,7 +499,7 @@ def fetch_dashscope_balance(
     if not isinstance(payload, dict):
         raise ProviderBalanceError("Balance response had an invalid schema")
     code = str(payload.get("Code") or payload.get("code") or "").strip()
-    if code not in {"200", "OK"}:
+    if code not in {"200", "OK"} or payload.get("Success", True) is not True:
         message = str(
             payload.get("Message")
             or payload.get("message")
@@ -466,20 +511,20 @@ def fetch_dashscope_balance(
     if not isinstance(data, dict):
         raise ProviderBalanceError("Balance response had no Data object")
     available = _as_amount(data.get("AvailableAmount"), label="AvailableAmount")
-    raw_currency = str(data.get("Currency") or "CNY").strip().upper()
-    currency = "USD" if raw_currency == "USD" else "CNY"
-    cash = _optional_amount(data.get("CashAmount"))
-    granted = _optional_amount(data.get("CreditAmount"))
+    currency = str(data.get("Currency") or "CNY").strip().upper()
+    if currency not in {"CNY", "USD", "JPY"}:
+        raise ProviderBalanceError("Balance response had an invalid currency")
+    # CreditAmount is a credit limit, not a promotional balance.
+    cash = _optional_amount(data.get("AvailableCashAmount", data.get("CashAmount")))
     frozen = _optional_amount(data.get("FreezeAmount"))
     return BalanceReport(
         vendor="dashscope",
-        vendor_label="阿里云百炼（账户余额）",
+        vendor_label="阿里云百炼",
         is_available=available > 0,
         infos=[
             BalanceInfo(
                 currency=currency,
                 total_balance=_fmt(available),
-                granted_balance=_fmt(granted) if granted is not None else None,
                 topped_up_balance=_fmt(cash) if cash is not None else None,
             )
         ],

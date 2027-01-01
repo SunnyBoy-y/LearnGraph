@@ -43,6 +43,7 @@ from app.core.admission import (
     agent_stream_gate,
     snapshot_admission_metrics,
 )
+from app.core.database import release_idle_connection
 from app.core.errors import AppError
 from app.domain.schemas import teach_back as tb
 from app.services.teach_back import TeachBackService
@@ -72,6 +73,7 @@ from app.domain.schemas.chat import (
     SelectionTranslateResponse,
     SessionActivitySummaryRequest,
     SessionAutoTitleRequest,
+    SessionCompactionView,
     SessionContextUsageView,
     CompactContextRequest,
     CompactContextResultView,
@@ -106,7 +108,7 @@ from app.services.queued_turns import QueuedTurnService
 from app.services.sandbox_checkpoints import SandboxCheckpointService
 from app.domain.schemas.opening_prompts import OpeningPromptRequest, OpeningPromptResponse
 from app.domain.schemas.stream_ui import UIAction
-from app.domain.schemas.graphs import GraphChangeSetView, RejectGraphChangeSetRequest
+from app.domain.schemas.graphs import GraphChangeSetView, GraphDraftEdit, RejectGraphChangeSetRequest
 from app.providers.factory import (
     image_provider_for_workspace,
     transcription_provider_for_workspace,
@@ -676,6 +678,14 @@ def _timeline_headers(etag: str) -> dict[str, str]:
 def _matches_timeline(request: Request, etag: str) -> bool:
     validators = request.headers.get("if-none-match", "").split(",")
     return any(value.strip().removeprefix("W/") in {"*", etag} for value in validators)
+
+
+def _cached_page_tag(request: Request, fingerprint: bytes) -> str | None:
+    with _validator_lock:
+        etag = _page_validators.get(fingerprint)
+        if etag is not None:
+            _page_validators.move_to_end(fingerprint)
+    return etag if etag is not None and _matches_timeline(request, etag) else None
 
 
 def _timeline_json(payload: list[SessionView] | MessageListPageView) -> Response:
@@ -1455,16 +1465,61 @@ def close_session(session_id: str, db: DB, context: CurrentWorkspace, settings: 
     return SessionView.model_validate(service(db, context, settings, purpose="read").close_session(session_id))
 
 
+def _change_view(item, db, context):
+    from app.services.learning_materials import LearningMaterialReader
+
+    view = GraphChangeSetView.model_validate(item)
+    pins = [pin for edge in view.proposal.edges for pin in edge.evidence]
+    if pins:
+        reader = LearningMaterialReader(db, context.workspace_id, context.principal.user_id)
+        reader.preload(pins)
+        for edge in view.proposal.edges:
+            if any(not reader.source(pin) for pin in edge.evidence):
+                edge.rationale = '原文已失效，待复核。'
+                edge.conditions = '待复核'
+    return view
+
+
 @router.get("/{session_id}/graph-change-sets", response_model=list[GraphChangeSetView])
 def list_graph_change_sets(
     session_id: str,
     db: DB,
     context: CurrentWorkspace,
 ) -> list[GraphChangeSetView]:
+    require_session_access(session_id, "read", db, context)
+    auth = AuthorizationService(db, context.principal)
     return [
-        GraphChangeSetView.model_validate(item)
+        _change_view(item, db, context)
         for item in graph_change_service(db, context).list_for_session(session_id)
+        if auth.can_access_bindings(context.workspace, "read", graph_id=item.graph_id, goal_id=item.goal_id)
     ]
+
+
+def _review_service(db, context, session_id, change_set_id, *, write=True, expected=None, decide=False):
+    permission = "write" if write else "read"
+    require_session_access(session_id, permission, db, context)
+    service = graph_change_service(db, context)
+    item = service._change_set(session_id, change_set_id)
+    if not AuthorizationService(db, context.principal).can_access_bindings(
+            context.workspace, permission, graph_id=item.graph_id, goal_id=item.goal_id):
+        raise AppError(404, "not_found", "图谱不可访问。")
+    if decide and item.status == "proposed" and expected is None and item.proposal.get("review", {}).get("version", 1) > 1:
+        raise AppError(409, "graph_draft_changed", "草案有更新，请打开最新版审阅。")
+    return service
+
+
+@router.get("/{session_id}/graph-change-sets/{change_set_id}/review")
+def graph_review(session_id: str, change_set_id: str, db: DB, context: CurrentWorkspace,
+                 start: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    return _review_service(db, context, session_id, change_set_id, write=False).review(
+        session_id, change_set_id, start=start, limit=limit)
+
+
+@router.patch("/{session_id}/graph-change-sets/{change_set_id}/review")
+def edit_graph_review(session_id: str, change_set_id: str, payload: GraphDraftEdit,
+                      db: DB, context: CurrentWorkspace, start: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    return _review_service(db, context, session_id, change_set_id).review(
+        session_id, change_set_id, edit=payload, start=start, limit=limit)
 
 
 @router.post(
@@ -1476,9 +1531,11 @@ def confirm_graph_change_set(
     change_set_id: str,
     db: DB,
     context: CurrentWorkspace,
+    version: int | None = None,
 ) -> GraphChangeSetView:
-    return GraphChangeSetView.model_validate(
-        graph_change_service(db, context).confirm(session_id, change_set_id)
+    return _change_view(
+        _review_service(db, context, session_id, change_set_id, expected=version, decide=True).confirm(
+            session_id, change_set_id, expected_version=version), db, context
     )
 
 
@@ -1492,9 +1549,11 @@ def reject_graph_change_set(
     payload: RejectGraphChangeSetRequest,
     db: DB,
     context: CurrentWorkspace,
+    version: int | None = None,
 ) -> GraphChangeSetView:
-    return GraphChangeSetView.model_validate(
-        graph_change_service(db, context).reject(session_id, change_set_id, payload.reason)
+    return _change_view(
+        _review_service(db, context, session_id, change_set_id, expected=version, decide=True).reject(
+            session_id, change_set_id, payload.reason, expected_version=version), db, context
     )
 
 
@@ -1507,9 +1566,25 @@ def undo_graph_change_set(
     change_set_id: str,
     db: DB,
     context: CurrentWorkspace,
+    revision: int | None = None,
 ) -> GraphChangeSetView:
-    return GraphChangeSetView.model_validate(
-        graph_change_service(db, context).undo(session_id, change_set_id)
+    return _change_view(
+        _review_service(db, context, session_id, change_set_id).undo(
+            session_id, change_set_id, expected_revision=revision), db, context
+    )
+
+
+@router.post("/{session_id}/graph-change-sets/{change_set_id}/redo", response_model=GraphChangeSetView)
+def redo_graph_change_set(
+    session_id: str,
+    change_set_id: str,
+    db: DB,
+    context: CurrentWorkspace,
+    revision: int = Query(ge=1),
+) -> GraphChangeSetView:
+    return _change_view(
+        _review_service(db, context, session_id, change_set_id).redo(
+            session_id, change_set_id, expected_revision=revision), db, context
     )
 
 
@@ -1517,7 +1592,26 @@ def _can_fingerprint_page(db: DB, limit: int | None, compact: bool) -> bool:
     return limit is not None and not compact and db.get_bind().dialect.name == "sqlite"
 
 
-@router.get("/{session_id}/messages", response_model=MessageListPageView)
+async def _timeline_capacity(request: Request, settings: AppSettings):
+    """Keep polling bursts out of the worker pool until a read can make progress."""
+    from app.core.database import engine
+
+    if not getattr(engine.dialect, 'layout_id', None):
+        yield
+        return
+    # Authentication and the endpoint use the same session across several
+    # worker calls. Queue before either borrows a connection, not in checkout.
+    loop = asyncio.get_running_loop()
+    current = getattr(request.app.state, 'sqlite_timeline_capacity', None)
+    if current is None or current[0] is not loop:
+        current = (loop, asyncio.Semaphore(max(1, settings.sqlite_pool_size // 2)))
+        request.app.state.sqlite_timeline_capacity = current
+    async with current[1]:
+        yield
+
+
+@router.get("/{session_id}/messages", response_model=MessageListPageView,
+            dependencies=[Depends(_timeline_capacity)])
 def list_messages(
     session_id: str,
     request: Request,
@@ -1541,20 +1635,46 @@ def list_messages(
     fingerprint = None
     # Initial navigation should not pay for a validator it may never reuse.
     if request.headers.get("if-none-match") and _can_fingerprint_page(db, limit, compact):
+        from app.core.timeline_tokens import read_token
+
+        scope = _timeline_scope(request, context)
+        token = read_token(db, context.workspace_id, session_id)
+        if token is not None:
+            fingerprint = hashlib.sha256(b'timeline-v1\0' + token + scope).digest()
+            if etag := _cached_page_tag(request, fingerprint):
+                release_idle_connection(db)
+                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_timeline_headers(etag))
         source = reader.timeline_page_source(session_id, limit, before_id)
-        fingerprint = source.fingerprint(_timeline_scope(request, context))
-        with _validator_lock:
-            etag = _page_validators.get(fingerprint)
-            if etag is not None:
-                _page_validators.move_to_end(fingerprint)
-        if etag is not None and _matches_timeline(request, etag):
-            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_timeline_headers(etag))
+        # The window is materialized. Hashing, decoding and encoding large
+        # tool payloads no longer need to occupy a pooled SQLite connection.
+        release_idle_connection(db)
+        active = any(row.status == 'streaming' for row in source.rows)
+        if active:
+            # A live journal can change without updating the primary token.
+            fingerprint = None
+        elif fingerprint is None:
+            fingerprint = source.fingerprint(scope)
+            if etag := _cached_page_tag(request, fingerprint):
+                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_timeline_headers(etag))
         page = reader.render_message_window(source.messages(), source.total, source.has_more, compact=False)
+        if active:
+            release_idle_connection(db)
     else:
         page = reader.list_messages_page(session_id, limit=limit, before_id=before_id, compact=compact)
+        if db.get_bind().dialect.name == "sqlite":
+            release_idle_connection(db)
     return _conditional_timeline_response(
         request, context, MessageListPageView.model_validate(page), fingerprint=fingerprint,
     )
+
+
+@router.get("/{session_id}/context-summary", response_model=SessionCompactionView | None)
+def get_session_context_summary(
+    session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+) -> dict | None:
+    """Read the current history boundary even when usage estimates are disabled."""
+    require_session_access(session_id, "read", db, context)
+    return service(db, context, settings, purpose="read").context_summary(session_id)
 
 
 @router.get("/{session_id}/context-usage", response_model=SessionContextUsageView)
@@ -1567,6 +1687,7 @@ def get_session_context_usage(
     provider_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
     agent_mode: bool = False,
 ) -> SessionContextUsageView:
+    require_session_access(session_id, "read", db, context)
     return SessionContextUsageView.model_validate(
         service(
             db,

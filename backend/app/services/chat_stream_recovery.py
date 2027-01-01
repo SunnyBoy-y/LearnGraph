@@ -1,6 +1,8 @@
+import logging
 from dataclasses import dataclass, field
 
 from sqlalchemy import func, select
+from app.services import stream_journal
 
 from app.domain.models import (
     Message,
@@ -27,6 +29,7 @@ class InterruptedStreamRecovery:
 
     recovered: int = 0
     resumable: list[tuple[str, str]] = field(default_factory=list)
+    deferred: int = 0
 
 
 def _orphaned_stream_is_resumable(db, message, version) -> bool:
@@ -49,7 +52,7 @@ def _orphaned_stream_is_resumable(db, message, version) -> bool:
     return completed_part is not None
 
 
-def _terminalize_orphaned_message(db, message, recovery: InterruptedStreamRecovery) -> None:
+def _terminalize_orphaned_message(db, message, recovery: InterruptedStreamRecovery) -> stream_journal.Tail | None:
     """Move one orphaned in-flight assistant message to ``interrupted`` or ``failed``.
 
     Shared by the startup sweep (:func:`mark_interrupted_message_streams`) and
@@ -65,6 +68,7 @@ def _terminalize_orphaned_message(db, message, recovery: InterruptedStreamRecove
         .order_by(MessageVersion.version.desc())
         .limit(1)
     )
+    tail = stream_journal.restore(db, message, version) if version is not None else None
     resumable = _orphaned_stream_is_resumable(db, message, version)
     parked_status = "interrupted" if resumable else "failed"
 
@@ -144,6 +148,7 @@ def _terminalize_orphaned_message(db, message, recovery: InterruptedStreamRecove
     recovery.recovered += 1
     if resumable:
         recovery.resumable.append((message.id, version.id))
+    return tail
 
 
 def mark_interrupted_message_streams() -> InterruptedStreamRecovery:
@@ -169,7 +174,20 @@ def mark_interrupted_message_streams() -> InterruptedStreamRecovery:
                 Message.status.in_(("pending", "streaming")),
             )
         ).all()
+        tails = []
         for message in messages:
-            _terminalize_orphaned_message(db, message, recovery)
+            try:
+                tail = _terminalize_orphaned_message(db, message, recovery)
+            except stream_journal.UnreadableCheckpoint:
+                # Keep the active version and its shard for the next startup;
+                # do not silently truncate acknowledged progress or replay tools.
+                logging.getLogger(__name__).error('Deferred unreadable checkpoint for message %s', message.id)
+                recovery.deferred += 1
+                continue
+            if tail is not None:
+                tails.append(tail)
         db.commit()
+        for tail in tails:
+            tail.remove()
+        stream_journal.reap_finished(db)
     return recovery

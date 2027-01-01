@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import bindparam, delete, func, inspect, select, text, update
+from sqlalchemy import bindparam, func, inspect, select, text, update
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
@@ -23,7 +23,6 @@ from app.core.database import snapshot_sqlite_metrics
 from app.core.process_lock import acquire_advisory_lock, release_advisory_lock
 from app.domain.models import (
     MemoryProfileSnapshot,
-    Message,
     SandboxAgentCommand,
     SandboxInstance,
     SandboxSession,
@@ -1316,6 +1315,24 @@ async def voice_session_reaper_scheduler(
             continue
 
 
+async def sqlite_layout_scheduler(stop: asyncio.Event) -> None:
+    """Keep expensive rollback verification off the startup and checkpoint paths."""
+    from app.core.database import active_stream_count, reclaim_layout
+
+    first = True
+    while not stop.is_set():
+        try:
+            if first or not active_stream_count():
+                await asyncio.to_thread(reclaim_layout, healthy=True, collect=not first)
+                first = False
+        except Exception:
+            logger.warning('SQLite layout maintenance deferred', exc_info=True)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=300)
+        except TimeoutError:
+            continue
+
+
 async def wal_checkpoint_scheduler(
     stop: asyncio.Event,
     interval_seconds: int | None = None,
@@ -1532,6 +1549,39 @@ _HOT_ARCHIVE_TABLES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _archive_sqlite_batch(db, source, archive, cutoff, batch):
+    from app.core.database import WritePriority, active_stream_count, sqlite_write_priority
+
+    if (source, archive) not in _HOT_ARCHIVE_TABLES:
+        raise ValueError("Unexpected archive table")
+    eligible = "e.created_at < :cutoff"
+    if source == "message_stream_events":
+        eligible += """ AND EXISTS (SELECT 1 FROM messages m
+            WHERE m.id=e.message_id AND m.workspace_id=e.workspace_id
+            AND m.status IN ('completed','failed','cancelled') AND m.updated_at < :cutoff)"""
+    # The potentially long search runs before acquiring SQLite's writer. A
+    # resumed message or a reused rowid must pass the predicate again below.
+    rowids = list(db.scalars(text(
+        f"SELECT e.rowid FROM {source} e WHERE {eligible} ORDER BY e.created_at,e.rowid LIMIT :batch"
+    ), {"cutoff": cutoff, "batch": batch}))
+    if not rowids or active_stream_count():
+        return 0
+    predicate = f"e.rowid IN :ids AND {eligible}"
+    params = {"ids": rowids, "cutoff": cutoff}
+    with sqlite_write_priority(WritePriority.BACKGROUND):
+        inserted = db.execute(text(
+            f"INSERT INTO {archive} SELECT e.* FROM {source} e WHERE {predicate}"
+        ).bindparams(bindparam("ids", expanding=True)), params).rowcount
+        deleted = db.execute(text(
+            f"DELETE FROM {source} AS e WHERE {predicate}"
+        ).bindparams(bindparam("ids", expanding=True)), params).rowcount
+        if deleted != inserted:
+            db.rollback()
+            raise RuntimeError(f"Archive mismatch for {source}: inserted={inserted} deleted={deleted}")
+        commit_with_locked_retry(db)
+    return inserted
+
+
 def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
     """Archive old rows of hot append-only projection tables into cold tables.
 
@@ -1584,10 +1634,12 @@ def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
                 table_total = 0
                 from app.core.database import active_stream_count
 
-                while True:
+                postgres = db.connection().dialect.name == "postgresql"
+                chunk = batch if postgres else min(batch, 500)
+                while postgres or table_total < 32_000:
                     if active_stream_count() > 0:
                         break
-                    if db.connection().dialect.name == "postgresql":
+                    if postgres:
                         inserted = int(db.execute(text(
                             f"WITH removed AS (DELETE FROM {source} WHERE id IN ("
                             f"SELECT id FROM {source} WHERE {eligible} ORDER BY created_at, id LIMIT :batch) RETURNING *) "
@@ -1598,45 +1650,9 @@ def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
                         if inserted < batch:
                             break
                         continue
-                    # Use the exact same strictly-ordered subquery for both
-                    # INSERT and DELETE inside one write transaction so SQLite
-                    # never archives one row set and deletes a different one.
-                    batch_selector = (
-                        f"SELECT rowid FROM {source} "
-                        f"WHERE {eligible} "
-                        f"ORDER BY created_at, rowid LIMIT :batch"
-                    )
-                    inserted = int(
-                        db.execute(
-                            text(
-                                f"INSERT INTO {archive} "
-                                f"SELECT * FROM {source} WHERE rowid IN ({batch_selector})"
-                            ),
-                            {"cutoff": cutoff, "batch": batch},
-                        ).rowcount
-                        or 0
-                    )
-                    if not inserted:
-                        db.rollback()
-                        break
-                    deleted = int(
-                        db.execute(
-                            text(
-                                f"DELETE FROM {source} WHERE rowid IN ({batch_selector})"
-                            ),
-                            {"cutoff": cutoff, "batch": batch},
-                        ).rowcount
-                        or 0
-                    )
-                    if deleted != inserted:
-                        db.rollback()
-                        raise RuntimeError(
-                            f"Hot-table archive row mismatch for {source}: "
-                            f"inserted={inserted} deleted={deleted}"
-                        )
-                    commit_with_locked_retry(db)
+                    inserted = _archive_sqlite_batch(db, source, archive, cutoff, min(chunk, 32_000 - table_total))
                     table_total += inserted
-                    if inserted < batch:
+                    if inserted < chunk:
                         break
                 moved[source] = table_total
                 if table_total:

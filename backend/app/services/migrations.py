@@ -97,7 +97,8 @@ def _sqlite_backup(source_path: Path, target_path: Path) -> None:
     source = sqlite3.connect(source_path)
     target = sqlite3.connect(target_path)
     try:
-        source.backup(target)
+        from app.core.sqlite_shards import backup_into
+        backup_into(source, target, source_path)
     finally:
         target.close()
         source.close()

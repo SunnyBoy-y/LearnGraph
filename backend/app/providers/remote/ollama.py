@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -15,9 +16,11 @@ from app.providers.remote.embedding import (
 )
 from app.providers.remote.openai import (
     OpenAICompatibleChatProvider,
+    OpenAIResponsesProvider,
     ProviderHTTPError,
     ProviderResponseError,
     ProviderTimeoutError,
+    _json_object_prompt,
     merge_provider_request_headers,
     normalize_openai_api_base_url,
     validate_http_base_url,
@@ -225,6 +228,16 @@ def ollama_think_value(mode: str | None, actual: Any) -> bool | str:
     }.get(mode or "", True)
 
 
+def _compatible_effort(mode: str | None, actual: Any) -> str:
+    # Ollama's OpenAI-compatible endpoints do not parse native /api/chat's think.
+    value = ollama_think_value(mode, actual)
+    if value is False:
+        return 'none'
+    if value is True:
+        return 'high' if mode == 'xhigh' else 'medium'
+    return value
+
+
 def discover_ollama_cloud_models(
     *,
     base_url: str,
@@ -392,15 +405,33 @@ def normalize_ollama_tool_definitions(tools: list[dict[str, Any]]) -> list[dict[
     return [normalize(tool) for tool in tools]
 
 
+class OllamaResponsesProvider(OpenAIResponsesProvider):
+    """Keep the Responses tool loop, but use Ollama's stateless wire controls."""
+
+    def _apply_call_options(self, payload: dict[str, Any], *, responses: bool) -> dict[str, Any]:
+        if payload.get("tools") and not self.supports_agent_tools:
+            raise ProviderResponseError("The selected model does not support Agent tools")
+        payload.pop("include", None)
+        payload.pop("store", None)
+        if self.provider_type == 'ollama' and not payload.get('stream'):
+            payload['temperature'] = 0
+        # The grammar constrains decoding, but does not tell a local model
+        # which fields the caller wants. Ground the prompt in that same schema.
+        fmt = (payload.get('text') or {}).get('format') or {}
+        if fmt.get('type') == 'json_schema' and isinstance(payload.get('input'), str):
+            payload['input'] = _json_object_prompt(payload['input'], fmt['name'], fmt['schema'])
+        if self.call_options is not None:
+            payload["reasoning"] = {"effort": _compatible_effort(self.thinking_mode, self.actual_reasoning_effort)}
+        return self._apply_output_budget(payload, responses=True)
+
+
 class OllamaChatProvider(OpenAICompatibleChatProvider):
     """Local Ollama chat adapter over the OpenAI-compatible Chat Completions API.
 
     Differences from the generic compatible adapter:
     - API key is optional (defaults to the conventional ``ollama`` bearer).
-    - Thinking is controlled by Ollama's top-level ``think`` field
-      (bool or ``low``/``medium``/``high``/``max``).
-    - Streaming omits ``stream_options`` (not required by Ollama and rejected by
-      some older local builds).
+    - The compatible endpoint takes ``reasoning_effort`` rather than ``think``.
+    - Request token usage unless a legacy server explicitly rejects it.
     - Multiple leading ``system`` turns are coalesced (many Ollama templates
       reject non-leading system messages with HTTP 400).
     - Reasoning deltas are accepted from ``reasoning_content``, ``thinking``,
@@ -417,23 +448,49 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
         # client returns HTTP 502 for 127.0.0.1:11434 when httpx honours env
         # proxies). Inject an env-ignoring transport unless the caller already
         # supplied one; the inherited _client()/stream_chat reuse self.transport.
-        kwargs["transport"] = _ollama_transport(kwargs.get("transport"))
+        if kwargs.get("provider_type") != "ollama_cloud":
+            kwargs["transport"] = _ollama_transport(kwargs.get("transport"))
         # Prefer json_object: many local models do not implement strict json_schema.
         kwargs.setdefault("structured_output_mode", "json_object")
         super().__init__(**kwargs)
 
+    def generate_json(self, prompt: str, schema_name: str, schema: dict[str, Any]) -> dict[str, Any]:
+        # A JSON object alone cannot enforce per-observation evidence keys.
+        # Keep the configured endpoint, transport and call options; do not
+        # change the shared provider's structured mode or retry a sent call.
+        if (schema_name != 'memory_dream' or self.provider_type != 'ollama'
+                or urlsplit(self.base_url).hostname not in {'localhost','127.0.0.1','::1'}
+                or self.capabilities.get('supports_structured_output') is False):
+            return super().generate_json(prompt, schema_name, schema)
+        payload = self._apply_call_options({
+            'model': self.model_id, 'stream': False,
+            'messages': [{'role':'user', 'content':_json_object_prompt(prompt, schema_name, schema)}],
+            'response_format': {'type':'json_schema', 'json_schema':{'name':schema_name, 'strict':True, 'schema':schema}},
+        }, responses=False)
+        self.last_usage = {}
+        response = self._post_json('chat/completions', payload)
+        self.last_usage = self._usage_from_chat_chunk(response.get('usage')) or {}
+        from app.providers.remote.openai import _parse_json_object_text
+        try:
+            choice = response['choices'][0]
+            if choice.get('finish_reason') == 'length':
+                raise ProviderResponseError('Incomplete memory investigation')
+            data = _parse_json_object_text(choice['message']['content'])
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProviderResponseError('Missing memory investigation') from exc
+        return self._validate_structured_result(data, schema)
+
     def _apply_call_options(self, payload: dict[str, Any], *, responses: bool) -> dict[str, Any]:
-        # Skip OpenAI-style reasoning_effort injection; Ollama uses ``think``.
         if payload.get("tools") and not self.supports_agent_tools:
             raise ProviderResponseError("The selected model does not support Agent tools")
         payload = self._apply_output_budget(payload, responses=False)
+        if self.provider_type == 'ollama' and not payload.get('stream'):
+            # Non-streaming calls here are the structured generation path.
+            payload['temperature'] = 0
         options = self.call_options
         if options is None or responses:
             return payload
-        payload["think"] = ollama_think_value(
-            options.thinking_mode,
-            options.actual_reasoning_effort,
-        )
+        payload["reasoning_effort"] = _compatible_effort(options.thinking_mode, options.actual_reasoning_effort)
         # Surface any extra provider_options except OpenAI-only thinking keys.
         for key, value in options.provider_options.items():
             if key in {"enable_thinking", "thinking_budget", "thinking", "think"}:
@@ -453,9 +510,30 @@ class OllamaChatProvider(OpenAICompatibleChatProvider):
 
     def _chat_payload(self, messages, tools):
         payload = {"model": self.model_id, "messages": coalesce_ollama_chat_messages(messages), "stream": True}
+        if not getattr(self, '_omit_stream_options', False):
+            payload['stream_options'] = {'include_usage': True}
         if tools:
             payload["tools"] = normalize_ollama_tool_definitions(tools)
         return payload
+
+    @contextmanager
+    def _agent_stream(self, client, protocol, payload):
+        with super()._agent_stream(client, protocol, payload) as response:
+            if 'stream_options' not in payload or response.status_code not in (400, 422):
+                yield response
+                return
+            detail = response.read()[:8192].lower()
+            if b'stream_options' not in detail or not any(
+                token in detail for token in (b'unknown', b'unsupported', b'not supported', b'unrecognized', b'extra_forbidden')
+            ):
+                yield response
+                return
+        # Validation failed before any event. Retry the same endpoint without
+        # the optional usage request, never a different model or protocol.
+        self._omit_stream_options = True
+        legacy = {key: value for key, value in payload.items() if key != 'stream_options'}
+        with super()._agent_stream(client, protocol, legacy) as response:
+            yield response
 
 
 class OllamaEmbeddingProvider(OpenAICompatibleEmbeddingProvider):

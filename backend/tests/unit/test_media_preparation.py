@@ -122,3 +122,43 @@ def test_video_vbr_fits_limit_and_preserves_duration_and_audio(tmp_path):
         assert abs(float(probe(output)["format"]["duration"]) - 3) < .15
         assert audio_packets(source) == audio_packets(output)
     assert source.read_bytes() == original
+
+
+def test_local_video_survives_chat_to_responses_via_ordered_frames(monkeypatch, tmp_path):
+    import json
+    from types import SimpleNamespace
+    from app.providers.ports.model import ProviderChatMessage
+    from app.providers.remote.openai import OpenAIResponsesProvider, QwenChatProvider
+    from app.services.chat import ChatService
+
+    video = tmp_path / 'test.mp4'
+    subprocess.run([shutil.which('ffmpeg'), '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=320x240:rate=10', '-t', '3', '-c:v', 'mpeg4', str(video)], check=True)
+    original = video.read_bytes()
+    file = SimpleNamespace(id='sample', object_key='test', storage_status='stored', original_name=video.name,
+                           mime_type='video/mp4', size_bytes=len(original))
+    storage = SimpleNamespace(read_bytes=lambda *a, **kw: original, iter_bytes=lambda key: iter([original[:100], original[100:]]))
+    monkeypatch.setattr('app.services.chat.object_storage_provider', lambda *a: storage)
+    service = ChatService.__new__(ChatService)
+    service.db, service.workspace_id, service.vision_provider = None, 'sample', None
+    requests = []
+
+    def upstream(request):
+        requests.append((request.url.path, json.loads(request.content)))
+        event = ({'type': 'response.completed', 'response': {'status': 'completed', 'output': []}}
+                 if request.url.path.endswith('/responses') else {'choices': [{'finish_reason': 'stop', 'delta': {'content': 'ok'}}]})
+        return httpx.Response(200, text='data: ' + json.dumps(event) + '\n\n')
+
+    for cls, kind in [(QwenChatProvider, 'qwen'), (OpenAIResponsesProvider, 'openai_responses')]:
+        service.model_provider = cls(provider_type=kind, provider_id='p', api_key='test', model_id='qwen3.5-plus',
+            base_url='https://dashscope.aliyuncs.com/compatible-mode/v1', supports_image_input=True,
+            capabilities={'supports_video_input': True}, transport=httpx.MockTransport(upstream))
+        messages, trace = service._with_media_inputs([ProviderChatMessage('user', 'analyse')], [file])
+        assert list(service.model_provider.stream_chat(messages))[-1].type == 'completed'
+    assert trace['video_input_mode'] == 'sampled_frames' and trace['video_frame_counts'] == [6]
+    assert [path for path, _ in requests] == ['/compatible-mode/v1/chat/completions', '/compatible-mode/v1/responses']
+    assert requests[0][1]['messages'][0]['content'][1]['type'] == 'video_url'
+    content = requests[1][1]['input'][0]['content']
+    assert '不含声音' in content[0]['text'] and len(content) == 7
+    assert all(part['type'] == 'input_image' and part['image_url'].startswith('data:' + 'image/jpeg;base64,') for part in content[1:])
+    assert content[1] != content[-1] and video.read_bytes() == original

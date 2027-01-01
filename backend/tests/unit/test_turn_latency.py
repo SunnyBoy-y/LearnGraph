@@ -7,6 +7,31 @@ import httpx
 from app.core import turn_latency
 
 
+def test_body_latency_excludes_narration_and_does_not_buffer_after_leading_space():
+    from app.providers.ports.model import ProviderStreamEvent
+    from app.services.stream_buffer import coalesce_deltas
+
+    for kind in ("progress", "commentary", "plan_narration"):
+        assert not turn_latency.is_body_delta({"type": "text", "content_delta": "working", "data": {"kind": kind}})
+    assert not turn_latency.is_body_delta({"type": "reasoning", "content_delta": "thinking"})
+    assert not turn_latency.is_body_delta({"type": "text", "content_delta": "\n\u200b\ufeff"})
+    assert turn_latency.is_body_delta({"type": "text", "content_delta": " 答"})
+
+    trace = turn_latency.TurnLatency("timing")
+    token = turn_latency.current.set(trace)
+    try:
+        def events():
+            yield ProviderStreamEvent("text_delta", content="\n")
+            assert "first_text_delta" not in trace.marks
+            yield ProviderStreamEvent("text_delta", content="答")
+            yield ProviderStreamEvent("text_delta", content="案")
+        chunks = list(coalesce_deltas(events(), window_ms=1000, count=8, on_idle=lambda: None))
+        assert [item.content for item in chunks] == ["\n", "答", "案"]
+        assert trace.marks["first_text_delta"] >= trace.marks["provider_start"]
+    finally:
+        turn_latency.current.reset(token)
+
+
 def test_turn_log_correlates_parallel_operations_without_payloads_or_paths(caplog):
     async def handler(scope, receive, send):
         trace = turn_latency.current.get()

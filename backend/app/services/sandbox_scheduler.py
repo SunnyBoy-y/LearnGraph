@@ -38,6 +38,7 @@ from app.domain.models import (
 )
 from app.providers.remote.sandbox import SandboxBackendUnavailable
 from app.services.agent_execution_profiles import task_requires_sandbox_capacity
+from app.services.sandbox_workload import workload_class_for_argv
 
 logger = logging.getLogger(__name__)
 
@@ -522,9 +523,8 @@ class SandboxSchedulerService:
             raise AppError(429, "sandbox_queue_depth_exceeded", "Sandbox job queue is full")
         deadline = deadline_seconds or self.settings.sandbox_queue_deadline_seconds
         if kind == 'agent_command':
-            from app.services.sandbox import _workload_class_for_argv
             if workload_class == 'default':
-                workload_class = _workload_class_for_argv(payload.get('argv') or ())
+                workload_class = workload_class_for_argv(payload.get('argv') or ())
             if payload.get('runtime') == 'python-node-browser':
                 workload_class = 'browser'
         job = SandboxJob(

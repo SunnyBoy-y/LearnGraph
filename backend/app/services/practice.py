@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Sequence
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError
@@ -855,8 +855,11 @@ class PracticeService:
     # ------------------------------------------------------------------ #
     # session lifecycle
     # ------------------------------------------------------------------ #
-    def _summary(self, session: PracticeSession) -> PracticeSessionSummaryView:
-        node_map = self._node_map()
+    def _summary(
+        self, session: PracticeSession, node_map: dict[str, GraphNode] | None = None,
+    ) -> PracticeSessionSummaryView:
+        if node_map is None:
+            node_map = self._node_map()
         labels = [
             node_map[node_id].label
             for node_id in (session.node_ids or [])
@@ -866,6 +869,8 @@ class PracticeService:
         # 与学习报告 `first_try_correct / first_total` 的口径一致。
         answered = int(session.completed_question_count or 0)
         return PracticeSessionSummaryView(
+            exercise_ids=list((session.source_metadata or {}).get("question_order") or [])
+            if session.user_id == self.user_id else [],
             id=session.id,
             mode=session.mode,
             status=session.status,
@@ -947,6 +952,7 @@ class PracticeService:
             hint_texts = [str(item) for item in (hints.get(exercise_id) or [])]
             items.append(
                 PracticeSessionItemView(
+                    presentation=(exercise.metadata_json or {}).get("practice_presentation"),
                     position=position,
                     exercise_id=exercise.id,
                     node_id=exercise.node_id,
@@ -1115,6 +1121,24 @@ class PracticeService:
         *,
         tz_offset_minutes: int = 0,
     ) -> PracticeSessionView:
+        if payload.exercise_ids:
+            if (payload.mode not in {"custom", "wrong_book"} or payload.generation_batch_id
+                    or payload.generation_batch_ids or payload.node_ids or payload.file_ids or payload.collection_ids
+                    or len(set(payload.exercise_ids)) != len(payload.exercise_ids)):
+                raise AppError(422, "practice_selection_invalid", "指定题目不能重复或与自动组卷混用")
+            rows = self.db.scalars(self.exercises.query().where(Exercise.id.in_(payload.exercise_ids)))
+            by_id = {row.id: row for row in rows}
+            if len(by_id) != len(payload.exercise_ids):
+                raise AppError(404, "practice_item_not_found", "所选题目不存在")
+            selected = [by_id[key] for key in payload.exercise_ids]
+            if payload.mode == "wrong_book":
+                wrong_ids = set(self.db.scalars(self.answers.query().with_only_columns(AnswerRecord.exercise_id).where(
+                    AnswerRecord.actor_id == self.user_id, AnswerRecord.exercise_id.in_(payload.exercise_ids),
+                    AnswerRecord.is_correct.is_(False))))
+                if any(item.id not in wrong_ids and not (item.metadata_json or {}).get(
+                        "practice_presentation", {}).get("originally_wrong") for item in selected):
+                    raise AppError(422, "practice_selection_invalid", "所选题目不在错题本中")
+            return self._start_paper(payload, selected, tz_offset_minutes=tz_offset_minutes)
         exercise_counts, exercises_by_node = self._exercise_stats()
         history = self._answer_history()
         history_by_exercise: dict[str, int] = defaultdict(int)
@@ -1129,7 +1153,6 @@ class PracticeService:
 
         plan: PracticeTodayPlanView | None = None
         selected: list[Exercise] = []
-        hints: dict[str, list[str]] = {}
         warnings: list[str] = []
         node_ids: list[str] = []
         # 本场组卷是否被模型侧问题挡住（换了模型就能重试成功），随 session 落库，
@@ -1293,15 +1316,22 @@ class PracticeService:
         # knowledge point again a few questions later instead of repeating the
         # identical question back-to-back.
         ordered = self._interleave(selected)
+        return self._start_paper(payload, ordered, tz_offset_minutes=tz_offset_minutes, plan=plan,
+                                 warnings=warnings, model_setting_required=model_setting_required)
+
+    def _start_paper(self, payload: PracticeSessionCreateRequest, ordered: list[Exercise], *,
+                     tz_offset_minutes: int, plan: PracticeTodayPlanView | None = None,
+                     warnings: list[str] | None = None, model_setting_required: bool = False) -> PracticeSessionView:
+        node_ids = list(dict.fromkeys(item.node_id for item in ordered))
         session = self.sessions.add(
             PracticeSession(
                 workspace_id=self.workspace_id,
                 user_id=self.user_id,
                 mode=payload.mode,
                 status="planned",
-                title=self._session_title(payload.mode, ordered, node_ids),
+                title=payload.title.strip() or self._session_title(payload.mode, ordered, node_ids),
                 planned_question_count=len(ordered),
-                node_ids=list(dict.fromkeys(item.node_id for item in ordered)),
+                node_ids=node_ids,
                 source_metadata={
                     "question_order": [item.id for item in ordered],
                     "plan": plan.model_dump(mode="json") if plan is not None else None,
@@ -1313,12 +1343,12 @@ class PracticeService:
                         }
                         for item in (plan.items if plan is not None else [])
                     },
-                    "hints": hints,
+                    "hints": {},
                     "hint_counts": {},
                     "mastery_snapshot": self._snapshot_mastery(
                         item.node_id for item in ordered
                     ),
-                    "warnings": warnings,
+                    "warnings": warnings or [],
                     "model_setting_required": model_setting_required,
                     "tz_offset_minutes": tz_offset_minutes,
                     "requested": payload.model_dump(mode="json"),
@@ -1436,11 +1466,14 @@ class PracticeService:
     def list_sessions(
         self, *, limit: int = 20, status: str | None = "completed"
     ) -> list[PracticeSessionSummaryView]:
-        query = self.sessions.query().order_by(PracticeSession.created_at.desc())
-        if status:
+        query = self.sessions.query().options(defer(PracticeSession.report_json)).order_by(PracticeSession.created_at.desc())
+        if status == "mine":
+            query = query.where(PracticeSession.user_id == self.user_id, PracticeSession.status != "abandoned")
+        elif status:
             query = query.where(PracticeSession.status == status)
         rows = self.db.scalars(query.limit(max(1, min(limit, 100)))).all()
-        return [self._summary(item) for item in rows]
+        node_map = self._node_map() if rows else {}
+        return [self._summary(item, node_map) for item in rows]
 
     def answer_question(
         self, session_id: str, payload: PracticeAnswerRequest
@@ -1465,6 +1498,8 @@ class PracticeService:
         hints = dict((session.source_metadata or {}).get("hint_counts") or {})
         hint_count = int(hints.get(payload.exercise_id) or 0)
         existing = self._session_answers(session.id).get(payload.exercise_id, [])
+        if payload.expected_attempts is not None and len(existing) != payload.expected_attempts:
+            raise AppError(409, "practice_stale_answer", "本题已在其他请求中批改，请刷新确认")
         attempt_index = len(existing) + 1
         result = self.exercise_service.submit_answer(
             payload.exercise_id,

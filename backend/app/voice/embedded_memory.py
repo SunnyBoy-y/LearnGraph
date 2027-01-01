@@ -90,6 +90,20 @@ class VoiceMemoryRecall:
     block: str
     context_build_id: str | None = None
     memory_count: int = 0
+    send_guard: tuple | None = None
+
+    def current(self) -> bool:
+        if self.send_guard is None:
+            return True
+        from app.core.database import SessionLocal
+        from app.services.memory_governance import current_read_fence
+        owner, session_id, expected, *dependencies = self.send_guard
+        try:
+            with SessionLocal() as db:
+                return bool(expected and current_read_fence(db, owner, session_id, *dependencies) == expected)
+        except Exception:
+            logger.warning("voice memory verification unavailable")
+            return False
 
     def prompt_message(self) -> dict[str, str]:
         from app.prompts.turn import evidence_block
@@ -171,6 +185,7 @@ def recall_voice_memory(
         block=block,
         context_build_id=telemetry.get("context_build_id"),
         memory_count=int(telemetry.get("memory_count") or 0),
+        send_guard=getattr(chat, "_memory_send_guard", None),
     )
 
 
@@ -533,7 +548,7 @@ def voice_memory_llm_service_class() -> Any:
                 messages.insert(0, {"role": "system", "content": host_rules})
             params['messages'] = messages
             recall = self._pending_memory
-            if recall is not None:
+            if recall is not None and recall.current():
                 block = filter_memory_block(recall.block, query,
                     suppress_past_errors=bool(getattr(self.conversation_policy, 'suppress_past_errors', True)))
                 if block:

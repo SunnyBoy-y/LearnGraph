@@ -221,6 +221,156 @@ def practice_workspace(client, register_user, stub_practice_provider):
     return {"token": token, "ws": ws, "headers": headers, **seeded}
 
 
+def test_exact_paper_preserves_order_and_stale_grades_do_not_retry(client, practice_workspace):
+    ws = practice_workspace
+    headers = ws["headers"]
+    path = "/api/v1/practice/sessions"
+    ids = [ws["choice_b"], ws["true_false"], ws["choice"]]
+    payload = {"mode": "custom", "exercise_ids": ids, "title": "期末复习"}
+    response = client.post(path, json=payload, headers=headers)
+    assert response.status_code == 201, response.text
+    view = response.json()
+    assert [q["exercise_id"] for q in view["items"]] == ids
+    assert view["session"]["title"] == "期末复习"
+    assert "answer_key" not in response.text
+    assert client.post(path, json={**payload, "exercise_ids": ids + ids}, headers=headers).status_code == 422
+    assert client.post(path, json={**payload, "exercise_ids": [new_id()]}, headers=headers).status_code == 404
+    assert client.post(path, json={**payload, "mode": "wrong_book"}, headers=headers).status_code == 422
+    session = f"{path}/{view['session']['id']}"
+    answer = {"exercise_id": ids[1], "answer": "正确", "expected_attempts": 0}
+    assert client.post(session + "/answer", json=answer, headers=headers).status_code == 201
+    assert client.post(session + "/answer", json=answer, headers=headers).status_code == 409
+    assert client.get(session, headers=headers).json()["items"][1]["attempts"] == 1
+    wrong = client.post(path, json={"mode":"wrong_book", "exercise_ids":[ids[1]]}, headers=headers)
+    assert wrong.status_code == 201, wrong.text
+    assert wrong.json()["items"][0]["exercise_id"] == ids[1]
+
+
+def test_agent_paper_needs_confirmation_and_does_not_create_attempts(client, practice_workspace):
+    from app.domain.models import ChatSession, Message, MessagePartRecord, MessageVersion
+    from app.domain.schemas.practice_board import PracticeContext
+    from app.services.practice_board import practice_tools, run_practice_tool
+
+    ws, headers = practice_workspace["ws"], practice_workspace["headers"]
+    assert practice_tools(None) == []
+    assert len(practice_tools(PracticeContext(mode="tutor"))) == 2
+    class Runtime:
+        def _success(self, result, meta, sources):
+            return {"status": "completed", **meta}
+
+    arguments = {"title":"图形题", "questions":[{
+        "question_type":"single_choice", "prompt":"如图，直线的斜率为？", "points":7,
+        "options":["1", "2"], "answer_key":"2", "explanation":"斜率等于纵坐标增量除以横坐标增量。",
+        "uncertainties":["纵坐标 4 需核对"], "diagram":{"axes":True,"bounds":[-1,-1,3,5],
+        "strokes":[{"kind":"polynomial", "coefficients":[0,2], "points":[[0,0],[2,4]]}],"description":"直线"},
+    }]}
+    result = run_practice_tool(Runtime(), "practice_paper", arguments)
+    assert "answer_key" not in str(result)
+    part_id = new_id()
+    with SessionLocal() as db:
+        chat = ChatSession(workspace_id=ws, title="学伴")
+        db.add(chat)
+        db.flush()
+        message = Message(workspace_id=ws, session_id=chat.id, role="assistant", status="completed")
+        db.add(message)
+        db.flush()
+        version = MessageVersion(workspace_id=ws, message_id=message.id, status="completed")
+        db.add(version)
+        db.flush()
+        db.add(MessagePartRecord(id=part_id, workspace_id=ws, message_version_id=version.id,
+                                 ordinal=0, part_type="tool_call", status="completed",
+                                 data={"tool_name":"practice_paper", "input":arguments,"output":result}))
+        db.commit()
+    payload = {"node_id":practice_workspace["node_a"], "part_id":part_id}
+    path = "/api/v1/practice/papers"
+    response = client.post(path, json=payload, headers=headers)
+    assert response.status_code == 409, response.text
+    payload["confirmed"] = [0]
+    assert client.post(path, json={**payload, "scan":True}, headers=headers).status_code == 422
+    response = client.post(path, json=payload, headers=headers)
+    assert response.status_code == 201, response.text
+    item = response.json()["items"][0]
+    assert item["presentation"]["points"] == 7
+    assert item["presentation"]["diagram"]["strokes"][0]["coefficients"] == [0,2]
+    assert item["attempts"] == 0 and "answer_key" not in item
+    assert client.post(path, json=payload, headers=headers).status_code == 409
+    bank = client.get("/api/v1/exercises", headers=headers).json()
+    assert len([q for q in bank if q["generation_batch_id"] == part_id]) == 1
+
+
+def test_practice_agent_stream_reload_and_scan_acceptance(client, practice_workspace, stub_chat_service, monkeypatch):
+    """Use the real chat loop, durable tool parts and upload service, replacing only upstream inference."""
+    import io
+    import httpx
+    from PIL import Image
+    from app.api.routers import chat as router
+    from app.providers.remote.openai import OpenAICompatibleChatProvider
+    from app.services.chat_service_factory import build_agent_tool_runtime
+
+    headers = practice_workspace["headers"]
+    photo = io.BytesIO()
+    Image.new("RGB", (32, 48), "white").save(photo, "PNG")
+    upload = client.post("/api/v1/files", headers=headers, files={"file": ("paper.png", photo.getvalue(), "image/png")})
+    file_id = upload.json()["id"]
+    requests = []
+    calls = [
+        ("practice_annotate", {"highlights":[{"quote":"互斥锁", "note":"想想临界区。", "color":"amber"}]}),
+        ("practice_paper", {"title":"扫描练习","questions":[{"question_type":"fill_blank", "prompt":"连续两个整数相差多少？",
+             "options":[],"answer_key":"1","explanation":"相邻整数的差是 1。","originally_wrong":True,"handwriting":"2"}]}),
+    ]
+
+    def send(request):
+        index = len(requests)
+        requests.append(json.loads(request.content))
+        if index % 2 == 0:
+            name, args = calls[index//2]
+            delta = {"tool_calls":[{"id":f"practice_{index}","index":0,"type":"function",
+                                    "function":{"name":name,"arguments":json.dumps(args)}}]}
+        else:
+            delta = {"content":"请查看题面。"}
+        event = {"choices":[{"delta":delta,"finish_reason":"tool_calls" if index % 2 == 0 else "stop"}]}
+        return httpx.Response(200,text=f"data: {json.dumps(event)}\n\n",headers={"content-type":"text/event-stream"})
+
+    def service(db, context, settings, *args, **kwargs):
+        instance = stub_chat_service(db, context, settings, *args, **kwargs)
+        instance.agent_tool_runtime = build_agent_tool_runtime(db, context, settings)
+        instance.model_provider = OpenAICompatibleChatProvider(
+            provider_id=instance.model_provider.provider_id, provider_type="openai_compatible_chat",
+            model_id=instance.model_provider.model_id, base_url="https://example.invalid/v1", api_key="fixture",
+            transport=httpx.MockTransport(send),
+        )
+        instance.model_provider.supports_image_input = True
+        return instance
+
+    monkeypatch.setattr(router, "service", service)
+    sid = client.post("/api/v1/sessions", headers=headers, json={"title":"练习"}).json()["id"]
+    path = f"/api/v1/sessions/{sid}/messages"
+    for i, mode in enumerate(["tutor", "scan"]):
+        context = {"mode":mode}
+        if mode == "tutor":
+            context["exercise_id"] = practice_workspace["choice"]
+        response = client.post(f"{path}/stream", headers=headers, json={"content":"请帮我看看", "practice":context,
+                               "file_ids":[file_id] if i else [], "agent_mode":True})
+        assert "event: message.completed" in response.text, response.text[-1800:]
+        assert calls[i][0] in str(requests[2*i]["tools"])
+    assert "互斥锁" in str(requests[0]["messages"])
+    assert "image_url" in str(requests[2]["messages"])
+    history = client.get(path, headers=headers, params={"compact":False}).json()["items"]
+    parts = [p for m in history for p in m["parts"] if p["type"] == "tool_call"
+             and p["data"]["tool_name"] in {"practice_paper", "practice_annotate"}]
+    assert [p["status"] for p in parts] == ["completed", "completed"], str(parts)[:2200]
+    assert "practice_notes" in parts[0]["data"]["output"], str(parts)[:2200]
+    assert parts[0]["data"]["output"]["practice_notes"]["highlights"][0]["quote"] == "互斥锁"
+    assert parts[1]["data"]["output"]["practice_paper"]["title"] == "扫描练习"
+    publish = client.post("/api/v1/practice/papers", headers=headers, json={
+        "part_id":parts[1]["id"], "node_id":practice_workspace["node_a"],"file_ids":[file_id],"scan":True,
+    })
+    assert publish.status_code == 201, publish.text
+    item = publish.json()["items"][0]
+    assert item["presentation"]["originally_wrong"] and item["attempts"] == 0
+    assert client.get(f"/api/v1/files/{file_id}/content", headers=headers).content == photo.getvalue()
+
+
 def test_practice_overview_reports_real_plan_and_stats(practice_workspace, client):
     headers = practice_workspace["headers"]
     resp = client.get("/api/v1/practice/overview", headers=headers)

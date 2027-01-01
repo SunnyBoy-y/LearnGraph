@@ -12,8 +12,10 @@ from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from enum import IntEnum
+from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
+from weakref import WeakValueDictionary
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
@@ -133,7 +135,7 @@ if is_sqlite:
 # SQLite allows exactly one writer at a time. Without a gate, concurrent
 # writers (N agent streams + scheduler sweeps) collide inside SQLite and fall
 # into random busy-waits (up to sqlite_busy_timeout_ms) followed by
-# "database is locked" recovery storms. The process-global lock below turns
+# "database is locked" recovery storms. The process-local lock per file turns
 # that into a bounded, fair in-process queue: the lock is held from the FIRST
 # write statement of a transaction until its commit/rollback, so a competing
 # writer waits on the gate (typically milliseconds) instead of inside SQLite.
@@ -156,6 +158,7 @@ if is_sqlite:
 _SQLITE_WRITE_LOCK: _CrossThreadRLock | None = None  # instantiated below
 # Fail through the ordinary lock retry path instead of bypassing scheduling.
 _SQLITE_WRITE_GATE_TIMEOUT_SECONDS = 30.0
+SQLITE_JOURNAL_TIMEOUT_SECONDS = 0.15
 _WRITE_GATE_MARKER = "_lg_sqlite_write_gate"
 _SQLITE_WRITE_STMT_PREFIXES = (
     "INSERT",
@@ -295,6 +298,8 @@ def sqlite_write_priority(priority: WritePriority):
 
 class _CrossThreadRLock:
     __slots__ = (
+        "__weakref__",
+        "journal",
         "_state_lock",
         "_waiters",
         "_held",
@@ -309,7 +314,8 @@ class _CrossThreadRLock:
 
     _MAX_TRACKED_RESETS = 256
 
-    def __init__(self) -> None:
+    def __init__(self, *, journal: bool = False) -> None:
+        self.journal = journal
         self._state_lock = threading.Condition(threading.Lock())
         self._waiters: list[tuple[float, int]] = []
         self._held = 0
@@ -322,6 +328,10 @@ class _CrossThreadRLock:
         # Only stores the most recent token acquired on this thread as a hint
         # for legacy no-arg release() after a watchdog reset.
         self._tls = threading.local()
+
+    @property
+    def metrics_prefix(self) -> str:
+        return 'journal_' if self.journal else ''
 
     def _record_watchdog_reset_token(self, token: int | None) -> None:
         if token is None or token in self._watchdog_reset_tokens:
@@ -485,6 +495,21 @@ class _CrossThreadRLock:
 
 
 _SQLITE_WRITE_LOCK = _CrossThreadRLock()
+_file_gates: WeakValueDictionary[Path, _CrossThreadRLock] = WeakValueDictionary()
+_file_gates_lock = threading.Lock()
+
+
+def _gate_for_engine(target_engine: Any, *, journal: bool) -> _CrossThreadRLock:
+    name = target_engine.url.database
+    if not name or name == ':memory:' or name.startswith('file:'):
+        return _SQLITE_WRITE_LOCK
+    path = Path(name).resolve()
+    with _file_gates_lock:
+        gate = _file_gates.get(path)
+        if gate is None:
+            gate = _SQLITE_WRITE_LOCK if target_engine is engine else _CrossThreadRLock(journal=journal)
+            _file_gates[path] = gate
+        return gate
 
 
 def record_sqlite_locked_retry() -> None:
@@ -497,27 +522,29 @@ def sqlite_write_gate_busy() -> bool:
     return is_sqlite and _SQLITE_WRITE_LOCK.owner_thread_id() is not None
 
 
-def _sqlite_acquire_gate() -> int:
-    token = _SQLITE_WRITE_LOCK.acquire_token(timeout=_SQLITE_WRITE_GATE_TIMEOUT_SECONDS)
+def _sqlite_acquire_gate(gate: _CrossThreadRLock) -> int:
+    timeout = SQLITE_JOURNAL_TIMEOUT_SECONDS if gate.journal else _SQLITE_WRITE_GATE_TIMEOUT_SECONDS
+    token = gate.acquire_token(timeout=timeout)
     if token is None:
-        _sqlite_metrics_bump("gate_timeouts", 1.0)
+        _sqlite_metrics_bump(gate.metrics_prefix + "gate_timeouts", 1.0)
         raise OperationalError(None, None, sqlite3.OperationalError("database is locked: write gate timeout"))
     return token
 
 
 def _sqlite_release_gate(conn: Any) -> None:
-    marker = conn.info.pop(_WRITE_GATE_MARKER, None)
+    try:
+        info = conn.info
+    except (AttributeError, NotImplementedError):
+        # Dialect initialization rolls back a raw or ad-hoc connection before
+        # the pool is ready. That connection cannot hold a gate token.
+        return
+    marker = info.pop(_WRITE_GATE_MARKER, None)
     if marker is None:
         return
-    token: int | None = None
-    wait_ms = 0.0
-    if isinstance(marker, tuple):
-        started_at = float(marker[0])
-        token = marker[1] if len(marker) > 1 else None
-        wait_ms = float(marker[2]) if len(marker) > 2 else 0.0
-    else:
-        started_at = float(marker)
-    held_ms = (time.monotonic() - started_at) * 1000.0
+    started_at, token, wait_ms = marker
+    held_ms = (time.perf_counter() - started_at) * 1000.0
+    gate = info.pop('_lg_held_gate')
+    gate.release_token(token)
     if held_ms > 10_000:
         logger.warning(
             "SQLite write transaction held %.0f ms (long window; another writer "
@@ -525,21 +552,11 @@ def _sqlite_release_gate(conn: Any) -> None:
             "across a slow model/provider call.",
             held_ms,
         )
-    record = getattr(conn, "_connection_record", None)
-    if record is not None:
-        try:
-            record.info.pop(_WRITE_GATE_MARKER, None)
-        except Exception:  # pragma: no cover - defensive
-            pass
-    if token is not None:
-        _SQLITE_WRITE_LOCK.release_token(token)
-    else:
-        _SQLITE_WRITE_LOCK.release()
     # Bump metrics only AFTER releasing the gate to keep lock ordering acyclic.
-    _sqlite_metrics_bump("write_transactions", 1.0)
-    _sqlite_metrics_bump("write_ms", held_ms)
+    _sqlite_metrics_bump(gate.metrics_prefix + "write_transactions", 1.0)
+    _sqlite_metrics_bump(gate.metrics_prefix + "write_ms", held_ms)
     if wait_ms > 0.0:
-        _sqlite_metrics_bump("gate_wait_ms", wait_ms)
+        _sqlite_metrics_bump(gate.metrics_prefix + "gate_wait_ms", wait_ms)
 
 
 def _sqlite_ensure_tx_before_savepoint(conn: Any, cursor: Any, statement: str) -> None:
@@ -593,6 +610,7 @@ def _sqlite_before_cursor_execute(
     parameters: Any,
     context: Any,
     executemany: bool,
+    *, gate: _CrossThreadRLock,
 ) -> None:
     _sqlite_ensure_tx_before_savepoint(conn, cursor, statement)
     if not _is_write_statement(statement):
@@ -601,29 +619,29 @@ def _sqlite_before_cursor_execute(
         return  # this connection already owns the gate for its transaction
     wait_ms = 0.0
     # Fair queue probe: a non-blocking attempt makes contention observable.
-    token = _SQLITE_WRITE_LOCK.acquire_token(blocking=False)
+    token = gate.acquire_token(blocking=False)
     if token is None:
-        _sqlite_metrics_bump("gate_contentions", 1.0)
-        wait_started = time.monotonic()
-        token = _sqlite_acquire_gate()
-        wait_ms = (time.monotonic() - wait_started) * 1000.0
-    conn.info[_WRITE_GATE_MARKER] = (time.monotonic(), token, wait_ms)
-    # Mirror token onto the pool record so checkin/invalidate safety nets can
-    # release only this exact hold if the commit/rollback path was bypassed.
-    record = getattr(conn, "_connection_record", None)
-    if record is not None:
-        try:
-            record.info[_WRITE_GATE_MARKER] = token
-        except Exception:  # pragma: no cover - defensive
-            pass
+        _sqlite_metrics_bump(gate.metrics_prefix + "gate_contentions", 1.0)
+        wait_started = time.perf_counter()
+        token = _sqlite_acquire_gate(gate)
+        wait_ms = (time.perf_counter() - wait_started) * 1000.0
+    # Connection.info and its pooled DBAPI proxy share this dictionary. A
+    # single pop also makes a later checkin/invalidation a no-op.
+    conn.info['_lg_held_gate'] = gate
+    conn.info[_WRITE_GATE_MARKER] = (time.perf_counter(), token, wait_ms)
 
 
-def _sqlite_on_commit(conn: Any) -> None:
-    _sqlite_release_gate(conn)
+def _finish_sqlite_write(finish: Callable[[Any], None]) -> Callable[[Any], None]:
+    # ConnectionEvents.commit/rollback fire BEFORE SQLite executes COMMIT or
+    # ROLLBACK. Handing off there sends the next writer into SQLite's busy
+    # handler. Wrap only this engine's dialect, including pool reset rollbacks.
+    def finish_and_release(dbapi_connection: Any) -> None:
+        finish(dbapi_connection)
+        # A failed COMMIT can leave SQLite in a transaction. Its rollback or
+        # pool cleanup owns the release in that case.
+        _sqlite_release_gate(dbapi_connection)
 
-
-def _sqlite_on_rollback(conn: Any) -> None:
-    _sqlite_release_gate(conn)
+    return finish_and_release
 
 
 def session_holds_write_gate(db: Session) -> bool:
@@ -641,26 +659,33 @@ def session_holds_write_gate(db: Session) -> bool:
     return False
 
 
-def _sqlite_pool_safety_release(dbapi_conn: Any, connection_record: Any) -> None:
+def _sqlite_reset_failed_write(dbapi_conn: sqlite3.Connection, connection_record: Any, reset_state: Any) -> None:
+    # After a failed COMMIT, Connection.close() can report the logical
+    # transaction as reset even though SQLite still has an open transaction.
+    # Clean it before checkin. A rollback error must invalidate the connection.
+    if (connection_record is not None and _WRITE_GATE_MARKER in connection_record.info
+            and dbapi_conn.in_transaction):
+        dbapi_conn.rollback()
+
+
+def _sqlite_pool_safety_release(dbapi_conn: Any, connection_record: Any, exception: Any = None) -> None:
     """Pool-side safety net: release a gate hold stranded on a connection record."""
-    try:
-        marker = connection_record.info.pop(_WRITE_GATE_MARKER, None)
-        if isinstance(marker, int) and not isinstance(marker, bool):
-            _SQLITE_WRITE_LOCK.release_token(marker)
-        elif marker is not None:
-            _SQLITE_WRITE_LOCK.release()
-    except Exception:  # pragma: no cover - defensive
-        pass
+    _sqlite_release_gate(connection_record)
 
 
-def install_sqlite_write_gate(target_engine: Any) -> None:
+def install_sqlite_write_gate(target_engine: Any, *, journal: bool = False) -> None:
     """Attach the single-writer gate and savepoint-atomicity events to ``target_engine``."""
     if getattr(target_engine, "_lg_sqlite_write_gate_installed", False):
         return
+    target_engine._lg_sqlite_write_gate = _gate_for_engine(target_engine, journal=journal)
     target_engine._lg_sqlite_write_gate_installed = True
-    event.listen(target_engine, "before_cursor_execute", _sqlite_before_cursor_execute)
-    event.listen(target_engine, "commit", _sqlite_on_commit)
-    event.listen(target_engine, "rollback", _sqlite_on_rollback)
+    # Router connections replace conn.engine; bind the physical gate here.
+    event.listen(target_engine, "before_cursor_execute",
+                 partial(_sqlite_before_cursor_execute, gate=target_engine._lg_sqlite_write_gate))
+    dialect = target_engine.dialect
+    dialect.do_commit = _finish_sqlite_write(dialect.do_commit)
+    dialect.do_rollback = _finish_sqlite_write(dialect.do_rollback)
+    event.listen(target_engine.pool, "reset", _sqlite_reset_failed_write)
     event.listen(target_engine.pool, "checkin", _sqlite_pool_safety_release)
     event.listen(target_engine.pool, "invalidate", _sqlite_pool_safety_release)
 
@@ -758,6 +783,25 @@ class BillingSession(Session):
 
 
 SessionLocal = sessionmaker(bind=engine, class_=BillingSession, autoflush=False, expire_on_commit=False)
+
+
+@event.listens_for(Session, 'before_commit')
+def prewrite_payloads(session, *, chat=None, rows=None):
+    """Prepare a complete batch before an early repository flush or the first write."""
+    if (session.bind is not engine or not getattr(engine.dialect, 'layout_id', None)
+            or session.in_nested_transaction() or session_holds_write_gate(session)):
+        return
+    from app.core.sqlite_shards import FIELDS, shard_number
+    if rows is None:
+        rows = [obj for group in (session.new, session.dirty)
+                for obj in group if getattr(obj, '__tablename__', None) in FIELDS]
+    if not rows:
+        return
+    connection = session.connection()
+    try:
+        connection.info['lg_store'].prewrite(rows, connection.dialect, chat_slot=shard_number(*chat) if chat else None)
+    except sqlite3.OperationalError as exc:
+        raise OperationalError('prewrite SQLite shard', (), exc) from exc
 
 
 @event.listens_for(Session, "before_flush")
@@ -1020,6 +1064,10 @@ def _sqlite_database_file() -> Path | None:
     return Path(str(database))
 
 
+def _sqlite_indexes(table):
+    return (index for index in table.indexes if "sqlite" in index.info.get("ddl_dialects", ("sqlite",)))
+
+
 def describe_pending_sqlite_migrations() -> list[str]:
     """Read-only dry run of the SQLite startup migrations.
 
@@ -1057,6 +1105,8 @@ def describe_pending_sqlite_migrations() -> list[str]:
     )
     from app.core.migrations import MIGRATIONS
     from app.core.migrations.native_billing import native_billing_shape_needs_repair
+    from app.core.usage_days import usage_days_installed
+    from app.core.timeline_tokens import tokens_installed
 
     pending: list[str] = []
     with engine.connect() as connection:
@@ -1067,6 +1117,10 @@ def describe_pending_sqlite_migrations() -> list[str]:
             ).fetchall()
         }
         existing_indexes = {str(row[0]) for row in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'")}
+        if getattr(connection.dialect, 'layout_id', None):
+            from app.core.sqlite_shards import missing_triggers
+            pending.extend(f'repair payload trigger {name}' for name in missing_triggers(
+                connection.connection.driver_connection))
 
         for table in Base.metadata.sorted_tables:
             if table.name not in existing_tables:
@@ -1081,7 +1135,7 @@ def describe_pending_sqlite_migrations() -> list[str]:
             missing = [column.name for column in table.columns if column.name not in existing]
             if missing:
                 pending.append(f"add column(s) {table.name}.{', '.join(missing)}")
-            pending.extend(f"create index {index.name}" for index in table.indexes if index.name not in existing_indexes)
+            pending.extend(f"create index {index.name}" for index in _sqlite_indexes(table) if index.name not in existing_indexes)
 
         if "schema_revisions" in existing_tables:
             applied = {
@@ -1103,7 +1157,7 @@ def describe_pending_sqlite_migrations() -> list[str]:
             if stored is None:
                 pending.append(f"create trigger {name}")
             elif not _sqlite_object_matches_definition(
-                connection, "trigger", name, _fts_trigger_definition(name)
+                connection, "trigger", name, _fts_trigger_definition(name, connection)
             ):
                 pending.append(f"rewrite trigger {name}")
 
@@ -1116,6 +1170,10 @@ def describe_pending_sqlite_migrations() -> list[str]:
                 pending.append("backfill session_messages_fts")
         if native_billing_shape_needs_repair(connection):
             pending.append("repair native billing columns and currency constraints")
+        if not usage_days_installed(connection):
+            pending.append("install usage report day tokens")
+        if not tokens_installed(connection):
+            pending.append("install SQLite timeline invalidation tokens")
     return pending
 
 
@@ -1139,7 +1197,8 @@ def _copy_sqlite_database(source: Path, destination: Path) -> None:
         destination_connection = sqlite3.connect(str(destination))
         try:
             # Copy in bounded page batches so concurrent writers can interleave.
-            source_connection.backup(destination_connection, pages=256, sleep=0.02)
+            from app.core.sqlite_shards import backup_into
+            backup_into(source_connection, destination_connection, source, pages=256, sleep=0.02)
         finally:
             destination_connection.close()
     finally:
@@ -1244,10 +1303,82 @@ def backup_sqlite_before_migration(pending: list[str]) -> Path | None:
     return destination
 
 
+def _bind_layout(path, layout):
+    from app.core.sqlite_shards import configure_engine, PayloadStore, FILES
+    from contextlib import closing
+    generation, tables = layout
+    if getattr(source_engine.dialect, 'layout_id', None) == generation:
+        return
+    with closing(PayloadStore(path, generation, True)) as store:
+        for index in range(len(FILES)):
+            store.open(index)
+    engine.dispose()
+    configure_engine(source_engine, path, generation, tables, readonly=settings.sqlite_read_only,
+                     metrics=_sqlite_metrics_bump)
+    if engine.reader is not None:
+        configure_engine(engine.reader, path, generation, tables, readonly=True)
+    engine.clear_compiled_cache()
+
+
+def _prepare_layout(staged, path, generation):
+    from app.core.sqlite_shards import configure_engine
+    target = create_engine(database_url.set(database=str(staged)))
+    try:
+        configure_engine(target, path, generation, ())
+        _init_database_under_route_lease(staging=target)
+    finally:
+        target.dispose()
+
+
+def _local_path():
+    file = _sqlite_database_file()
+    if file is not None and not str(file).startswith(('file:', '//', '\\\\')):
+        return file.parent.resolve() / file.name
+
+
+def initialize_layout(*, reset=False, discard=False):
+    from app.core.sqlite_layout import convert, inspect_layout
+    path = _local_path()
+    if path is None or engine.dialect.name != 'sqlite':
+        return
+    if settings.sqlite_read_only:
+        layout = inspect_layout(path)
+        if not layout:
+            raise RuntimeError('SQLite layout is not ready; start the primary API first')
+    else:
+        if not getattr(source_engine.dialect, 'layout_id', None):
+            engine.dispose()
+        for delay in (.1, .3, 1, 2, None):
+            try:
+                layout = convert(path, _prepare_layout, reset=reset, discard=discard)
+                break
+            except (BlockingIOError, PermissionError, sqlite3.OperationalError) as exc:
+                if delay is None or (isinstance(exc, sqlite3.Error) and
+                        getattr(exc, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                    raise
+                time.sleep(delay)
+    if layout:
+        _bind_layout(path, layout)
+
+
+def reclaim_layout(*, healthy=False, collect=False):
+    if not settings.sqlite_read_only and getattr(engine.dialect, 'layout_id', None):
+        from app.core.sqlite_layout import ready, collect_unused
+        try:
+            ready(_local_path(), days=settings.sqlite_rollback_days, healthy=healthy)
+            if collect:
+                collect_unused(_local_path())
+        except BlockingIOError:
+            return
+        except (OSError, sqlite3.Error, RuntimeError):
+            logger.warning('SQLite rollback cleanup deferred', exc_info=True)
+
+
 def init_database() -> None:
     # A concurrently starting API/preview participant must finish all SQLite
     # schema checks before a different process can seal the source.
     with RouteLease(state_root(settings), exclusive=False):
+        initialize_layout()
         with engine.connect() as conn:
             if conn.dialect.name == "sqlite":
                 logger.info("SQLite version=%s journal_mode=%s synchronous=%s busy_timeout_ms=%s",
@@ -1257,7 +1388,7 @@ def init_database() -> None:
         _init_database_under_route_lease()
 
 
-def _init_database_under_route_lease() -> None:
+def _init_database_under_route_lease(*, staging=None) -> None:
     from app.domain import (  # noqa: F401
         acp_models,
         extension_models,
@@ -1280,7 +1411,7 @@ def _init_database_under_route_lease() -> None:
             # One cross-process write lock protects schema discovery, legacy
             # baselines, native ledger upgrade and the final revision commit.
             # FK enforcement is restored before this connection re-enters the pool.
-            with engine.connect() as connection:
+            with (staging or engine).connect() as connection:
                 connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
                 connection.commit()
                 try:
@@ -1293,8 +1424,15 @@ def _init_database_under_route_lease() -> None:
                     from app.core.migrations.native_billing import apply_native_billing_migration, native_billing_shape_needs_repair
                     if native_billing_shape_needs_repair(connection):
                         apply_native_billing_migration(connection)
+                    from app.core.usage_days import install_usage_days
+                    install_usage_days(connection)
+                    from app.core.timeline_tokens import install_tokens
+                    install_tokens(connection)
+                    if getattr(connection.dialect, 'layout_id', None):
+                        from app.core.sqlite_shards import install_triggers
+                        install_triggers(connection.connection.driver_connection, repair=True)
                     for table in Base.metadata.sorted_tables:
-                        for index in table.indexes:
+                        for index in _sqlite_indexes(table):
                             index.create(bind=connection, checkfirst=True)
                     # Validate using this transaction's uncommitted schema. A
                     # failed validation must roll back DDL and data together.
@@ -1320,7 +1458,12 @@ def _init_database_under_route_lease() -> None:
             if engine.dialect.name == "postgresql":
                 from app.core.postgresql_search import install_search
                 install_search(engine)
-        _verify_schema_revisions()
+        if staging is None:
+            _verify_schema_revisions()
+
+    if staging is not None:
+        _run_phases()
+        return
 
     if not is_sqlite:
         # A secondary/preview participant must never become a schema migrator
@@ -1349,6 +1492,14 @@ def _init_database_under_route_lease() -> None:
         if needs_backup:
             backup = backup_sqlite_before_migration(pending)
     _run_startup_step_retrying_locked("database initialization", _run_phases)
+    if getattr(source_engine.dialect, 'layout_id', None):
+        from app.core.sqlite_shards import FIELDS
+        # New projections and columns must be visible on every pooled connection.
+        engine.dispose()
+        for bind in (source_engine, engine.reader):
+            if bind is not None:
+                bind.dialect.layout_tables = set(FIELDS)
+                bind.clear_compiled_cache()
     if pending:
         logger.info(
             "SQLite schema migration applied%s",
@@ -1418,8 +1569,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.35.0"
-CURRENT_SCHEMA_DESCRIPTION = "Index authorized file pages by creation time and identity"
+CURRENT_SCHEMA_REVISION = "v1.39.0"
+CURRENT_SCHEMA_DESCRIPTION = "Preserve excluded memory learning intervals"
 
 
 def _compute_schema_checksum() -> str:
@@ -1622,10 +1773,19 @@ _FTS_TRIGGER_BODIES: dict[str, str] = {
 _FTS_TRIGGER_NAMES: tuple[str, ...] = tuple(_FTS_TRIGGER_BODIES)
 
 
-def _fts_trigger_definition(name: str) -> str:
+def _fts_trigger_definition(name: str, connection=None) -> str:
     """The DDL a fresh ``CREATE`` of ``name`` produces (and SQLite would store)."""
 
-    return f"CREATE TRIGGER {name}{_FTS_TRIGGER_BODIES[name]}"
+    sql = f"CREATE TRIGGER {name}{_FTS_TRIGGER_BODIES[name]}"
+    if connection is not None and getattr(connection.dialect, 'layout_id', None):
+        sql = sql.replace('new.content', 'lg_value(new.content)').replace('m.content', 'lg_value(m.content)')
+        if name == 'session_messages_fts_update':
+            sql = sql.replace("WHEN old.status <> 'streaming' OR new.status <> 'streaming'",
+                              "WHEN (old.status <> 'streaming' OR new.status <> 'streaming') "
+                              "AND NOT (typeof(old.content)<>'blob' AND typeof(new.content)='blob' "
+                              "AND old.status IS new.status AND old.role IS new.role "
+                              "AND old.session_id IS new.session_id AND old.workspace_id IS new.workspace_id)")
+    return sql
 
 # Projection predicates shared by the read-only probes and the statements they
 # gate, so a probe can never drift away from what it guards.
@@ -1652,7 +1812,7 @@ def _ensure_fts_trigger(connection: Any, name: str) -> None:
     for a database that is genuinely on an older definition.
     """
 
-    definition = _fts_trigger_definition(name)
+    definition = _fts_trigger_definition(name, connection)
     if _sqlite_object_matches_definition(connection, "trigger", name, definition):
         return
     connection.exec_driver_sql(f"DROP TRIGGER IF EXISTS {name}")
@@ -1710,7 +1870,7 @@ def ensure_sqlite_session_search_projection(connection: Any) -> None:
             f"DELETE FROM session_messages_fts WHERE {_FTS_PRUNE_CONDITION}"
         )
     if _fts_projection_needs_backfill(connection):
-        connection.exec_driver_sql(
+        sql = (
             "INSERT INTO session_messages_fts("
             "message_id, workspace_id, session_id, title, search_terms, raw_content"
             ") "
@@ -1720,6 +1880,9 @@ def ensure_sqlite_session_search_projection(connection: Any) -> None:
             "coalesce(m.content, ''), coalesce(m.content, '') "
             f"{_FTS_BACKFILL_FROM}"
         )
+        if getattr(connection.dialect, 'layout_id', None):
+            sql = sql.replace('m.content', 'lg_value(m.content)')
+        connection.exec_driver_sql(sql)
 
 
 def _ensure_sqlite_skill_package_columns(connection: Any = None) -> None:
@@ -2456,3 +2619,10 @@ def _verify_sqlite_metadata_shape(connection: Any | None = None) -> None:
             "SQLite schema is missing mapped columns after additive migrations: "
             + ", ".join(sorted(missing))
         )
+
+
+if is_sqlite and _local_path():
+    # CLI and preview users can connect without running FastAPI lifespan.
+    from app.core.sqlite_layout import inspect_layout
+    if _layout := inspect_layout(_local_path()):
+        _bind_layout(_local_path(), _layout)

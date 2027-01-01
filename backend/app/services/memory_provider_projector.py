@@ -67,8 +67,14 @@ class MemoryProviderProjector:
             )
             .order_by(MemoryRevision.revision.desc())
         )
-        if revision is None or revision.content is None:
+        from app.services.memory_safety import projection_permitted
+        if (revision is None or revision.content is None or record.state == "deleted" or record.content_destroyed_at):
             self._delete_projection(provider, workspace.id, item.aggregate_id)
+            return
+        if (revision.revision != record.revision or not projection_permitted(
+                self.db, record, revision.content, remote=provider.remote_capability)):
+            # A temporary denial is not a deletion instruction. Only a durable
+            # lifecycle command may destroy an existing provider copy.
             return
         binding = self.db.scalar(
             select(MemoryProviderBinding)

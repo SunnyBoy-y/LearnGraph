@@ -61,6 +61,7 @@ class SettingsService:
     # are managed through dedicated endpoints with masked views and must not
     # leak through the generic listing.
     HIDDEN_SETTING_KEYS = frozenset({"usage.alert_email"})
+    MEMORY_SETTING_KEYS = frozenset({"memory.shared_policy", "memory.enhancement"})
     # Compatibility tombstones for settings whose product feature was removed.
     # Keep the generic settings API available for every other key, but do not
     # expose or recreate the retired trajectory switch for old clients.
@@ -254,7 +255,7 @@ class SettingsService:
                 "risk": self.SETTING_CATALOG.get(key, {}).get("risk", "medium"),
                 # Secure-by-default: newly persisted internal settings are not
                 # silently exposed to Agent writes until added to this catalog.
-                "agent_writable": key in self.SETTING_CATALOG,
+                "agent_writable": key in self.SETTING_CATALOG and key not in self.MEMORY_SETTING_KEYS,
             }
             for key in keys
         ]
@@ -275,12 +276,12 @@ class SettingsService:
             "persisted": setting is not None,
             "description": definition.get("description", "Workspace setting"),
             "risk": definition.get("risk", "medium"),
-            "agent_writable": key in self.SETTING_CATALOG,
+            "agent_writable": key in self.SETTING_CATALOG and key not in self.MEMORY_SETTING_KEYS,
         }
 
     def require_agent_writable(self, key: str) -> None:
         self._ensure_setting_available(key)
-        if key not in self.SETTING_CATALOG or key in self.HIDDEN_SETTING_KEYS:
+        if key not in self.SETTING_CATALOG or key in self.HIDDEN_SETTING_KEYS or key in self.MEMORY_SETTING_KEYS:
             raise AppError(
                 403,
                 "agent_setting_forbidden",
@@ -451,10 +452,13 @@ class SettingsService:
                     "invalid_setting_value",
                     "memory.shared_policy requires a workspace_enabled boolean",
                 )
-            value = {"workspace_enabled": value["workspace_enabled"]}
+            from app.domain.schemas.management import MemoryPolicyUpdateRequest
+            from app.services.memory import merge_workspace_policy
+            setting = merge_workspace_policy(self.db, self.workspace_id, MemoryPolicyUpdateRequest(**value))
+            value = setting.value
         elif key == "memory.enhancement":
             from app.domain.schemas.management import MemoryEnhancementUpdateRequest
-            from app.services.memory_enhancement import default_enhancement_config
+            from app.services.memory_enhancement import save_enhancement_config
 
             try:
                 update = MemoryEnhancementUpdateRequest.model_validate(value)
@@ -465,21 +469,22 @@ class SettingsService:
                     "memory.enhancement contains invalid model or switch configuration",
                     {"key": key, "errors": exc.errors(include_input=False)},
                 ) from exc
-            normalized = default_enhancement_config()
-            for section, patch in update.model_dump(exclude_none=True).items():
-                normalized[section].update(patch)
-            value = normalized
-        setting = self.db.scalar(self.settings.query().where(WorkspaceSetting.key == key))
-        if setting is None:
-            setting = self.settings.add(
-                WorkspaceSetting(workspace_id=self.workspace_id, key=key, value=value)
+            save_enhancement_config(self.db, self.workspace_id, update.model_dump(exclude_none=True), actor_id=self.actor_id)
+            setting = self.db.scalars(self.settings.query().where(WorkspaceSetting.key == key)
+                                      .execution_options(populate_existing=True)).one()
+        if key not in self.MEMORY_SETTING_KEYS:
+            setting = self.db.scalar(self.settings.query().where(WorkspaceSetting.key == key))
+            if setting is None:
+                setting = self.settings.add(
+                    WorkspaceSetting(workspace_id=self.workspace_id, key=key, value=value)
+                )
+            else:
+                setting.value = value
+        if key != "memory.enhancement":
+            self.audit.record(
+                actor_id=self.actor_id, action="settings.update", resource_type="setting", resource_id=key
             )
-        else:
-            setting.value = value
-        self.audit.record(
-            actor_id=self.actor_id, action="settings.update", resource_type="setting", resource_id=key
-        )
-        self.db.commit()
+            self.db.commit()
         self.db.refresh(setting)
         # Provider resolution caches workspace settings for a short TTL; drop
         # this key so a freshly saved feature model (auto title, practice

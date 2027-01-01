@@ -21,6 +21,9 @@ from app.providers.remote.openai import (
     ProviderTimeoutError,
     ProviderTransportError,
     _StreamingHTTPProvider,
+    _json_object_prompt,
+    _parse_json_object_text,
+    _strict_json_schema,
 )
 from app.providers.remote.search import (
     SearchProviderError,
@@ -296,11 +299,11 @@ class OllamaCloudChatProvider(_StreamingHTTPProvider):
         schema_name: str,
         schema: dict[str, Any],
     ) -> dict[str, Any]:
-        # Alibaba Cloud / Ollama Cloud: the official docs state Cloud does not
-        # support structured outputs yet.
-        raise ProviderResponseError(
-            "Ollama Cloud does not support structured outputs (json_object/json_schema)"
-        )
+        # Cloud does not offer native format enforcement. Keep the same /api/chat
+        # transport and validate against the caller's original schema locally.
+        request = _json_object_prompt(prompt, schema_name, _strict_json_schema(schema))
+        answer = _parse_json_object_text("".join(self.stream_answer(request)))
+        return self._validate_structured_result(answer, schema)
 
 
 class OllamaCloudSearchProvider:

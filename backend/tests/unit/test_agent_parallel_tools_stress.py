@@ -32,7 +32,6 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import (
-    _SQLITE_WRITE_LOCK,
     install_sqlite_write_gate,
     reset_sqlite_metrics,
     snapshot_sqlite_metrics,
@@ -100,9 +99,9 @@ class TestParallelToolsSQLiteIsolationStress:
         reset_sqlite_metrics()
         yield engine
         engine.dispose()
-        gate_free = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+        gate_free = engine._lg_sqlite_write_gate.acquire(blocking=False)
         if gate_free:
-            _SQLITE_WRITE_LOCK.release()
+            engine._lg_sqlite_write_gate.release()
         assert gate_free, "write gate leaked after engine dispose"
 
     def test_sustained_readers_plus_audit_writer_never_locks(self, engine) -> None:
@@ -171,9 +170,9 @@ class TestParallelToolsSQLiteIsolationStress:
             with factory() as db:
                 db.execute(text("INSERT INTO audit_rows (value) VALUES (:v)"), {"v": f"a{i}"})
                 db.commit()
-        acquired = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+        acquired = engine._lg_sqlite_write_gate.acquire(blocking=False)
         if acquired:
-            _SQLITE_WRITE_LOCK.release()
+            engine._lg_sqlite_write_gate.release()
         assert acquired, "gate still held after 200 write cycles"
 
 

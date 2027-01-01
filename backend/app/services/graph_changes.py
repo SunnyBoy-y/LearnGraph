@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 from sqlalchemy import select, update
@@ -15,13 +16,15 @@ from app.domain.models import (
     GraphChangeSet,
     GraphEdge,
     GraphNode,
+    GraphRelationEvidence,
     GraphRevision,
     Message,
     MessagePartRecord,
     MessageVersion,
     utc_now,
 )
-from app.domain.schemas.graphs import GraphChangeSetProposal, ModelConversationGraphProposal
+from app.domain.schemas.graphs import GraphChangeSetProposal, GraphDraftEdit, ModelConversationGraphProposal
+from app.services.graph_drafts import GraphDraft, check_version, item_counts, project, version
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import GraphChangeSetRepository, GraphNodeRepository
 from app.services.graph_cover import generate_automatic_graph_cover, generate_graph_cover
@@ -96,27 +99,14 @@ class GraphChangeSetService:
     def _has_prerequisite_cycle(prereq_edges: list[tuple[str, str]]) -> bool:
         """Detect directed cycles over prerequisite edges (source -> target)."""
 
-        adjacency: dict[str, list[str]] = {}
+        sorter = TopologicalSorter()
         for source, target in prereq_edges:
-            adjacency.setdefault(source, []).append(target)
-            adjacency.setdefault(target, [])
-        visiting: set[str] = set()
-        visited: set[str] = set()
-
-        def dfs(node: str) -> bool:
-            if node in visiting:
-                return True
-            if node in visited:
-                return False
-            visiting.add(node)
-            for nxt in adjacency.get(node, []):
-                if dfs(nxt):
-                    return True
-            visiting.remove(node)
-            visited.add(node)
-            return False
-
-        return any(dfs(node) for node in list(adjacency))
+            sorter.add(target, source)
+        try:
+            sorter.prepare()
+        except CycleError:
+            return True
+        return False
 
     @staticmethod
     def _contains_depths(
@@ -480,14 +470,31 @@ class GraphChangeSetService:
 
         if len(proposal_refs) != len(proposal.nodes):
             raise AppError(422, "graph_proposal_duplicate_ref", "Node references must be unique")
+        reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
+        reader.preload([*proposal.materials, *(p for e in proposal.edges for p in e.evidence)])
         if proposal.materials:
-            reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
             for material in proposal.materials:
-                if material.node_ref not in allowed_refs or not reader.resolve(material.file_id, material.chunk_id):
+                if material.node_ref not in allowed_refs or not reader.source(material, bind=True):
                     raise AppError(422, "graph_material_unavailable", "A material reference targets an unknown node or an unavailable source chunk")
 
+        aliases = {n.ref: n.node_id for n in proposal.nodes if n.node_id}
+        if aliases:
+            proposal = proposal.model_copy(update={"edges": [e.model_copy(update={
+                "source_ref": aliases.get(e.source_ref, e.source_ref), "target_ref": aliases.get(e.target_ref, e.target_ref),
+            }) for e in proposal.edges]})
+        replaced: set[str] = set()
+        by_id = {e.id: e for e in existing_edges}
         edge_keys: set[tuple[str, str, str]] = set()
         for edge in proposal.edges:
+            for pin in edge.evidence:
+                if not reader.source(pin, bind=True):
+                    raise AppError(422, "graph_material_unavailable", "关系依据已换版或不可访问。")
+            if edge.replace_edge_id:
+                old = by_id.get(edge.replace_edge_id)
+                if not old or old.id in replaced or (old.source_node_id, old.target_node_id, old.relation) != (
+                        edge.source_ref, edge.target_ref, edge.previous_relation):
+                    raise AppError(409, "graph_relation_changed", "不能替换其他节点或已变更的关系。")
+                replaced.add(old.id)
             if edge.source_ref not in allowed_refs or edge.target_ref not in allowed_refs:
                 raise AppError(
                     502,
@@ -530,7 +537,7 @@ class GraphChangeSetService:
         prereq_edges: list[tuple[str, str]] = []
         if mode == "update":
             for edge in existing_edges:
-                if edge.relation == "prerequisite":
+                if edge.relation == "prerequisite" and edge.id not in replaced:
                     prereq_edges.append((edge.source_node_id, edge.target_node_id))
         for edge in proposal.edges:
             if edge.relation == "prerequisite":
@@ -542,6 +549,8 @@ class GraphChangeSetService:
                 "The proposal would introduce a prerequisite cycle and break the learning order",
             )
 
+        if mode == "update" and not proposal.nodes and not any(e.relation == "contains" for e in proposal.edges):
+            return
         self._validate_contains_hierarchy(
             proposal,
             mode=mode,
@@ -580,6 +589,9 @@ class GraphChangeSetService:
                 provider_trace=dict(provider_trace),
             )
         )
+        draft = GraphDraft(self.db, item, self.actor_id)
+        draft.remember_nodes(graph)
+        draft.save(new=True)
         self.audit.record(
             actor_id=self.actor_id,
             action="graph.change_set_proposed",
@@ -598,31 +610,101 @@ class GraphChangeSetService:
         )
         return item
 
-    def append_batch(self, item: GraphChangeSet, batch: ModelConversationGraphProposal, graph: Graph | None) -> None:
+    def append_batch(self, item: GraphChangeSet, batch: ModelConversationGraphProposal, graph: Graph | None,
+                     *, replace_refs: set[str] | None = None, replace_relations: dict[int, str] | None = None,
+                     expected_version: int | None = None) -> None:
         """Extend a pending review without changing any live graph facts."""
         if item.status != "proposed" or (graph and graph.revision != item.base_revision):
             raise AppError(409, "graph_draft_changed", "The draft or its base graph changed; refresh before appending")
-        previous = GraphChangeSetProposal.model_validate(item.proposal)
+        check_version(item, expected_version)
+        if item.workspace_id != self.workspace_id or item.graph_id != (graph.id if graph else None):
+            raise AppError(404, "graph_draft_not_found", "草案与目标图谱不匹配。")
+        draft = GraphDraft(self.db, item, self.actor_id)
+        previous = draft.data
         nodes = {node.ref: node for node in previous.nodes}
         for node in batch.nodes:
-            if node.ref in nodes and nodes[node.ref] != node:
+            old = nodes.get(node.ref)
+            if old and old != node and (node.ref not in (replace_refs or set()) or
+                                        (old.node_id, old.change) != (node.node_id, node.change)):
                 raise AppError(409, "graph_draft_ref_conflict", "Reuse draft refs in edges or materials, not for different node definitions")
             nodes[node.ref] = node
-        edges = {(edge.source_ref, edge.target_ref, edge.relation): edge for edge in (*previous.edges, *batch.edges)}
-        materials = {(m.node_ref, m.file_id, m.chunk_id, m.relation_type): m for m in (*previous.materials, *batch.materials)}
-        try:
-            combined = GraphChangeSetProposal(
-                graph_title=previous.graph_title, summary=batch.summary,
-                nodes=list(nodes.values()), edges=list(edges.values()), materials=list(materials.values()),
-            )
-        except ValueError as exc:
-            raise AppError(422, "graph_draft_budget_exceeded", "The review draft reached its size budget; review it before continuing") from exc
-        self.validate_proposal(combined, mode=item.mode, graph=graph)
-        item.proposal = combined.model_dump(mode="json")
+        edges = {(e.source_ref, e.target_ref, e.relation): e for e in previous.edges}
+        for i, e in enumerate(batch.edges):
+            key = (e.source_ref, e.target_ref, e.relation)
+            prior = (replace_relations or {}).get(i)
+            if prior:
+                old_key = (e.source_ref, e.target_ref, prior)
+                if old_key not in edges or "contains" in (prior, e.relation) or key in edges:
+                    raise AppError(409, "graph_relation_changed", "原草案关系不存在，或新关系已存在。")
+                edges = {(key if k == old_key else k): (e if k == old_key else value) for k, value in edges.items()}
+            else:
+                edges.setdefault(key, e)
+        materials = {(m.node_ref, m.file_id, m.chunk_id, m.relation_type): m for m in previous.materials}
+        for m in batch.materials:
+            materials.setdefault((m.node_ref, m.file_id, m.chunk_id, m.relation_type), m)
+        draft.data = previous.model_copy(update=dict(summary=batch.summary, nodes=list(nodes.values()),
+            edges=list(edges.values()), materials=list(materials.values())))
+        active, _ = project(draft.data, draft.excluded)
+        self.validate_proposal(active, mode=item.mode, graph=graph)
+        draft.remember_nodes(graph)
+        draft.save(batch=True)
         self._sync_component_snapshot(item)
 
+    def review(self, session_id: str, change_set_id: str, *, edit: GraphDraftEdit | None = None,
+               start: int = 0, limit: int = 50) -> dict[str, Any]:
+        item = self._change_set(session_id, change_set_id)
+        graph = self.db.scalar(select(Graph).where(Graph.workspace_id == self.workspace_id,
+                                                    Graph.id == item.graph_id)) if item.graph_id else None
+        if item.mode == "update" and graph is None:
+            raise AppError(404, "graph_not_found", "原图不存在。")
+        draft = GraphDraft(self.db, item, self.actor_id)
+        if edit:
+            draft.edit(edit, graph)
+            if edit.action == "rebase":
+                self.validate_proposal(project(draft.data, draft.excluded)[0], mode=item.mode, graph=graph)
+            draft.remember_nodes(graph)
+            draft.save()
+            self._sync_component_snapshot(item)
+            self.db.commit()
+        active, ignored = project(draft.data, draft.excluded)
+        issues, rows = draft.row_issues(graph, start=start, end=start + limit, include_sources=True)
+        if item.status != "proposed":
+            issues = {}
+            for row in rows:
+                if "材料已换版" not in (row["issue"] or ""):
+                    row["issue"] = None
+        aliases = {n.ref: n.node_id for n in draft.data.nodes if n.node_id}
+        overlay = None
+        if item.status == "proposed" and item.mode == "update":
+            overlay = {
+                "nodes": [{"id": n.node_id or n.ref, "label": n.label, "description": n.description,
+                           "key": f"nodes:{i}", "added": not n.node_id}
+                          for i, n in enumerate(draft.data.nodes) if f"nodes:{i}" not in ignored],
+                "edges": [{"source": aliases.get(e.source_ref, e.source_ref), "target": aliases.get(e.target_ref, e.target_ref),
+                           "relation": e.relation, "key": f"edges:{i}", "replace_edge_id": e.replace_edge_id,
+                           "previous_relation": e.previous_relation}
+                          for i, e in enumerate(draft.data.edges) if f"edges:{i}" not in ignored],
+                "materials": [{"node": aliases.get(m.node_ref, m.node_ref), "key": f"materials:{i}"}
+                              for i, m in enumerate(draft.data.materials) if f"materials:{i}" not in ignored],
+            }
+        return {"id": item.id, "session_id": session_id, "graph_id": item.graph_id, "mode": item.mode,
+                "overlay": overlay, "conflicts": {k: v for k, v in issues.items() if k not in ignored},
+                "can_undo": bool(draft.history['undo'] if item.status == 'proposed' else
+                                 item.status == "confirmed" and graph and item.confirmed_revision == graph.revision),
+                "can_redo": bool(draft.history['redo'] if item.status == 'proposed' else self._can_redo(item, graph)),
+                "status": item.status, "title": draft.data.graph_title, "summary": draft.data.summary,
+                "version": version(item), "base_revision": item.base_revision,
+                "current_revision": graph.revision if graph else 0, "batches": draft.meta.get("batches", 1),
+                "excluded": sorted(draft.excluded), "ignored": sorted(ignored), "active": item_counts(active),
+                "total": item_counts(draft.data), "rows": rows, "start": start}
+
     @staticmethod
-    def component_data(item: GraphChangeSet, *, can_undo: bool | None = None) -> dict[str, Any]:
+    def _can_redo(item: GraphChangeSet, graph: Graph | None) -> bool:
+        return bool(item.status == 'undone' and item.mode == 'update' and graph and
+                    (item.result or {}).get('restored_tip_revision') == graph.revision)
+
+    @staticmethod
+    def component_data(item: GraphChangeSet, *, can_undo: bool | None = None, can_redo: bool = False) -> dict[str, Any]:
         proposal = GraphChangeSetProposal.model_validate(item.proposal)
         result = dict(item.result or {})
         status = item.status
@@ -633,10 +715,14 @@ class GraphChangeSetService:
             # Confirmed proposals keep an undo affordance only while the applied
             # revision is still the graph tip (checked again at undo time).
             allowed_events = ["undo"]
+        elif status == 'undone' and can_redo:
+            allowed_events = ['redo']
         else:
             allowed_events = []
         props = {
             "proposal_id": item.id,
+            "session_id": item.session_id,
+            "review": proposal.review,
             "mode": item.mode,
             "graph_id": item.graph_id,
             "goal_id": item.goal_id,
@@ -658,12 +744,14 @@ class GraphChangeSetService:
                 }
                 for node in proposal.nodes
             ],
-            "edges": [edge.model_dump(mode="json") for edge in proposal.edges],
-            "material_count": len(proposal.materials),
+            "edges": [dict(source_ref=e.source_ref, target_ref=e.target_ref, relation=e.relation,
+                           rationale="" if e.evidence else e.rationale) for e in proposal.edges],
+            "material_count": proposal.review.get("active", {}).get("materials", len(proposal.materials)),
             "confirmation_required": status == "proposed",
             "confirmed_node_ids": result.get("node_ids", {}),
             "rejection_reason": item.rejection_reason,
             "can_undo": status == "confirmed" and undo_allowed,
+            "can_redo": status == "undone" and can_redo,
         }
         return {
             "component_type": "graph_update_proposal",
@@ -739,18 +827,23 @@ class GraphChangeSetService:
             "node_type": node.node_type,
         }
 
+    @staticmethod
+    def _material_snapshot(link: FileReference) -> dict[str, Any]:
+        return dict(file_id=link.file_id, target_type=link.target_type, target_id=link.target_id,
+                    relation=link.relation, locator=link.locator, metadata=link.metadata_json)
+
     def _sync_component_snapshot(self, item: GraphChangeSet) -> None:
         self.ensure_component_bound(item)
-        can_undo = False
-        if item.status == "confirmed" and item.graph_id and item.confirmed_revision is not None:
+        graph = None
+        if item.status in {"confirmed", "undone"} and item.graph_id:
             graph = self.db.scalar(
                 select(Graph).where(
                     Graph.workspace_id == self.workspace_id,
                     Graph.id == item.graph_id,
                 )
             )
-            can_undo = graph is not None and graph.revision == item.confirmed_revision
-        component = self.component_data(item, can_undo=can_undo)
+        component = self.component_data(item, can_undo=graph is not None and graph.revision == item.confirmed_revision,
+                                        can_redo=self._can_redo(item, graph))
         # A draft may be extended on later turns. Keep earlier review cards
         # consistent as well, particularly after acceptance or rejection.
         for part in self.db.scalars(select(MessagePartRecord)
@@ -811,28 +904,51 @@ class GraphChangeSetService:
         if matched:
             assistant.parts = updated_parts
 
-    def confirm(self, session_id: str, change_set_id: str) -> GraphChangeSet:
+    def _claim_review(self, item: GraphChangeSet, expected_version: int | None) -> None:
+        check_version(item, expected_version)
+        conditions = [GraphChangeSet.workspace_id == self.workspace_id, GraphChangeSet.id == item.id,
+                      GraphChangeSet.status == item.status]
+        stored = GraphChangeSet.proposal["review"]["version"].as_integer()
+        conditions.append(stored == version(item) if item.proposal.get("review") else stored.is_(None))
+        matched = self.db.execute(update(GraphChangeSet).where(*conditions).values(status=item.status)
+                                  .execution_options(synchronize_session=False))
+        if matched.rowcount != 1:
+            raise AppError(409, "graph_draft_changed", "草案已改变，请刷新后重新审阅。")
+
+    def confirm(self, session_id: str, change_set_id: str, *, expected_version: int | None = None) -> GraphChangeSet:
+        return self._apply(session_id, change_set_id, expected_version=expected_version)
+
+    def redo(self, session_id: str, change_set_id: str, *, expected_revision: int) -> GraphChangeSet:
+        return self._apply(session_id, change_set_id, redo_revision=expected_revision)
+
+    def _apply(self, session_id: str, change_set_id: str, *, expected_version: int | None = None,
+               redo_revision: int | None = None) -> GraphChangeSet:
         self._session(session_id)
         item = self.db.scalar(select(GraphChangeSet).where(
             GraphChangeSet.workspace_id == self.workspace_id,
             GraphChangeSet.session_id == session_id,
             GraphChangeSet.id == change_set_id,
-        ).with_for_update())
+        ).with_for_update().execution_options(populate_existing=True))
         if item is None:
             raise AppError(404, "graph_change_set_not_in_session", "Graph change set does not belong to this session")
         self.ensure_component_bound(item)
-        if item.status == "confirmed":
+        if redo_revision is not None:
+            if (item.status != 'undone' or item.mode != 'update' or
+                    (item.result or {}).get('restored_tip_revision') != redo_revision):
+                raise AppError(409, 'graph_revision_conflict', '这次撤销已失效，请刷新图谱。')
+        elif item.status == "confirmed":
             # Still re-sync the durable card so older agent-emitted proposals
             # that never bound component_part_id pick up the accepted UI.
             self._sync_component_snapshot(item)
             self.db.commit()
             self.db.refresh(item)
             return item
-        if item.status == "undone":
-            raise AppError(409, "graph_change_set_undone", "An undone graph change set cannot be confirmed again; generate a fresh proposal")
+        elif item.status == "undone":
+            raise AppError(409, "graph_change_set_undone", "已撤销的提案不能再次确认，请使用重做。")
         if item.status == "rejected":
             raise AppError(409, "graph_change_set_rejected", "A rejected graph change set cannot be confirmed")
 
+        self._claim_review(item, expected_version)
         session = self._session(session_id)
         goal = self.db.scalar(
             select(Goal).where(
@@ -842,26 +958,33 @@ class GraphChangeSetService:
         )
         if goal is None:
             raise AppError(404, "goal_not_found", "The proposal goal no longer exists")
-        proposal = GraphChangeSetProposal.model_validate(item.proposal)
+        draft = GraphDraft(self.db, item, self.actor_id)
         graph: Graph | None = None
         if item.mode == "update":
             graph = self.db.scalar(
                 select(Graph).where(
                     Graph.workspace_id == self.workspace_id,
                     Graph.id == item.graph_id,
-                )
+                ).with_for_update().execution_options(populate_existing=True)
             )
             if graph is None:
                 raise AppError(404, "graph_not_found", "The proposal graph no longer exists")
             if graph.goal_id != goal.id:
                 raise AppError(409, "graph_goal_mismatch", "The target graph no longer belongs to the proposal goal")
-            if graph.revision != item.base_revision:
+            expected_revision = item.base_revision if redo_revision is None else redo_revision
+            if graph.revision != expected_revision:
                 raise AppError(
                     409,
                     "graph_revision_conflict",
+                    "图谱已有其他修改，不能直接重做。" if redo_revision is not None else
                     "The graph changed after this proposal was generated; generate a fresh proposal",
-                    {"expected_revision": item.base_revision, "current_revision": graph.revision},
+                    {"expected_revision": expected_revision, "current_revision": graph.revision},
                 )
+            if redo_revision is not None:
+                for old in draft.baseline.get('__applied__', {}).get('replaced_edges', []):
+                    evidence = self.db.get(GraphRelationEvidence, old['id'])
+                    if (evidence.judgement if evidence else None) != old['judgement']:
+                        raise AppError(409, 'graph_revision_conflict', '原关系的依据已被修改，不能直接重做。')
         elif goal.status not in {"confirmed", "candidate_ready", "approved"}:
             raise AppError(
                 409,
@@ -869,6 +992,7 @@ class GraphChangeSetService:
                 "Confirm the Goal before materializing a candidate graph",
             )
 
+        proposal = draft.check(graph)
         self.validate_proposal(proposal, mode=item.mode, graph=graph)
         before_revision = graph.revision if graph else 0
         before_nodes: list[dict[str, Any]] = []
@@ -891,8 +1015,15 @@ class GraphChangeSetService:
 
         ref_to_node_id: dict[str, str] = {}
         changed_nodes: list[GraphNode] = []
+        previous_created_at: datetime | None = None
         for change in proposal.nodes:
             if change.change == "add":
+                # study_route orders siblings by creation time, then UUID. Keep the
+                # proposal's chapter order even when the clock repeats or goes back.
+                created_at = utc_now()
+                if previous_created_at is not None and created_at <= previous_created_at:
+                    created_at = previous_created_at + timedelta(microseconds=1)
+                previous_created_at = created_at
                 # The repository flushes the node and then opens its eligibility
                 # guard, so the guard never shares a flush with the node row it
                 # references.
@@ -903,6 +1034,8 @@ class GraphChangeSetService:
                         label=change.label,
                         description=change.description,
                         node_type=change.node_type,
+                        created_at=created_at,
+                        updated_at=created_at,
                         retrieval_state="unverified",
                         evidence_state="none",
                     )
@@ -949,27 +1082,41 @@ class GraphChangeSetService:
             ).all()
         )
         created_edges: list[GraphEdge] = []
+        replaced_edges = []
+        applied_edges = {}
         for edge_change in proposal.edges:
             source_id = resolve_ref(edge_change.source_ref)
             target_id = resolve_ref(edge_change.target_ref)
             key = (source_id, target_id, edge_change.relation)
             if key in existing_edge_keys:
                 continue
-            edge = GraphEdge(
-                workspace_id=self.workspace_id,
-                graph_id=graph.id,
-                source_node_id=source_id,
-                target_node_id=target_id,
-                relation=edge_change.relation,
-            )
-            self.db.add(edge)
-            self.db.flush()
-            created_edges.append(edge)
+            judgement = edge_change.model_dump(mode="json", include={"rationale", "origin", "conditions", "evidence"})
+            evidence = None
+            if edge_change.replace_edge_id:
+                edge = self.db.get(GraphEdge, edge_change.replace_edge_id)
+                evidence = self.db.get(GraphRelationEvidence, edge.id)
+                replaced_edges.append({"id": edge.id, "relation": edge.relation,
+                                       "judgement": evidence.judgement if evidence else None})
+                edge.relation = edge_change.relation
+            else:
+                edge = GraphEdge(workspace_id=self.workspace_id, graph_id=graph.id, source_node_id=source_id,
+                                 target_node_id=target_id, relation=edge_change.relation)
+                self.db.add(edge)
+                self.db.flush()
+                created_edges.append(edge)
+            if edge.relation != "contains":
+                if evidence is None:
+                    evidence = GraphRelationEvidence(workspace_id=self.workspace_id, edge_id=edge.id)
+                    self.db.add(evidence)
+                evidence.judgement = judgement
+            applied_edges[edge.id] = [source_id, target_id, edge.relation, judgement if evidence else None]
             existing_edge_keys.add(key)
 
         created_material_ids: list[str] = []
+        applied_materials = {}
         if proposal.materials:
             reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
+            reader.preload(proposal.materials)
             for material in proposal.materials:
                 resolved = reader.resolve(material.file_id, material.chunk_id)
                 if resolved is None:
@@ -999,19 +1146,29 @@ class GraphChangeSetService:
                 self.db.add(link)
                 self.db.flush()
                 created_material_ids.append(link.id)
+                applied_materials[link.id] = self._material_snapshot(link)
 
         after_nodes = [self._node_snapshot(node) for node in changed_nodes]
+        draft.baseline.pop('__history__', None)
+        draft.baseline['__applied__'] = {'edges': applied_edges, 'materials': applied_materials,
+                                         'replaced_edges': replaced_edges}
+        if 0 in draft.pages:
+            draft.pages[0].changes = draft.baseline
+        else:
+            from app.domain.models import GraphDraftPage
+            self.db.add(GraphDraftPage(workspace_id=self.workspace_id, change_set_id=item.id, page=0, changes=draft.baseline))
         revision = GraphRevision(
             workspace_id=self.workspace_id,
             graph_id=graph.id,
             revision=confirmed_revision,
-            change_type=(
+            change_type='conversation_graph_redo' if redo_revision is not None else (
                 "conversation_graph_create" if item.mode == "create" else "conversation_graph_update"
             ),
             resource_id=item.id,
             before={
                 "graph_revision": before_revision,
                 "nodes": before_nodes,
+                "replaced_edges": [{"id": old["id"], "relation": old["relation"]} for old in replaced_edges],
             },
             after={
                 "graph_revision": confirmed_revision,
@@ -1046,6 +1203,7 @@ class GraphChangeSetService:
         item.result = {
             "node_ids": ref_to_node_id,
             "edge_ids": [edge.id for edge in created_edges],
+            "added_node_ids": [ref_to_node_id[n.ref] for n in proposal.nodes if n.change == "add"],
             "material_ids": created_material_ids,
         }
         if item.mode == "create":
@@ -1085,7 +1243,7 @@ class GraphChangeSetService:
         self._sync_component_snapshot(item)
         self.audit.record(
             actor_id=self.actor_id,
-            action="graph.change_set_confirmed",
+            action="graph.change_set_redone" if redo_revision is not None else "graph.change_set_confirmed",
             resource_type="graph_change_set",
             resource_id=item.id,
             details={
@@ -1147,7 +1305,7 @@ class GraphChangeSetService:
             .execution_options(synchronize_session=False)
         )
 
-    def reject(self, session_id: str, change_set_id: str, reason: str = "") -> GraphChangeSet:
+    def reject(self, session_id: str, change_set_id: str, reason: str = "", *, expected_version: int | None = None) -> GraphChangeSet:
         item = self._change_set(session_id, change_set_id)
         self.ensure_component_bound(item)
         if item.status == "rejected":
@@ -1159,6 +1317,7 @@ class GraphChangeSetService:
             raise AppError(409, "graph_change_set_confirmed", "A confirmed graph change set cannot be rejected; use undo instead")
         if item.status == "undone":
             raise AppError(409, "graph_change_set_undone", "An undone graph change set cannot be rejected")
+        self._claim_review(item, expected_version)
         item.status = "rejected"
         item.reviewed_by = self.actor_id
         item.reviewed_at = datetime.now(timezone.utc)
@@ -1175,7 +1334,7 @@ class GraphChangeSetService:
         self.db.refresh(item)
         return item
 
-    def undo(self, session_id: str, change_set_id: str) -> GraphChangeSet:
+    def undo(self, session_id: str, change_set_id: str, *, expected_revision: int | None = None) -> GraphChangeSet:
         """Reverse a confirmed conversation graph change set if it is still the tip.
 
         - create mode: delete nodes/edges created by this proposal when the
@@ -1208,15 +1367,16 @@ class GraphChangeSetService:
                 "This confirmed proposal is missing the applied graph revision metadata",
             )
 
+        self._claim_review(item, None)
         graph = self.db.scalar(
             select(Graph).where(
                 Graph.workspace_id == self.workspace_id,
                 Graph.id == item.graph_id,
-            )
+            ).with_for_update().execution_options(populate_existing=True)
         )
         if graph is None:
             raise AppError(404, "graph_not_found", "The proposal graph no longer exists")
-        if graph.revision != item.confirmed_revision:
+        if graph.revision != item.confirmed_revision or (expected_revision is not None and graph.revision != expected_revision):
             raise AppError(
                 409,
                 "graph_revision_conflict",
@@ -1243,7 +1403,7 @@ class GraphChangeSetService:
             )
 
         result = dict(item.result or {})
-        created_node_ids = {
+        created_node_ids = set(result["added_node_ids"]) if "added_node_ids" in result else {
             node_id
             for ref, node_id in dict(result.get("node_ids") or {}).items()
             if isinstance(node_id, str)
@@ -1258,6 +1418,41 @@ class GraphChangeSetService:
         }
 
         before = dict(revision.before or {})
+        saved_draft = GraphDraft(self.db, item, self.actor_id)
+        applied = saved_draft.baseline.get('__applied__', {})
+        if applied:
+            edge_snapshots = applied['edges']
+            current_edges = {e.id: [e.source_node_id, e.target_node_id, e.relation, judgement]
+                for e, judgement in self.db.execute(select(GraphEdge, GraphRelationEvidence.judgement).outerjoin(
+                    GraphRelationEvidence, GraphRelationEvidence.edge_id == GraphEdge.id).where(
+                    GraphEdge.workspace_id == self.workspace_id, GraphEdge.graph_id == graph.id,
+                    GraphEdge.id.in_(edge_snapshots)))}
+            current_materials = {link.id: self._material_snapshot(link) for link in self.db.scalars(
+                select(FileReference).where(FileReference.workspace_id == self.workspace_id,
+                                            FileReference.id.in_(applied['materials'])))}
+            nodes = {snap['id']: snap for snap in revision.after.get('nodes', [])}
+            current_nodes = {n.id: self._node_snapshot(n) for n in self.db.scalars(select(GraphNode).where(
+                GraphNode.workspace_id == self.workspace_id, GraphNode.graph_id == graph.id, GraphNode.id.in_(nodes)))}
+            if edge_snapshots != current_edges or applied['materials'] != current_materials or nodes != current_nodes:
+                raise AppError(409, 'graph_revision_conflict', '本次写入的节点、关系或资料已被修改，不能直接撤销。')
+        if created_node_ids and self.db.scalar(select(FileReference.id).where(
+            FileReference.workspace_id == self.workspace_id, FileReference.target_type == "node",
+            FileReference.target_id.in_(created_node_ids), FileReference.id.not_in(result.get("material_ids", []))
+        ).limit(1)):
+            raise AppError(409, "graph_revision_conflict", "新增节点已有其他资料，不能直接撤销。")
+        for saved in applied.get('replaced_edges', before.get("replaced_edges", [])):
+            edge = self.db.get(GraphEdge, saved["id"])
+            if not edge or edge.workspace_id != self.workspace_id or edge.graph_id != graph.id:
+                raise AppError(409, "graph_revision_conflict", "被替换的关系已改变，不能直接撤销。")
+            edge.relation = saved["relation"]
+            evidence = self.db.get(GraphRelationEvidence, edge.id)
+            if saved["judgement"]:
+                if not evidence:
+                    evidence = GraphRelationEvidence(workspace_id=self.workspace_id, edge_id=edge.id)
+                    self.db.add(evidence)
+                evidence.judgement = saved["judgement"]
+            elif evidence:
+                self.db.delete(evidence)
         for link in self.db.scalars(select(FileReference).where(
             FileReference.workspace_id == self.workspace_id,
             FileReference.id.in_(result.get("material_ids") or []),
@@ -1315,7 +1510,8 @@ class GraphChangeSetService:
                 ).all()
             )
             for edge in dangling_edges:
-                self.db.delete(edge)
+                if edge.id not in created_edge_ids:
+                    raise AppError(409, "graph_revision_conflict", "新增节点已有其他关系，不能直接撤销。")
             for node_id in created_node_ids:
                 node = self.db.scalar(
                     select(GraphNode).where(

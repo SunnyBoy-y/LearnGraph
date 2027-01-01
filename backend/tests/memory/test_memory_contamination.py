@@ -28,7 +28,7 @@ def env(tmp_path: Path):
     with Session(engine, expire_on_commit=False) as db:
         workspace = Workspace(id="w", tenant_id="t", owner_user_id="u", name="test")
         db.add(workspace)
-        db.add(WorkspaceSetting(workspace_id="w", key="memory.shared_policy", value={"workspace_enabled": True, "auto_confirm_all": False}))
+        db.add(WorkspaceSetting(workspace_id="w", key="memory.shared_policy", value={"workspace_enabled": True, "auto_confirm_all": True}))
         db.flush()
         db.add(ChatSession(id="s", workspace_id="w", title="test", memory_enabled=True))
         db.flush()
@@ -97,6 +97,8 @@ def test_supported_assertion_auto_commits_and_title_comes_from_source(env):
     db, service, _ = env
     draft = service.create_draft(proposal())
     assert draft.status == "COMMITTED"
+    assert draft.reviewed_by == "system:policy"
+    assert db.scalar(select(MemoryEvidence).where(MemoryEvidence.source_kind == "user_memory_edit")) is None
     record = db.get(MemoryRecord, draft.result_memory_id)
     revision = db.scalar(select(MemoryRevision).where(MemoryRevision.memory_id == record.id))
     assert record.title == "我喜欢简洁讲解。"
@@ -107,10 +109,19 @@ def test_supported_assertion_auto_commits_and_title_comes_from_source(env):
     assert service.effective_memory_package(query_text="简洁讲解").effective_memories
 
 
+def test_disabled_auto_review_cannot_be_bypassed_by_threshold(env):
+    from app.domain.schemas.management import MemoryPolicyUpdateRequest
+    db, service, _ = env
+    service.update_policy(MemoryPolicyUpdateRequest(auto_confirm_all=False))
+    draft = service.create_draft(proposal())
+    assert draft.status == "REJECTED" and not draft.result_memory_id
+    assert not service.list_drafts() and db.scalar(select(MemoryRecord)) is None
+
+
 def test_valid_id_and_real_quote_cannot_support_fabricated_claim(env):
     db, service, _ = env
     draft = service.create_draft(proposal(content="用户是外科医生。"))
-    assert draft.status == "PENDING"
+    assert draft.status == "REJECTED" and not draft.result_memory_id
     assert draft.structured_payload["provenance"]["admission_reason"] == "statement_requires_review"
     assert draft.structured_payload["summary_eligibility"] == "excluded"
     assert db.scalar(select(MemoryRecord)) is None
@@ -141,7 +152,7 @@ def test_sources_revalidated_before_admission(env, mutation, reason):
         db.get(Message, "m").session_id = "other"
     db.commit()
     draft = service.create_draft(proposal())
-    assert draft.status == "PENDING"
+    assert draft.status == "REJECTED" and not draft.result_memory_id
     assert draft.structured_payload["provenance"]["admission_reason"] == reason
 
 
@@ -193,7 +204,7 @@ def test_partial_quote_cannot_remove_negation(env):
     draft = service.create_draft(proposal(content="我喜欢长篇讲解", structured_payload={
         "evidence_ids": ["e"], "source_quote": "我喜欢长篇讲解",
     }))
-    assert draft.status == "PENDING"
+    assert draft.status == "REJECTED" and not draft.result_memory_id
 
 
 @pytest.mark.parametrize("source,altered", [("我有1.5年经验。", "用户有15年经验。"), ("我有1/2份权益。", "用户有12份权益。")])
@@ -205,12 +216,13 @@ def test_punctuation_normalization_cannot_change_numbers(env, source, altered):
     draft = service.create_draft(proposal(content=altered, structured_payload={
         "evidence_ids": ["e"], "source_quote": source,
     }))
-    assert draft.status == "PENDING"
+    assert draft.status == "REJECTED" and not draft.result_memory_id
 
 
 def test_explicit_review_creates_new_user_evidence(env):
     db, service, _ = env
-    draft = service.create_draft(proposal(content="用户喜欢举例讲解。"))
+    draft = service.create_draft(proposal(content="用户喜欢举例讲解。", branch_session_id="s"))
+    assert draft.status == "PENDING"
     committed = service.decide_draft(draft.id, MemoryDraftDecisionRequest(decision="commit", reason="user_reviewed"))
     record = db.get(MemoryRecord, committed.result_memory_id)
     assert record.source == "user_draft_confirmation"
@@ -269,7 +281,7 @@ def test_deleted_evidence_stops_both_recall_paths_without_deleting_history(env):
 def test_user_edit_replaces_old_extraction_provenance(env):
     db, service, _ = env
     draft = service.create_draft(proposal())
-    service.update(draft.result_memory_id, MemoryUpdateRequest(content="用户喜欢举例讲解。", reason="user_edit"))
+    service.update(draft.result_memory_id, MemoryUpdateRequest(content="用户喜欢举例讲解。", reason="user_edit"), user_action=True)
     assert service.effective_memory_package().effective_memories
 
 
@@ -285,7 +297,7 @@ def test_historical_event_only_injection_is_not_recalled(env):
     assert MemoryHybridRetriever(db).search(scope, "instructions", min_score=0).candidates == ()
 
 
-def test_real_extraction_pipeline_keeps_unsupported_claim_pending(env, monkeypatch, tmp_path):
+def test_real_extraction_pipeline_rejects_unsupported_claim(env, monkeypatch, tmp_path):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from app.core.config import get_settings
@@ -319,7 +331,8 @@ def test_real_extraction_pipeline_keeps_unsupported_claim_pending(env, monkeypat
     assert result["status"] == "ok"
     assert result["auto_committed"] == 1 and result["drafts_created"] == 2
     assert result["skipped"] == 2
-    assert db.scalar(select(MemoryDraft).where(MemoryDraft.status == "PENDING")).content == "用户是外科医生。"
+    assert not service.list_drafts()
+    assert db.scalar(select(MemoryDraft).where(MemoryDraft.status == "REJECTED")).content == "用户是外科医生。"
 
 
 def test_extraction_advances_incrementally_even_when_model_requests_continuation(env, monkeypatch):
@@ -676,7 +689,8 @@ def test_saved_presentation_preference_reaches_next_session_model_input(env, mon
     assert preference_text in messages[-2].content and "presentation" in messages[-2].content
     assert preference_text not in messages[0].content
     assert preference_text in str(provider._response_chat_context(messages)["input"][-2])
-    assert (chat._last_memory_telemetry.get("source") == "legacy_fallback") is event_failure
+    assert (chat._last_memory_telemetry.get("source") == "published_requirements") is event_failure
+    assert chat._last_memory_telemetry.get("source") != "legacy_fallback"
     assert record.access_count == access_count
     prompt, _ = chat._build_model_prompt("next", "解释什么是梯度下降", include_history=False)
     assert preference_text in prompt
@@ -713,13 +727,14 @@ def test_real_task_experience_stays_session_scoped_and_out_of_profile(env):
     assert _eligible_profile_records(db, "w", "u") == []
 
 
-def test_high_importance_does_not_rescue_irrelevant_memory(env):
+def test_high_importance_does_not_rescue_irrelevant_memory(env, seed_index_sources):
     db, _, _ = env
     db.add(MemorySearchDocument(
         id="irrelevant", target_type="memory", target_id="irrelevant", tenant_id="t", workspace_id="w",
         memory_layer="L3", subject="高重要性", content="PostgreSQL 事务隔离", importance=1.0, confidence=1.0,
         source_event_id="legacy", content_hash="h", status="active", sensitivity="normal",
     ))
+    seed_index_sources(db)
     db.commit()
     scope = MemoryScopeContext(tenant_id="t", workspace_id="w", principal_user_id="u")
     result = MemoryHybridRetriever(db).search(scope, "做个动画", min_score=0)
@@ -752,13 +767,14 @@ def test_edited_message_gets_new_evidence_without_rewriting_original(env):
     assert _user_evidence_for_messages(db, "w", [message])["m"].id == new.id
 
 
-def test_relevant_title_can_recall_a_fact_without_keyword_repetition(env):
+def test_relevant_title_can_recall_a_fact_without_keyword_repetition(env, seed_index_sources):
     db, _, _ = env
     db.add(MemorySearchDocument(
         id="ownership", target_type="memory", target_id="ownership", tenant_id="t", workspace_id="w",
         memory_layer="L3", subject="Rust ownership", content="A value has one exclusive owner.",
         source_event_id="legacy", content_hash="h", status="active", sensitivity="normal",
     ))
+    seed_index_sources(db)
     db.commit()
     scope = MemoryScopeContext(tenant_id="t", workspace_id="w", principal_user_id="u")
     assert MemoryHybridRetriever(db).search(scope, "Rust ownership").candidates

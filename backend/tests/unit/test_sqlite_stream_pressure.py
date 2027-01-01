@@ -14,6 +14,22 @@ from app.providers.ports.model import ProviderStreamEvent
 from app.services.stream_buffer import coalesce_deltas
 
 
+def test_first_visible_text_arrives_while_provider_is_still_waiting():
+    received = threading.Event()
+
+    def events():
+        yield ProviderStreamEvent("text_delta", content="\n")
+        yield ProviderStreamEvent("text_delta", content="\u200b")
+        yield ProviderStreamEvent("text_delta", content="answer")
+        assert received.wait(3), "first text waited for a later provider frame"
+        yield ProviderStreamEvent("done")
+
+    buffered = coalesce_deltas(events(), window_ms=10000, count=32, on_idle=lambda: None)
+    assert [next(buffered).content for _ in range(3)] == ["\n", "\u200b", "answer"]
+    received.set()
+    assert [item.type for item in buffered] == ["done"]
+
+
 def test_provider_batch_preserves_failure_boundaries_and_deadline():
     release = threading.Event()
 

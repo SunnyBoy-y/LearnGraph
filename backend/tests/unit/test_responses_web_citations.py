@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from app.providers.ports.model import ProviderChatMessage
-from app.providers.remote.openai import OpenAIResponsesProvider
+from app.providers.model_options import ModelCallOptions
+from app.providers.remote.openai import OpenAIResponsesProvider, ProviderResponseError
 from app.services.chat import _normalize_web_sources, _render_native_web_citations
 
 
@@ -102,3 +103,78 @@ def test_misaligned_offsets_only_get_an_unanchored_source():
     assert render(provider, "streamed") == "streamed"
     different_text = SimpleNamespace(last_citation_text="streamed", last_sources=[{"url": URL, "end_indexes": [2]}])
     assert render(different_text, "edited") == "edited"
+
+
+@pytest.mark.parametrize('final_output', [False, True])
+def test_bailian_search_sources_do_not_imply_citations_or_page_reads(final_output):
+    search = {'type': 'web_search_call', 'id': 'ws_1', 'status': 'completed', 'action': {
+        'type': 'search', 'query': 'learn', 'sources': [
+            {'type': 'url', 'url': URL, 'title': 'Source'}, {'url': URL},
+            {'url': 'https://user:password@example.org'}, {'url': 'javascript:unsafe'},
+        ]}}
+    final = {'status': 'completed', 'usage': {'input_tokens': 99, 'output_tokens': 12,
+             'input_tokens_details': {'cached_tokens': 41}}}
+    if final_output:
+        final['output'] = [search, message(text_part('answer'))]
+    events = [
+        {'type': 'response.reasoning_text.delta', 'delta': 'thinking'},
+        {'type': 'response.output_item.done', 'output_index': 0, 'item': search},
+        delta('answer', output_index=1), {'type': 'response.completed', 'response': final},
+    ]
+    def handle(request):
+        body = json.loads(request.content)
+        assert request.url.path == '/compatible-mode/v1/responses'
+        assert body['reasoning'] == {'effort': 'medium'} and 'prompt_cache_key' not in body
+        assert body['include'] == ['web_search_call.action.sources']
+        assert body['tools'] == [{'type': 'web_search'}]
+        return httpx.Response(200, text=''.join(f'data: {json.dumps(e)}\n\n' for e in events))
+
+    provider = OpenAIResponsesProvider(
+        provider_id='bailian', model_id='qwen3.8-max', api_key='fixture', transport=httpx.MockTransport(handle),
+        base_url='https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        call_options=ModelCallOptions('medium', 'medium', 'reasoning_effort', 'model_native', True, {}),
+    )
+    provider.bind_prompt_cache_scope('ws', 'user', 'session')
+    result = list(provider.stream_chat([ProviderChatMessage('user', 'search')]))
+    assert result[-1].type == 'completed'
+    assert [(e.type, e.content) for e in result if e.content] == [('reasoning_delta', 'thinking'), ('text_delta', 'answer')]
+    assert provider.last_usage['cached_input_tokens'] == 41
+    assert provider.last_sources == [{'url': URL, 'title': 'Source', 'index': 1, 'end_indexes': [],
+                                      'page_read': False, 'evidence_kind': 'search_result'}]
+    assert render(provider, 'answer') == 'answer'
+
+
+def test_bailian_usage_only_completion_requires_actual_output():
+    provider = provider_for([{'type': 'response.completed', 'response': {'status': 'completed', 'usage': {}}}])
+    provider.base_url = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    with pytest.raises(ProviderResponseError, match='missing the required response output'):
+        list(provider.stream_chat([ProviderChatMessage('user', 'question')]))
+
+
+def test_bailian_search_companion_asks_for_sources_and_counts_each_tool_only_once():
+    from app.providers.remote.qwen_tools import QwenResponsesToolProvider
+
+    def send(request):
+        body = json.loads(request.content)
+        assert request.url.path == '/compatible-mode/v1/responses'
+        assert body['include'] == ['web_search_call.action.sources']
+        return httpx.Response(200, json={
+            'output': [{'type': 'web_search_call', 'action': {'sources': [{'url': URL, 'title': 'Source'}]}}],
+            'tool_usage': {'web_search': {'num_requests': 2}},
+            'usage': {'x_tools': {'web_search': {'count': 1}}},
+        })
+
+    provider = QwenResponsesToolProvider(provider_id='test', api_key='fixture', model_id='qwen4-max',
+        base_url='https://dashscope.aliyuncs.com/compatible-mode/v1', transport=httpx.MockTransport(send))
+    assert [item.url for item in provider.search('example', 3)] == [URL]
+    assert provider.last_tool_usage == {'web_search': 2}
+
+
+@pytest.mark.parametrize('top,expected', [({}, 1024), ({'cached_tokens': 0}, 0), ({'cached_tokens': 512}, 512)])
+def test_single_bailian_session_cache_breakdown_only_fills_missing_counters(top, expected):
+    usage = {'input_tokens': 2000, 'input_tokens_details': top, 'x_details': [
+        {'prompt_tokens_details': {'cached_tokens': 1024, 'cache_creation_input_tokens': 250}},
+    ]}
+    result = OpenAIResponsesProvider._usage_from_response({'usage': usage})
+    assert result['cached_input_tokens'] == expected
+    assert result['cache_creation_input_tokens'] == 250 and 'cache_conflict' not in result

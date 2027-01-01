@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
 from app.providers.dialects import thinking_off_verdict
-from app.providers.model_options import ModelCallOptions
+from app.providers.model_options import ModelCallOptions, openai_chat_tool_policy
 from app.providers.qwen_catalog import is_dashscope_origin
 from app.providers.ports.model import (
     ProviderChatMessage, ProviderStreamEvent, ProviderUsage, audio_part, legacy_chat_image, read_cache_count,
@@ -126,6 +126,15 @@ def _strict_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return converted if isinstance(converted, dict) else {}
 
 
+def _json_object_prompt(prompt: str, schema_name: str, wire_schema: dict[str, Any]) -> str:
+    schema_json = json.dumps(wire_schema, ensure_ascii=False, separators=(",", ":"))
+    return (
+        f"{prompt}\n\nReturn exactly one valid JSON object matching the schema "
+        f"named {schema_name}. Do not use Markdown or add commentary. "
+        f"Every field must be present and valid. JSON Schema: {schema_json}"
+    )
+
+
 def _parse_json_object_text(content: object) -> dict[str, Any]:
     if not isinstance(content, str) or not content.strip():
         raise ProviderResponseError("Provider response contains no JSON text")
@@ -164,14 +173,7 @@ def _is_aliyun_responses_endpoint(base_url: str) -> bool:
     ``api.openai.com`` never matches.
     """
 
-    if not base_url:
-        return False
-    try:
-        parsed = urlsplit(base_url.strip())
-    except ValueError:
-        return False
-    host = (parsed.hostname or "").casefold()
-    return bool(host) and host.endswith(".aliyuncs.com")
+    return is_dashscope_origin(base_url)
 
 
 def _is_openai_origin(base_url: str) -> bool:
@@ -297,7 +299,7 @@ def merge_provider_request_headers(
             if not key or not value:
                 continue
             # Reject credential smuggling through the custom-header surface.
-            if key.casefold() in {
+            if (authorization_scheme == "gemini" and key.casefold() == "x-goog-api-key") or key.casefold() in {
                 "authorization",
                 "x-api-key",
                 "api-key",
@@ -306,7 +308,9 @@ def merge_provider_request_headers(
                 continue
             headers[key] = value
     headers["Accept"] = accept
-    if authorization_scheme == "anthropic":
+    if authorization_scheme == "gemini":
+        headers["x-goog-api-key"] = api_key
+    elif authorization_scheme == "anthropic":
         headers["x-api-key"] = api_key
         headers.setdefault("anthropic-version", "2023-06-01")
     else:
@@ -426,7 +430,9 @@ class _StreamingHTTPProvider:
         # optional extension to unrelated gateways or non-agent API calls.
         path = 'responses' if protocol == 'responses' else 'chat/completions'
         key = getattr(self, 'prompt_cache_key', None)
-        default_probe = protocol == "responses" or _cache_model(self.model_id) == "gpt-6.3-astra"
+        default_probe = not is_dashscope_origin(self.base_url) and (
+            protocol == "responses" or _cache_model(self.model_id) == "gpt-6.3-astra"
+        )
         eligible = bool(
             key and self.capabilities.get("prompt_cache_key", default_probe) is True
             and not _is_openai_origin(self.base_url) and self.provider_type != "codex_chatgpt"
@@ -624,7 +630,7 @@ class _StreamingHTTPProvider:
             "reasoning_effort",
             "reasoning.effort",
         }:
-            if responses or options.reasoning_parameter == "reasoning.effort":
+            if responses:
                 payload["reasoning"] = {"effort": actual}
             else:
                 payload["reasoning_effort"] = actual
@@ -658,7 +664,9 @@ class _StreamingHTTPProvider:
                     }
                 tools.append(web_tool)
             payload["tools"] = tools
-            if use_image_search:
+            if _is_aliyun_responses_endpoint(self.base_url):
+                payload["include"] = ["web_search_call.action.sources"]
+            elif use_image_search:
                 include = list(payload.get("include") or []) if isinstance(payload.get("include"), list) else []
                 if "web_search_call.results" not in include:
                     include.append("web_search_call.results")
@@ -1014,23 +1022,32 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             count = tool_counts.get(key) if isinstance(tool_counts, dict) else usage.get(key)
             if type(count) is int and count >= 0:
                 result[key] = count
-        if usage.get("input_tokens") is None or usage.get("output_tokens") is None:
-            return result
         input_details = usage.get("input_tokens_details")
         input_details = input_details if isinstance(input_details, dict) else {}
         prompt_details = usage.get("prompt_tokens_details")
         prompt_details = prompt_details if isinstance(prompt_details, dict) else {}
         output_details = usage.get("output_tokens_details")
         output_details = output_details if isinstance(output_details, dict) else {}
-        result.update({
-            "input_tokens": int(usage["input_tokens"]),
-            "output_tokens": int(usage["output_tokens"]),
-            "reasoning_tokens": int(output_details.get("reasoning_tokens") or 0),
-        })
+        # Some relays report cached input without a final output count. Keep
+        # each reported field, without inventing a zero for missing totals.
+        for field in ("input_tokens", "output_tokens"):
+            if usage.get(field) is not None:
+                result[field] = int(usage[field])
+        if "output_tokens" in result or output_details.get("reasoning_tokens") is not None:
+            result["reasoning_tokens"] = int(output_details.get("reasoning_tokens") or 0)
         sources = (input_details, prompt_details, usage)
+        # A single legacy Model Studio billing row can carry session cache
+        # details missing above. Never add a breakdown to its parent total.
+        breakdown = usage.get('x_details')
+        nested = {}
+        if isinstance(breakdown, list) and len(breakdown) == 1 and isinstance(breakdown[0], dict):
+            details = breakdown[0].get('prompt_tokens_details')
+            if isinstance(details, dict):
+                nested = details
 
         def count(*keys: str) -> int | None:
-            return read_cache_count(result, *(source.get(key) for source in sources for key in keys))
+            reported = [source[key] for source in sources for key in keys if source.get(key) is not None]
+            return read_cache_count(result, *(reported or [nested.get(key) for key in keys]))
 
         read = count("cached_tokens", "cached_input_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens")
         if read is not None:
@@ -1039,7 +1056,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         if miss is not None:
             result["uncached_input_tokens"] = miss
         total = count("cache_write_tokens", "cache_creation_input_tokens")
-        detail = next((details[key] for details in sources
+        detail = next((details[key] for details in (*sources, nested)
                        for key in ("cache_write_tokens_details", "cache_creation")
                        if isinstance(details.get(key), dict)), {})
         parts = {}
@@ -1174,7 +1191,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         input_items: list[dict[str, Any]] = []
         for message in messages:
             if message.response_items and not any(
-                isinstance(item, dict) and item.get("type") in {"lg_chat_extensions", "lg_anthropic_blocks"}
+                isinstance(item, dict) and item.get("type") in {"lg_chat_extensions", "lg_anthropic_blocks", "lg_gemini_parts"}
                 for item in message.response_items
             ):
                 if any(not isinstance(item, dict) for item in message.response_items):
@@ -1487,6 +1504,7 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
         with self._relay_lock:
             relay_developer = relay_key is not None and self._developer_relays.get(relay_key, 0) > monotonic()
         negotiated_roles = False
+        bailian = _is_aliyun_responses_endpoint(self.base_url)
         payload: dict[str, Any] = {
             "model": self.model_id,
             "stream": True,
@@ -1496,7 +1514,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             payload["input"] = legacy_prompt
         else:
             payload.update(self._response_chat_context(messages, relay_developer=relay_developer))
-            payload["include"] = ["reasoning.encrypted_content"]
+            if not bailian:
+                payload["include"] = ["reasoning.encrypted_content"]
         if tools:
             hosted = [t for t in tools if t.get("type") == "x_search"]
             if hosted and not (self._supports_x_search() and self.call_options and self.call_options.native_web_search
@@ -1525,7 +1544,8 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             if self.supports_video_input:
                 x_search["enable_video_understanding"] = True
             payload.setdefault("tools", []).append(x_search)
-        if self.actual_reasoning_effort is not None and self.thinking_mode != "off":
+        supports_summary = not bailian or self.model_id.casefold() == 'qwen4-max'
+        if supports_summary and self.actual_reasoning_effort is not None and self.thinking_mode != "off" and "think" not in payload:
             reasoning = payload.get("reasoning")
             if not isinstance(reasoning, dict):
                 reasoning = {}
@@ -1547,7 +1567,9 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                     commentary_chunks: list[str] = []
                     emitted_text = False
                     finished_call_ids: set[str] = set()
-                    citations = ResponseCitations()
+                    citations = ResponseCitations(collect_search_sources=bailian and bool(
+                        self.call_options and self.call_options.native_web_search
+                    ))
                     completed = False
                     try:
                         with self._agent_stream(client, "responses", payload) as response:
@@ -1576,6 +1598,12 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                     if isinstance(delta, str):
                                         commentary_chunks.append(delta)
                                     continue
+                                # Model Studio may send just status and usage in the last event.
+                                # Preserve portable history instead of replaying a partial output.
+                                if bailian and event_type == "response.completed" and (emitted_text or finished_call_ids):
+                                    final = event.get("response")
+                                    if isinstance(final, dict) and final.get("status") == "completed" and "output" not in final:
+                                        event = {**event, "response": {**final, "output": []}}
                                 if event_type == "response.completed" and not emitted_text:
                                     for final_delta in self._final_text_events(event):
                                         citations.observe(final_delta)
@@ -1613,7 +1641,9 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
                                                 "text_delta",
                                                 content=text_delta,
                                             )
-                                elif event_type == "response.reasoning_summary_text.delta":
+                                elif event_type == "response.reasoning_summary_text.delta" or (
+                                    bailian and event_type == "response.reasoning_text.delta"
+                                ):
                                     delta = event.get("delta")
                                     if isinstance(delta, str) and delta:
                                         for reasoning_delta in self._text_deltas(delta):
@@ -1760,26 +1790,17 @@ class OpenAIResponsesProvider(_StreamingHTTPProvider):
             "input": request_input,
             "store": False,
         }
-        if self.capabilities.get("supports_structured_output") is False:
-            schema_json = json.dumps(
-                wire_schema,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-            payload["input"] = (
-                f"{prompt}\n\nReturn exactly one valid JSON object matching the schema "
-                f"named {schema_name}. Do not use Markdown or add commentary. "
-                f"Every field must be present and valid. JSON Schema: {schema_json}"
-            )
+        # Model Studio nests the schema one level deeper than OpenAI. Its
+        # Chat-only JSON capabilities do not imply strict Responses support.
+        bailian = _is_aliyun_responses_endpoint(self.base_url)
+        native_schema = not bailian or self.model_id.casefold().startswith(('qwen3.8-', 'deepseek-v4-', 'glm-5'))
+        if self.capabilities.get("supports_structured_output") is False or not native_schema:
+            payload["input"] = _json_object_prompt(prompt, schema_name, wire_schema)
         else:
-            payload["text"] = {
-                "format": {
-                    "type": "json_schema",
-                    "name": schema_name,
-                    "strict": True,
-                    "schema": wire_schema,
-                }
-            }
+            config = {"name": schema_name, "strict": True, "schema": wire_schema}
+            if bailian:
+                config = {"json_schema": config}
+            payload["text"] = {"format": {"type": "json_schema", **config}}
         payload = self._apply_call_options(payload, responses=True)
         payload = self._apply_output_budget(payload, responses=True)
         response = self._post_json("responses", payload)
@@ -1813,6 +1834,9 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         # do not turn an otherwise capable Agent endpoint into a text-only
         # prompt path merely because its selected model has no vision flag.
         self.supports_structured_chat = supports_structured_chat
+        self.chat_tool_policy = openai_chat_tool_policy(self.base_url, self.model_id)
+        if self.chat_tool_policy == 'responses_only':
+            self.supports_agent_tools = False
         if structured_output_mode is None:
             structured_output_mode = "json_object"
         if structured_output_mode not in {"json_object", "json_schema"}:
@@ -2065,7 +2089,12 @@ class OpenAICompatibleChatProvider(_StreamingHTTPProvider):
         self.last_prompt_cache_diagnostics = None
         self._validate_media(messages)
         payload = self._chat_payload(messages, tools)
+        if tools and self.chat_tool_policy == 'responses_only':
+            raise ProviderResponseError("This OpenAI model requires Responses for function tools")
         payload = self._apply_call_options(payload, responses=False)
+        # This affects only the current request, never the next text-only turn.
+        if tools and self.chat_tool_policy == 'no_reasoning':
+            payload['reasoning_effort'] = 'none'
         tool_aggregates: dict[int, dict[str, Any]] = {}
         finish_reason: str | None = None
         completed = False
@@ -2310,23 +2339,14 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
             strategy = self.capabilities.get("chat_search_strategy")
             if strategy not in {"turbo", "max", "agent", "agent_max"}:
                 strategy = "turbo"
-            search_options: dict[str, Any] = {
-                "search_strategy": strategy,
-                # 返回搜索来源：响应 search_info.search_results 携带结果列表
-                # （index / title / url / site_name / icon）。
-                "enable_source": True,
-            }
-            # 角标标注（enable_citation）按官方文档仅 DashScope 协议支持，
-            # OpenAI 兼容协议不支持（角标需要 DashScope）。另外 agent /
-            # agent_max 策略（多模态模型）只支持返回搜索来源，其他联网搜索
-            # 功能不可用，因此仅对 turbo / max 策略下发角标参数。
-            if strategy in {"turbo", "max"}:
-                search_options["enable_citation"] = True
-                search_options["citation_format"] = str(
-                    self.capabilities.get("chat_search_citation_format")
-                    or "[ref_<number>]"
-                )
-            payload.setdefault("search_options", search_options)
+            # These snapshots support multi-step search only in fast mode.
+            if strategy == 'agent' and self.call_options.thinking_mode != 'off' and self.model_id.casefold() in {
+                'qwen3.7-max', 'qwen3.7-max-2026-05-20', 'qwen3.5-plus', 'qwen3.5-plus-2026-02-15',
+                'qwen3.5-flash', 'qwen3.5-flash-2026-02-23',
+            }:
+                strategy = 'turbo'
+            # Source lists and citation markers belong only to the native API.
+            payload.setdefault("search_options", {"search_strategy": strategy})
         # ``preserve_thinking`` only controls how reasoning state is carried
         # across turns.  Sending it during a fast call is contradictory to the
         # explicit ``enable_thinking=false`` override and can make DashScope
@@ -2342,192 +2362,6 @@ class QwenChatProvider(OpenAICompatibleChatProvider):
         ):
             payload["preserve_thinking"] = True
         return payload
-
-    # --- DashScope 原生协议通道（搜索来源 + 角标） --------------------------
-    # 官方协议差异表：返回搜索来源（enable_source）与角标标注（enable_citation）
-    # 仅 DashScope 原生协议支持；OpenAI 兼容协议（compatible-mode 与
-    # Responses）不返回 search_info。QwenChatProvider 的默认 base_url 是
-    # compatible-mode，因此在启用原生联网搜索（native_web_search）时切换到
-    # 原生 /api/v1/services/aigc/text-generation/generation 流式通道，从而
-    # 真正获得 search_info（URL 来源列表）与模型文本里的 [ref_N] 角标。
-
-    def _dashscope_native_base_url(self) -> str | None:
-        """Return the DashScope native API origin (scheme://host) or None."""
-        if not is_dashscope_origin(self.base_url):
-            return None
-        try:
-            parsed = urlsplit(self.base_url.strip())
-        except ValueError:
-            return None
-        host = parsed.hostname
-        if not host:
-            return None
-        return f"{parsed.scheme or 'https'}://{host}"
-
-    def _use_native_dashscope(self, messages: list[ProviderChatMessage]) -> bool:
-        if self.call_options is None or not self.call_options.native_web_search:
-            return False
-        if not is_dashscope_origin(self.base_url):
-            return False
-        # Native search is an optional transport optimization, not permission
-        # to discard a user's wire controls. Effort and state preservation use
-        # the compatible endpoint unless a native mapping is verified.
-        if self.preserve_thinking or (
-            self.call_options.actual_reasoning_effort is not None
-            and self.call_options.reasoning_parameter in {"reasoning_effort", "reasoning.effort", "thinking"}
-        ):
-            return False
-        # 原生工具调用使用参数化 tools（与 OpenAI 兼容结构不同）；Agent 回合
-        # 总是携带函数工具，保持兼容模式。多模态 content_parts 同样保持兼容。
-        if any(getattr(message, "content_parts", None) for message in messages):
-            return False
-        return True
-
-    def _native_dashscope_body(
-        self, messages: list[ProviderChatMessage]
-    ) -> dict[str, Any]:
-        wire_messages: list[dict[str, Any]] = []
-        for message in messages:
-            content = message.content
-            wire_messages.append(
-                {
-                    "role": message.role,
-                    "content": content if isinstance(content, str) else str(content),
-                }
-            )
-        # 复用兼容适配器的参数组装：enable_search / search_options（含
-        # enable_source、enable_citation、citation_format）/ enable_thinking。
-        wire = self._apply_call_options(
-            {"model": self.model_id, "messages": wire_messages, "stream": True},
-            responses=False,
-        )
-        wire = self._apply_output_budget(wire, responses=False)
-        if "reasoning_effort" in wire or "reasoning" in wire or "preserve_thinking" in wire:
-            raise ProviderResponseError(
-                "These thinking controls require the DashScope compatible endpoint"
-            )
-        search_options = wire.get("search_options")
-        parameters: dict[str, Any] = {
-            "enable_search": True,
-            "search_options": (
-                search_options
-                if isinstance(search_options, dict)
-                else {"enable_source": True}
-            ),
-            "result_format": "message",
-            "incremental_output": True,
-            "stream": True,
-        }
-        for key in ("enable_thinking", "thinking_budget", "max_tokens"):
-            if key in wire:
-                parameters[key] = wire[key]
-        return {
-            "model": self.model_id,
-            "input": {"messages": wire_messages},
-            "parameters": parameters,
-        }
-
-    def _usage_from_native_dashscope(self, usage: dict[str, Any]) -> None:
-        normalized = OpenAIResponsesProvider._usage_from_response({"usage": usage})
-        if "output_tokens_details" not in usage:
-            normalized.pop("reasoning_tokens", None)
-        if normalized:
-            self.last_usage = {**self.last_usage, **normalized}
-
-    def _stream_native_dashscope(
-        self, messages: list[ProviderChatMessage]
-    ) -> Iterable[ProviderStreamEvent]:
-        native_base = self._dashscope_native_base_url()
-        if native_base is None:
-            raise ProviderHTTPError("DashScope native base URL is unavailable")
-        body = self._native_dashscope_body(messages)
-        self._check_request_bytes(body)
-        completed = False
-        finish_reason: str | None = None
-        with self._client() as client:
-            with client.stream(
-                "POST",
-                f"{native_base}/api/v1/services/aigc/text-generation/generation",
-                json=body,
-                headers={"X-DashScope-SSE": "enable"},
-            ) as response:
-                self._raise_for_status(response)
-                self.last_request_id = response.headers.get("x-request-id")
-                for chunk in self._sse_events(response):
-                    if chunk is None:
-                        completed = True
-                        break
-                    if chunk.get("code") or chunk.get("message"):
-                        # 原生协议业务错误以 HTTP 200 + code/message 返回。
-                        raise ProviderHTTPError(
-                            self._chat_stream_error_message(chunk)
-                        )
-                    usage = chunk.get("usage")
-                    if isinstance(usage, dict):
-                        self._usage_from_native_dashscope(usage)
-                    output = chunk.get("output")
-                    if not isinstance(output, dict):
-                        continue
-                    search_info = output.get("search_info")
-                    if isinstance(search_info, dict):
-                        # 复用兼容适配器的来源提取（url/title/index 去重）。
-                        self._capture_chat_sources({"search_info": search_info})
-                        if self.last_sources:
-                            yield ProviderStreamEvent("web_activity", web_activity={
-                                "id": "hosted-search", "status": "completed", "operation": "search",
-                                "provider_label": "百炼", "provider_id": self.provider_id, "native": True,
-                            })
-                    choices = output.get("choices")
-                    if not isinstance(choices, list) or not choices:
-                        continue
-                    choice = choices[0]
-                    if not isinstance(choice, dict):
-                        continue
-                    raw_finish = choice.get("finish_reason")
-                    if isinstance(raw_finish, str) and raw_finish and raw_finish != "null":
-                        finish_reason = raw_finish
-                        completed = True
-                    message = choice.get("message")
-                    if not isinstance(message, dict):
-                        continue
-                    content = message.get("content")
-                    if isinstance(content, str) and content:
-                        for text_delta in self._text_deltas(content):
-                            yield ProviderStreamEvent("text_delta", content=text_delta)
-                    reasoning = message.get("reasoning_content")
-                    if isinstance(reasoning, str) and reasoning:
-                        for reasoning_delta in self._text_deltas(reasoning):
-                            yield ProviderStreamEvent(
-                                "reasoning_delta",
-                                content=reasoning_delta,
-                                reasoning_kind="summary",
-                            )
-        if not completed and not finish_reason:
-            raise ProviderHTTPError(
-                "DashScope native stream ended before completion"
-            )
-        yield ProviderStreamEvent("completed", finish_reason=finish_reason)
-
-    def stream_chat(
-        self,
-        messages: list[ProviderChatMessage],
-        *,
-        tools: list[dict[str, Any]] | None = None,
-    ) -> Iterable[ProviderStreamEvent]:
-        if tools is None and self._use_native_dashscope(messages):
-            self.last_usage = {}
-            self.last_request_id = None
-            self.last_sources = []
-            try:
-                yield from self._stream_native_dashscope(messages)
-            except httpx.TimeoutException as exc:
-                raise ProviderTimeoutError("DashScope native stream timed out") from exc
-            except httpx.HTTPError as exc:
-                raise ProviderHTTPError(
-                    f"DashScope native stream transport failed ({type(exc).__name__})"
-                ) from exc
-            return
-        yield from super().stream_chat(messages, tools=tools)
 
     def generate_json(
         self,

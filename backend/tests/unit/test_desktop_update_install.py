@@ -35,8 +35,10 @@ def bundle(path, portable, machine=0x8664):
 
 
 @pytest.mark.parametrize('portable,kind', [(True, 'zip'), (False, 'zip'), (False, 'exe')])
-@pytest.mark.parametrize('healthy', [True, False])
-def test_transaction_retains_data_and_rolls_back_failed_migration(tmp_path, monkeypatch, portable, kind, healthy):
+@pytest.mark.parametrize('outcome', ['healthy', 'before_publish', 'after_publish'])
+def test_transaction_retains_data_and_rolls_back_failed_migration(tmp_path, monkeypatch, portable, kind, outcome):
+    from app.core.sqlite_layout import convert, inspect_layout
+    healthy = outcome == 'healthy'
     root = tmp_path / ('portable' if portable else 'program')
     profile = root / 'LearnGraphData' if portable else tmp_path / 'profile'
     profile.mkdir(parents=True)
@@ -74,9 +76,19 @@ def test_transaction_retains_data_and_rolls_back_failed_migration(tmp_path, monk
     def launch(target):
         calls.append(target)
         if len(calls) == 1:
-            with closing(sqlite3.connect(profile / 'learngraph.db')) as db:
-                db.execute('pragma user_version=2')
-                db.commit()
+            def prepare(staged, *_):
+                with closing(sqlite3.connect(staged)) as db:
+                    db.execute('pragma user_version=2')
+                    db.commit()
+                if outcome == 'before_publish':
+                    raise OSError('injected migration failure')
+            if outcome == 'before_publish':
+                with pytest.raises(OSError, match='injected'):
+                    convert(profile / 'learngraph.db', prepare)
+            else:
+                convert(profile / 'learngraph.db', prepare)
+                with closing(sqlite3.connect(profile / 'learngraph.db')) as db, db:
+                    db.execute("insert into sentinel values ('new conversation')")
             if healthy:
                 (profile / 'startup.log').write_text('workspace visible\n')
         return NS(poll=lambda: None if healthy or len(calls) > 1 else 1)
@@ -92,22 +104,32 @@ def test_transaction_retains_data_and_rolls_back_failed_migration(tmp_path, monk
         assert (root / 'learngraph.exe').read_bytes().endswith(b'new')
         assert not (root / 'desktop-host/stale.txt').exists()
         assert (job / 'completed').is_file()
-        assert list((profile / 'update-backups').glob('*.db'))
+    elif outcome == 'after_publish':
+        with pytest.raises(RuntimeError, match='Database upgraded'):
+            install.main()
+        assert (root / 'learngraph.exe').read_bytes().endswith(b'new')
+        assert len(calls) == 1
     else:
         with pytest.raises(RuntimeError, match='failed to start'):
             install.main()
         assert (root / 'learngraph.exe').read_bytes().endswith(b'old')
         assert (root / 'desktop-host/stale.txt').read_text() == 'old-only'
         assert len(calls) == 2
+    published = outcome != 'before_publish'
+    assert bool(inspect_layout(profile / 'learngraph.db')) == published
+    assert not list((profile / 'update-backups').glob('*.db'))
+    assert not (job / 'before.db').exists()
+    assert (profile / 'learngraph.db.shards' / 'original.db').exists() == published
     with closing(sqlite3.connect(profile / 'learngraph.db')) as db:
         assert db.execute('select value from sentinel').fetchone() == ('keep conversation',)
-        assert db.execute('pragma user_version').fetchone() == (2 if healthy else 1,)
+        assert db.execute('pragma user_version').fetchone() == (2 if published else 1,)
+        assert db.execute('select count(*) from sentinel').fetchone() == (2 if published else 1,)
     assert (profile / 'attachment.txt').read_text() == 'keep attachment'
     if portable:
         assert (root / 'custom.txt').read_text() == 'user file'
     elif healthy:
         assert registry[-1] == '0.8.0'
-    elif kind == 'exe':
+    elif kind == 'exe' and not published:
         assert registry[-1] == '0.7.0'
 
 

@@ -403,7 +403,7 @@ def _parse_pptx(payload: bytes) -> ParsedDocument:
             )
             if text:
                 chunks.append(ParsedChunk(f"slide:{slide_number}", text))
-        return _document("ooxml_pptx", chunks)
+        return _document("ooxml_pptx", chunks, metadata={"page_count": len(slide_names)})
     finally:
         archive.close()
 

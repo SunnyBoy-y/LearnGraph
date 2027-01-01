@@ -374,8 +374,17 @@ do_update() {
   scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance reserve --owner "shell-${STAMP}" >/dev/null || die "数据库维护正在执行"
   trap 'release_update_reservation' EXIT
   database_status="$(scoped_exec "$app_container" learngraph-entrypoint python -m app.services.database_maintenance status)" || die "无法确认当前主库"
+  local old_layout new_layout layout_upgrade=0
   if printf '%s' "$database_status" | grep -q '"engine": "postgresql"'; then
     [ "$(docker image inspect --format '{{index .Config.Labels "io.learngraph.primary-database"}}' "$target_id")" = "sqlite-postgresql-v1" ] || die "目标镜像不支持 PostgreSQL，禁止回退 SQLite"
+  else
+    old_layout="$(docker image inspect --format '{{index .Config.Labels "io.learngraph.sqlite-layout"}}' "$old_id")" || die "无法核验旧镜像的 SQLite 布局"
+    new_layout="$(docker image inspect --format '{{index .Config.Labels "io.learngraph.sqlite-layout"}}' "$target_id")" || die "无法核验目标镜像的 SQLite 布局"
+    if [ "$old_layout" != "$new_layout" ]; then
+      { [ -z "$old_layout" ] || [ "$old_layout" = '<no value>' ]; } && [ "$new_layout" = shards-v1 ] || die "禁止回退到不兼容的 SQLite 布局"
+      layout_upgrade=1
+      say "首次转换 SQLite 分库；切换后旧镜像不得直接打开该数据卷"
+    fi
   fi
   if [ "$scope" = none ]; then
     say "使用数据库事务与程序版本回退，不创建整库或数据卷副本"
@@ -388,6 +397,7 @@ do_update() {
 
   say "替换容器（停机窗口开始）..."
   if ! LEARNGRAPH_IMAGE="$target_id" docker compose "${COMPOSE_FILES[@]}" up -d --no-deps --no-build "${BUSINESS_SERVICES[@]}"; then
+    [ "$layout_upgrade" = 0 ] || die "分库升级未完成；请检查新镜像启动日志，并使用新版本续传，禁止直接回退旧镜像"
     warn "容器替换失败，恢复原业务镜像"
     rollback_business "$old_id" "$database_status"
     die "升级未完成，原服务版本已通过健康检查；数据库保留在原数据卷"
@@ -424,6 +434,7 @@ do_update() {
   if [ -n "$ok" ]; then
     say "✅ 升级成功，新版本: $(current_version)"
   else
+    [ "$layout_upgrade" = 0 ] || die "尚未通过健康检查；分库可能仍在迁移，请检查空间及启动日志，不自动切回旧镜像"
     warn "⚠️ 健康检查未通过，自动回滚到旧镜像 ..."
     rollback_business "$old_id" "$database_status"
     die "升级失败，原服务版本已通过健康检查；数据库保留在原数据卷"

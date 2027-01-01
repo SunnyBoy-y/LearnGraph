@@ -125,6 +125,35 @@ def test_memory_v2_search_validation(client, register_user, auth_headers):
     assert r.status_code == 200, r.text
 
 
+def test_v2_search_and_preview_respect_live_authorization(client, register_user, auth_headers):
+    token, ws, *_ = register_user()
+    headers = auth_headers(token, ws)
+    path = "/api/v1/memory"
+    def post(route, data):
+        return client.post(path+route, headers=headers, json=data)
+
+    raw = post("/events", {"event_type": "memory.atom_created", "aggregate_type": "memory_atom",
+        "aggregate_id": "bypass", "idempotency_key": "test-raw-memory", "payload": {
+            "memory_id": "bypass", "title": "主键", "content": "未经准入的主键"}})
+    assert raw.status_code == 409
+    created = post("", {"title": "主键", "content": "主键是唯一标识。"})
+    assert created.status_code in (200, 201)
+    key = created.json()["id"]
+    for patch, visible in [({}, False), ({"workspace_enabled": True}, True), ({"workspace_recall_enabled": False}, False)]:
+        if patch:
+            response = client.put(path+"/policy", headers=headers, json=patch)
+            assert response.status_code == 200, response.text
+        search = post("/search", {"query": "主键"})
+        preview = post("/context/build", {"query": "主键"})
+        assert search.status_code == preview.status_code == 200
+        assert [r["target_id"] for r in search.json()["candidates"]] == ([key] if visible else [])
+        assert [r["target_id"] for r in preview.json()["injected_memories"]] == ([key] if visible else [])
+        if not visible:
+            assert not preview.json()["provider_messages"]
+    manifest = post("/export/events", {})
+    assert manifest.status_code == 200 and manifest.json()["event_envelopes"]
+
+
 def test_memory_architecture_status(client, register_user, auth_headers):
     token, ws, _, _ = register_user()
     r = client.get(
@@ -340,6 +369,68 @@ def test_memory_correct_feedback_promotes_inferred_and_clears_disputed_http(
     assert after_replace.status_code == 200, after_replace.text
     assert after_replace.json()["assertion_type"] == "explicit"
     assert after_replace.json()["lifecycle_status"] == "active"
+    from sqlalchemy import select
+    from app.core.database import SessionLocal
+    from app.domain.memory_event_models import MemoryDecision
+    from app.domain.models import MemoryEvidence, MemoryRecord
+    with SessionLocal() as db:
+        for key, fields in [(memory_id, {"content"}), (second_id, {"content", "title"})]:
+            record = db.get(MemoryRecord, key)
+            decision = db.scalar(select(MemoryDecision).where(MemoryDecision.record_id == key,
+                MemoryDecision.revision == record.revision, MemoryDecision.lifecycle == "active"))
+            assert decision.decision_by == "human" and decision.decision == "ACCEPT"
+            assert set(decision.attributes["action"]["edited_fields"]) == fields
+            assert decision.attributes["action"]["original_version"] == 1
+            evidence = db.scalar(select(MemoryEvidence).where(MemoryEvidence.id.in_(record.evidence_ids),
+                MemoryEvidence.source_kind == "user_memory_edit"))
+            assert evidence.authorship == "user" and evidence.content_hash == record.content_hash
+
+
+def test_feedback_never_turns_a_project_limit_into_a_workspace_share(client, register_user, auth_headers):
+    from sqlalchemy import select
+    from app.core.database import SessionLocal
+    from app.domain.models import ChatSession, MemoryRecord, Project, Workspace
+    from app.domain.memory_event_models import MemoryScopeContext, MemorySearchDocument
+    from app.services.memory_governance import Owner, read_fence
+    from app.services.memory_retrieval import MemoryHybridRetriever
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    assert client.put("/api/v1/memory/policy", headers=headers, json={"workspace_enabled": True}).status_code == 200
+    with SessionLocal() as db:
+        workspace = db.get(Workspace, ws)
+        actor, tenant = workspace.owner_user_id, workspace.tenant_id
+        project = Project(workspace_id=ws, title="restricted")
+        db.add(project)
+        db.flush()
+        session = ChatSession(workspace_id=ws, title="private", project_id=project.id, memory_enabled=True)
+        db.add(session)
+        db.commit()
+        pid, sid = project.id, session.id
+    created = client.post("/api/v1/memory", headers=headers, json={"title": "课题", "content": "我的课题名称是日晷。",
+                           "namespace": "session", "session_id": sid})
+    assert created.status_code in (200, 201), created.text
+    key = created.json()["id"]
+    owner = Owner(tenant, ws, actor)
+    with SessionLocal() as db:
+        before = read_fence(db, owner, sid)
+    path = f"/api/v1/memory/{key}/feedback"
+    invalid = client.post(path, headers=headers, json={"feedback_type": "project_only", "payload": {"project_id": "other"}})
+    assert invalid.status_code == 422
+    for kind in ["project_only", "deny_child", "durable"]:
+        response = client.post(path, headers=headers, json={"feedback_type": kind})
+        assert response.status_code == 200, response.text
+    with SessionLocal() as db:
+        assert before and read_fence(db, owner, sid) != before
+        record = db.get(MemoryRecord, key)
+        doc = db.scalar(select(MemorySearchDocument).where(MemorySearchDocument.target_id == key))
+        assert record.project_id == doc.project_id == pid and record.decay_policy == "NONE"
+        assert record.subject_user_id == doc.subject_user_id == actor
+        def recall(who=actor, agent="main_agent", project_id=pid):
+            scope = MemoryScopeContext(tenant, who, ws, project_id=project_id, conversation_id=sid, agent_id=agent)
+            return [c.target_id for c in MemoryHybridRetriever(db).search(scope, "我的课题名称是什么？").candidates]
+        assert key in recall()
+        assert key not in recall("someone-else") and key not in recall(agent="child")
+        assert key not in recall(project_id="unrelated")
 
 
 def test_memory_policy_auto_confirm_all_http(client, register_user, auth_headers):
@@ -358,7 +449,7 @@ def test_memory_policy_auto_confirm_all_http(client, register_user, auth_headers
     assert enabled.status_code == 200, enabled.text
     assert enabled.json()["auto_confirm_all"] is True
 
-    # Low-confidence draft with auto_commit=False auto-commits as explicit active memory
+    # A policy decision must not manufacture a human endorsement.
     draft = client.post(
         "/api/v1/memory/drafts",
         headers=headers,
@@ -379,17 +470,18 @@ def test_memory_policy_auto_confirm_all_http(client, register_user, auth_headers
         f"/api/v1/memory/{draft_body['result_memory_id']}", headers=headers
     )
     assert committed_mem.status_code == 200, committed_mem.text
-    assert committed_mem.json()["assertion_type"] == "explicit"
+    assert committed_mem.json()["assertion_type"] == "inferred"
+    assert committed_mem.json()["structured_payload"]["governance"]["decision_by"] == "policy"
     assert committed_mem.json()["lifecycle_status"] == "active"
 
-    # Direct ai_inferred memory creation is also marked explicit when auto_confirm_all is on
+    # Inference stays separate from explicit statements even in automatic mode.
     inferred = client.post(
         "/api/v1/memory",
         headers=headers,
         json={"title": "Inferred note", "content": "Studies at night", "source": "ai_inferred"},
     )
     assert inferred.status_code in (200, 201), inferred.text
-    assert inferred.json()["assertion_type"] == "explicit"
+    assert inferred.json()["assertion_type"] == "inferred"
     assert inferred.json()["lifecycle_status"] == "active"
 
     # Disabling auto_confirm_all restores default pending/inferred behavior

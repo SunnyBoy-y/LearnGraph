@@ -1,7 +1,7 @@
-"""Unit tests for the process-wide SQLite single-writer gate (P2-W1).
+"""Unit tests for the per-file SQLite single-writer gate (P2-W1).
 
 The gate turns random SQLite busy-waits into a bounded, fair in-process queue:
-the process-global RLock is held from the first write statement of a
+the file's RLock is held from the first write statement of a
 transaction until its commit/rollback. These tests verify, against a real
 SQLite file with WAL, that:
 
@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import create_engine, event as sa_event, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from app.core.database import (
@@ -45,22 +45,23 @@ def engine(tmp_path):
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.close()
 
+    # Production installs the gate before dialect initialization and its
+    # initial DBAPI rollback, not just on an already warmed pool.
+    install_sqlite_write_gate(engine)
     with engine.begin() as conn:
         conn.execute(
             text("CREATE TABLE gate_rows (id INTEGER PRIMARY KEY, value TEXT)")
         )
-    install_sqlite_write_gate(engine)
     reset_sqlite_metrics()
     yield engine
     engine.dispose()
-    # Other background writers can briefly own the process-wide gate. Bound
-    # the wait, and reject a hold owned by this thread before reentering it.
-    assert _SQLITE_WRITE_LOCK.owner_thread_id() != threading.get_ident(), (
+    gate = engine._lg_sqlite_write_gate
+    assert gate.owner_thread_id() != threading.get_ident(), (
         "test thread still owns the write gate after engine dispose"
     )
-    gate_free = _SQLITE_WRITE_LOCK.acquire(timeout=5)
+    gate_free = gate.acquire(timeout=5)
     if gate_free:
-        _SQLITE_WRITE_LOCK.release()
+        gate.release()
     assert gate_free, "write gate leaked after engine dispose"
 
 
@@ -117,10 +118,61 @@ def test_gate_released_after_commit(engine) -> None:
             db.execute(text("INSERT INTO gate_rows (value) VALUES (:v)"), {"v": f"a{i}"})
             db.commit()
     # After commit the gate must be free (the next writer acquires immediately).
-    acquired = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+    acquired = engine._lg_sqlite_write_gate.acquire(blocking=False)
     if acquired:
-        _SQLITE_WRITE_LOCK.release()
+        engine._lg_sqlite_write_gate.release()
     assert acquired, "gate still held after commit"
+
+
+@pytest.mark.parametrize('finish', ['commit', 'rollback'])
+def test_gate_covers_driver_transaction_boundary(engine, finish):
+    """Observe SQLite itself, not SQLAlchemy's earlier transaction signal."""
+    owners = []
+    with engine.connect() as conn:
+        driver = conn.connection.driver_connection
+        conn.exec_driver_sql("INSERT INTO gate_rows (value) VALUES ('boundary')")
+
+        def observe(sql):
+            if sql.strip().upper() == finish.upper():
+                owners.append(engine._lg_sqlite_write_gate.owner_thread_id())
+
+        driver.set_trace_callback(observe)
+        try:
+            getattr(conn, finish)()
+        finally:
+            driver.set_trace_callback(None)
+        assert owners == [threading.get_ident()]
+        # A checked-out connection must not retain the gate until pool checkin.
+        assert engine._lg_sqlite_write_gate.owner_thread_id() != threading.get_ident()
+        assert conn.exec_driver_sql('SELECT count(*) FROM gate_rows').scalar_one() == (finish == 'commit')
+
+
+@pytest.mark.parametrize('explicit_rollback', [True, False])
+def test_deferred_constraint_failure_releases_after_cleanup(engine, explicit_rollback):
+    with engine.begin() as conn:
+        conn.exec_driver_sql('CREATE TABLE children (parent INTEGER REFERENCES gate_rows(id) DEFERRABLE INITIALLY DEFERRED)')
+    with engine.connect() as conn:
+        conn.exec_driver_sql('INSERT INTO children VALUES (42)')
+        with pytest.raises(IntegrityError):
+            conn.commit()
+        if conn.connection.driver_connection.in_transaction:
+            assert engine._lg_sqlite_write_gate.owner_thread_id() == threading.get_ident()
+        if explicit_rollback:
+            conn.rollback()
+    assert engine._lg_sqlite_write_gate.owner_thread_id() != threading.get_ident()
+    with engine.begin() as conn:
+        assert conn.exec_driver_sql('SELECT count(*) FROM children').scalar_one() == 0
+        conn.exec_driver_sql("INSERT INTO gate_rows (value) VALUES ('after failed commit')")
+
+
+def test_invalidation_releases_exactly_one_write_hold(engine):
+    with engine.connect() as conn:
+        conn.exec_driver_sql("INSERT INTO gate_rows (value) VALUES ('invalidated')")
+        conn.invalidate()
+    assert engine._lg_sqlite_write_gate.owner_thread_id() != threading.get_ident()
+    with engine.begin() as conn:
+        assert conn.exec_driver_sql('SELECT count(*) FROM gate_rows').scalar_one() == 0
+    assert snapshot_sqlite_metrics()['release_failures'] == 0
 
 
 def test_reentrant_gate_releases_every_hold(engine) -> None:
@@ -201,9 +253,9 @@ def test_rollback_releases_gate(engine) -> None:
     db.execute(text("INSERT INTO gate_rows (value) VALUES ('rollback-me')"))
     db.rollback()
     db.close()
-    acquired = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+    acquired = engine._lg_sqlite_write_gate.acquire(blocking=False)
     if acquired:
-        _SQLITE_WRITE_LOCK.release()
+        engine._lg_sqlite_write_gate.release()
     assert acquired, "gate still held after rollback"
     with factory() as db2:
         db2.execute(text("INSERT INTO gate_rows (value) VALUES ('after')"))
@@ -250,12 +302,36 @@ def test_cross_thread_commit_does_not_leak(engine) -> None:
 
     # Gate must be free — a leaked gate would make the next writer block 30s
     # and the probe below would fail.
-    acquired = _SQLITE_WRITE_LOCK.acquire(blocking=False)
+    acquired = engine._lg_sqlite_write_gate.acquire(blocking=False)
     if acquired:
-        _SQLITE_WRITE_LOCK.release()
+        engine._lg_sqlite_write_gate.release()
     assert acquired, "gate still held after cross-thread commit"
     # Cross-thread release is the DESIGNED path now, not a failure.
     assert _release_failures() == before
+
+
+def test_two_pools_share_a_gate_only_for_the_same_file(engine, tmp_path):
+    alias = create_engine(engine.url)
+    independent = create_engine(f"sqlite:///{(tmp_path / 'other.db').as_posix()}")
+    try:
+        for other in (alias, independent):
+            install_sqlite_write_gate(other)
+        assert alias._lg_sqlite_write_gate is engine._lg_sqlite_write_gate
+        assert independent._lg_sqlite_write_gate is not engine._lg_sqlite_write_gate
+
+        def create_unrelated_table():
+            with independent.begin() as db:
+                db.exec_driver_sql('CREATE TABLE independent(id INTEGER PRIMARY KEY)')
+                db.exec_driver_sql('INSERT INTO independent VALUES(1)')
+
+        with ThreadPoolExecutor(1) as pool, engine.begin() as db:
+            db.exec_driver_sql("INSERT INTO gate_rows(value) VALUES('held')")
+            pool.submit(create_unrelated_table).result(timeout=5)
+            assert pool.submit(alias._lg_sqlite_write_gate.acquire, False).result(timeout=5) is False
+        assert independent._lg_sqlite_write_gate.owner_thread_id() is None
+    finally:
+        independent.dispose()
+        alias.dispose()
 
 
 def test_watchdog_force_resets_stranded_hold(engine) -> None:

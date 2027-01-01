@@ -31,7 +31,8 @@ def recover_copy(source: Path, destination: Path, state: Path) -> int:
             original.execute('BEGIN')
             original.execute('SELECT count(*) FROM sqlite_master').fetchone()
             try:
-                original.backup(db, pages=2048)
+                from app.core.sqlite_shards import backup_into
+                backup_into(original, db, source, pages=2048)
             finally:
                 original.rollback()
             db.execute('PRAGMA journal_mode=DELETE')

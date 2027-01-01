@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import base64
-import json
-import zlib
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -10,6 +7,8 @@ from uuid import uuid4
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator, Text as SAText
+
+from app.core.replay_codec import StreamReplayJSON
 
 
 class LenientJSON(TypeDecorator):
@@ -319,6 +318,31 @@ class GraphEdge(Base, TimestampMixin, WorkspaceScopedMixin):
     source_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id"))
     target_node_id: Mapped[str] = mapped_column(ForeignKey("graph_nodes.id"))
     relation: Mapped[str] = mapped_column(String(80), default="prerequisite")
+
+
+class GraphRelationEvidence(Base, TimestampMixin, WorkspaceScopedMixin):
+    """Evidence belongs to a live edge, not the chat that proposed it."""
+
+    __tablename__ = "graph_relation_evidence"
+    edge_id: Mapped[str] = mapped_column(ForeignKey("graph_edges.id", ondelete="CASCADE"), primary_key=True)
+    judgement: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class GraphDraftPage(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "graph_draft_pages"
+    change_set_id: Mapped[str] = mapped_column(ForeignKey("graph_change_sets.id", ondelete="CASCADE"), primary_key=True)
+    page: Mapped[int] = mapped_column(Integer, primary_key=True)
+    changes: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class KnowledgeScan(Base, TimestampMixin, WorkspaceScopedMixin):
+    __tablename__ = "knowledge_scans"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    actor_id: Mapped[str] = mapped_column(String(64), index=True)
+    scope: Mapped[dict[str, Any]] = mapped_column(JSON)
+    cursor: Mapped[int] = mapped_column(Integer, default=0)
+    complete: Mapped[bool] = mapped_column(default=False)
+    observations: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
 
 
 class GraphNodeMerge(Base, TimestampMixin, WorkspaceScopedMixin):
@@ -780,38 +804,6 @@ class MessagePartRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     content: Mapped[str] = mapped_column(Text, default="")
     data: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-
-
-class StreamReplayJSON(TypeDecorator):
-    """Compress large replay snapshots only. Legacy JSON rows remain directly readable."""
-
-    impl = JSON
-    cache_ok = True
-    marker = "_lg_event_zlib_v1"
-    max_bytes = 16 * 1024 * 1024
-
-    def process_bind_param(self, value, dialect):
-        if dialect.name != "sqlite" or not isinstance(value, dict):
-            return value
-        # Most records are small, frequent deltas. Skip a second JSON encoding for them.
-        if "answer_parts" not in value and "provider_trace" not in value and not (
-            isinstance(value.get("part"), dict) and "content" in value["part"]
-        ):
-            return value
-        raw = json.dumps(value, separators=(",", ":")).encode()
-        if not 8192 <= len(raw) <= self.max_bytes:
-            return value
-        packed = base64.b64encode(zlib.compress(raw, 1)).decode("ascii")
-        return {self.marker: packed} if len(packed) < len(raw) * 0.8 else value
-
-    def process_result_value(self, value, dialect):
-        if not isinstance(value, dict) or set(value) != {self.marker}:
-            return value
-        decoder = zlib.decompressobj()
-        raw = decoder.decompress(base64.b64decode(value[self.marker], validate=True), self.max_bytes + 1)
-        if not decoder.eof or decoder.unused_data or len(raw) > self.max_bytes:
-            raise ValueError("Invalid compressed stream snapshot")
-        return json.loads(raw)
 
 
 class MessageStreamEvent(Base, WorkspaceScopedMixin):
@@ -1982,6 +1974,17 @@ class MemoryProfileSnapshot(Base, TimestampMixin, WorkspaceScopedMixin):
     stale_reason: Mapped[str] = mapped_column(String(240), default="")
 
 
+class MemoryLearningPause(Base, WorkspaceScopedMixin):
+    """Excluded source intervals. A null session applies to the entire workspace."""
+
+    __tablename__ = "memory_learning_pauses"
+    __table_args__ = (Index("ix_memory_pause_scope", "workspace_id", "session_id", "until"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class MemoryDraft(Base, TimestampMixin, WorkspaceScopedMixin):
     """Buffered memory mutation proposed by agents or users before commit.
 
@@ -1991,6 +1994,7 @@ class MemoryDraft(Base, TimestampMixin, WorkspaceScopedMixin):
 
     __tablename__ = "memory_drafts"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    subject_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     operation: Mapped[str] = mapped_column(String(24), default="CREATE", index=True)
     status: Mapped[str] = mapped_column(String(24), default="PENDING", index=True)
     memory_type: Mapped[str] = mapped_column(String(64), default="semantic_memory")
@@ -3144,6 +3148,9 @@ class BudgetAlert(Base, TimestampMixin, WorkspaceScopedMixin):
 
 class UsageEvent(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "usage_events"
+    __table_args__ = (
+        Index("ix_usage_workspace_currency_time", "workspace_id", "currency", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     provider_id: Mapped[str] = mapped_column(String(80))
     model_id: Mapped[str] = mapped_column(String(160))

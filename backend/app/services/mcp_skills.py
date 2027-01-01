@@ -88,6 +88,16 @@ from app.repositories.extensions import (
     SkillRepository,
 )
 from app.services import desktop_platform
+from app.services.agent_tool_schemas import capability as capability_schemas
+from app.services.agent_tool_schemas.capability import (
+    CAPABILITY_ACTIVATE_FUNCTION_NAME,
+    CAPABILITY_ACTIVATE_MAX_IDS,
+    CAPABILITY_FAMILIES,
+    CAPABILITY_KINDS,
+    CAPABILITY_SEARCH_FUNCTION_NAME,
+    CAPABILITY_SEARCH_MAX_QUERY_CHARS,
+    CAPABILITY_SEARCH_MAX_RESULTS,
+)
 from app.services.agent_tool_schemas.builtin import (
     BUILTIN_TOOL_DESCRIPTION_ZH,
     BUILTIN_TOOL_PERMISSIONS,
@@ -149,21 +159,7 @@ SKILL_MAX_RESULT_BYTES = 256 * 1024
 # per-skill names are always exactly ``lg_skill_`` + 20 hex chars).
 SKILL_READ_FUNCTION_NAME = "lg_skill_read"
 SKILL_READ_MAX_CONTENT_CHARS = 48_000
-# Always-available Agent discovery tools (progressive disclosure).
-CAPABILITY_SEARCH_FUNCTION_NAME = "lg_capability_search"
-CAPABILITY_ACTIVATE_FUNCTION_NAME = "lg_capability_activate"
-CAPABILITY_SEARCH_MAX_QUERY_CHARS = 500
-CAPABILITY_SEARCH_MAX_RESULTS = 8
-CAPABILITY_ACTIVATE_MAX_IDS = 4
 CAPABILITY_ACTIVATE_MAX_SKILL_CONTRACT_CHARS = 32_000
-CAPABILITY_FAMILIES = ("skill", "mcp", "builtin_extension", "runtime")
-CAPABILITY_KINDS = (
-    "builtin_tool",
-    "skill_package",
-    "declarative_skill",
-    "mcp_server",
-    "mcp_tool",
-)
 
 
 def _canonical_bytes(value: Any) -> bytes:
@@ -443,112 +439,9 @@ class MCPAndSkillService:
                 result.append(tool)
         return result
 
-    @staticmethod
-    def _capability_search_tool_definition() -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": CAPABILITY_SEARCH_FUNCTION_NAME,
-                "description": (
-                    "Search the LearnGraph capability catalog to discover tools, Agent "
-                    "Skills, and MCP capabilities authorized for this workspace. Use this "
-                    "when the current tool list does not obviously cover the task before "
-                    "assuming a capability is unavailable. Returns compact descriptors "
-                    "(names, purpose, when-to-use, activation requirement) — never full "
-                    "schemas, full Skill instructions, or secrets. Supports Chinese "
-                    "task phrases and approximate tool names. Resident tools are also "
-                    "searchable: call them directly when activation_required is false. "
-                    "For MCP use family=mcp and query by service or tool name. The host "
-                    "supplies saved credentials; never ask for them as tool arguments. "
-                    "If nothing matches, retry with shorter task keywords before "
-                    "concluding the capability is unavailable. Discovery is not "
-                    "authorization: activating a capability never grants permissions, and "
-                    "the host still enforces them at execution."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": CAPABILITY_SEARCH_MAX_QUERY_CHARS,
-                            "description": (
-                                "What you are trying to do, in natural language (Chinese or "
-                                "English), e.g. '轮换 Provider 密钥' or 'schedule review'."
-                            ),
-                        },
-                        "family": {
-                            "type": "string",
-                            "enum": list(CAPABILITY_FAMILIES),
-                            "description": "Optional category filter: skill, mcp, builtin_extension.",
-                        },
-                        "kinds": {
-                            "type": "array",
-                            "items": {"type": "string", "enum": list(CAPABILITY_KINDS)},
-                            "description": (
-                                "Optional kind filter: skill_package, declarative_skill, "
-                                "mcp_server, mcp_tool, builtin_tool."
-                            ),
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": CAPABILITY_SEARCH_MAX_RESULTS,
-                        },
-                    },
-                    "additionalProperties": False,
-                },
-            },
-        }
+    _capability_search_tool_definition = staticmethod(capability_schemas.search_definition)
 
-    @staticmethod
-    def _capability_activate_tool_definition() -> dict[str, Any]:
-        return {
-            "type": "function",
-            "function": {
-                "name": CAPABILITY_ACTIVATE_FUNCTION_NAME,
-                "description": (
-                    "Activate one or more catalog capabilities for this Agent turn. Tool "
-                    "schemas become available on the next model round; Agent Skill package "
-                    "contracts are returned immediately in this tool result. Call "
-                    "capability_search first to obtain capability_ids. "
-                    "Activation is per-turn only: it never grants durable permissions, never "
-                    "enables a server or Skill, never refreshes MCP snapshots, and cannot "
-                    "bypass host authorization."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "capability_ids": {
-                            "type": "array",
-                            "items": {"type": "string"},
-                            "minItems": 1,
-                            "maxItems": CAPABILITY_ACTIVATE_MAX_IDS,
-                            "description": (
-                                "capability_id values from capability_search, e.g. "
-                                "'skill:graph-generation' or 'mcp:github'."
-                            ),
-                        },
-                        "families": {
-                            "type": "array",
-                            "items": {"type": "string", "enum": list(CAPABILITY_FAMILIES)},
-                            "minItems": 1,
-                            "maxItems": len(CAPABILITY_FAMILIES),
-                            "description": (
-                                "Optional: activate eligible callable schemas in a family "
-                                "(skill, mcp, builtin_extension). File-package Skill contracts "
-                                "still require an exact capability_id to bound result size."
-                            ),
-                        },
-                    },
-                    "anyOf": [
-                        {"required": ["capability_ids"]},
-                        {"required": ["families"]},
-                    ],
-                    "additionalProperties": False,
-                },
-            },
-        }
+    _capability_activate_tool_definition = staticmethod(capability_schemas.activate_definition)
 
     @staticmethod
     def _skill_activated(

@@ -215,6 +215,13 @@ def guarded_session_job(kind):
                     retry_unknown=False):
             from app.domain.models import MemoryExtractionState, ContextSummary, Message, ChatSession
             from app.services.memory_enhancement import _new_messages_since, load_enhancement_config
+            if kind == 'summarization':
+                from app.services.memory_history import LearningMessageAccess
+                from app.services.memory_safety import permitted_message_time
+                subject = workspace.owner_user_id if not actor_id or actor_id.startswith('system:') else actor_id
+                access = LearningMessageAccess(db, workspace, subject, session_id)
+                if not access.scope:
+                    return {'status': 'policy_disabled'}
             state = db.scalar(select(MemoryExtractionState).where(
                 MemoryExtractionState.workspace_id == workspace.id, MemoryExtractionState.session_id == session_id))
             if kind == 'extraction' and force and retry_unknown:
@@ -252,10 +259,10 @@ def guarded_session_job(kind):
             else:
                 latest = db.scalar(select(ContextSummary).where(
                     ContextSummary.workspace_id == workspace.id, ContextSummary.session_id == session_id,
-                    ContextSummary.kind.in_(('model', 'background'))).order_by(ContextSummary.version.desc()).limit(1))
+                    ContextSummary.kind == 'background').order_by(ContextSummary.version.desc()).limit(1))
                 # Success changes version; failures cannot reset on each appended turn.
-                first = db.execute(select(Message.id, Message.content).where(Message.workspace_id == workspace.id,
-                    Message.session_id == session_id, Message.status == 'completed')
+                first = db.execute(select(Message.id, Message.version).where(Message.workspace_id == workspace.id,
+                    Message.session_id == session_id, Message.status == 'completed', permitted_message_time())
                     .order_by(Message.created_at, Message.id).limit(1)).first()
                 # The summary lease remains session-wide. A cheap source stamp
                 # is also kept for successful no-op sweeps; a new message,
@@ -263,12 +270,12 @@ def guarded_session_job(kind):
                 from sqlalchemy import func
                 stamp = db.execute(select(func.count(Message.id), func.max(Message.updated_at)).where(
                     Message.workspace_id == workspace.id, Message.session_id == session_id,
-                    Message.role.in_(['user', 'assistant']), Message.status == 'completed',
+                    Message.role.in_(['user', 'assistant']), Message.status == 'completed', permitted_message_time(),
                 )).one()
-                source = [getattr(latest, 'version', 0), getattr(first, 'id', None), getattr(first, 'content', '')]
+                source = [getattr(latest, 'version', 0), getattr(first, 'id', None), getattr(first, 'version', None)]
                 config = load_enhancement_config(db, workspace.id)
                 window = hashlib.sha256(json.dumps([source, config], sort_keys=True, default=str).encode()).hexdigest()
-                summary_stamp = [window, stamp[0], str(stamp[1])]
+                summary_stamp = [window, stamp[0], str(stamp[1]), access.scope]
                 if not force and job and (job.checkpoint or {}).get('summary_noop') == summary_stamp:
                     return {'status': 'fresh'}
             db.commit()

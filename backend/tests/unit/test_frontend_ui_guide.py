@@ -52,7 +52,7 @@ def test_ui_skill_reaches_both_provider_prompt_paths_without_agent_tools(monkeyp
     monkeypatch.setattr(service, "_style_instructions", lambda **_: "")
     monkeypatch.setattr(service, "_style_instruction_parts", lambda **_: ("", ""))
     monkeypatch.setattr(service, "_authorized_context", lambda *_, **__: "")
-    monkeypatch.setattr(service, "_build_v2_memory_context", lambda *_, **__: (None, {}))
+    monkeypatch.setattr(service, "_recall_turn_memory", lambda *_, **__: (None, {}))
     text, _ = service._build_model_prompt("session", "精致回答怎么打开？")
     assert "### references/chat.md" in text
     messages, _ = service._build_structured_messages("session", "回顾页面在哪里？")

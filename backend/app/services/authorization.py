@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from uuid import uuid4
 
-from sqlalchemy import and_, delete, exists, false, func, or_, select, true
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import and_, exists, false, func, or_, select, true, update
+from sqlalchemy.orm import Session, aliased, load_only
 
+from app.core.admin_setup import lock_account_directory
 from app.core.errors import AppError
-from app.core.security import Principal, hash_password, normalize_identity
+from app.core.security import Principal, hash_password, verify_password
 from app.domain.models import (
     ActionItem,
     AuthSession,
@@ -18,7 +18,6 @@ from app.domain.models import (
     Graph,
     GraphNode,
     Membership,
-    Organization,
     Permission,
     Project,
     Roadmap,
@@ -33,38 +32,24 @@ from app.domain.models import (
 )
 from app.domain.schemas.auth import (
     ACLGrantRequest,
-    MembershipCreateRequest,
-    MembershipUpdateRequest,
-    MembershipView,
-    OrganizationCreateRequest,
-    RoleCreateRequest,
-    RoleUpdateRequest,
-    RoleView,
     UserCreateRequest,
+    UserDetailView,
+    UserPasswordReset,
     UserStatusUpdate,
+    UserView,
 )
 from app.repositories.audit import AuditRepository
-from app.services.auth import validate_new_password
+from app.services.auth import create_personal_account, validate_new_password
 
 
 PERMISSION_DESCRIPTIONS = {
     "workspace.read": "Read an explicitly accessible workspace",
     "workspace.write": "Create and modify resources in an accessible workspace",
     "workspace.manage": "Manage workspace-wide settings and integrations",
-    "organization.read": "Read organization metadata and member directory",
-    "organization.manage_members": "Add, change, and revoke organization memberships",
-    "organization.manage_roles": "Create roles and assign declared permissions",
     "acl.manage": "Grant and revoke resource access without bypassing private ownership",
 }
 
 OWNER_PERMISSIONS = frozenset(PERMISSION_DESCRIPTIONS)
-ADMIN_PERMISSIONS = tuple(PERMISSION_DESCRIPTIONS)
-MEMBER_PERMISSIONS = (
-    "workspace.read",
-    "workspace.write",
-    "organization.read",
-)
-VIEWER_PERMISSIONS = ("workspace.read", "organization.read")
 
 RESOURCE_MODELS = {
     "project": Project,
@@ -218,25 +203,12 @@ class AuthorizationService:
                 Membership.user_id == self.principal.user_id,
                 Membership.status == "active",
                 Role.organization_id == organization_id,
+                Permission.key.in_(PERMISSION_DESCRIPTIONS),
             )
         ).all()
         result = frozenset(keys)
         self._org_perms_cache[organization_id] = result
         return result
-
-    def require_organization_permission(self, organization_id: str, permission: str) -> Organization:
-        organization = self.db.scalar(
-            select(Organization).where(
-                Organization.id == organization_id,
-                Organization.tenant_id == self.principal.tenant_id,
-                Organization.status == "active",
-            )
-        )
-        if organization is None:
-            raise AppError(404, "organization_not_found", "Organization not found")
-        if permission not in self.organization_permissions(organization_id):
-            raise AppError(403, "permission_denied", f"Permission '{permission}' is required")
-        return organization
 
     def can_access_resource(
         self,
@@ -528,326 +500,144 @@ class IdentityManagementService:
     def __init__(self, db: Session, principal: Principal) -> None:
         self.db = db
         self.principal = principal
-        ensure_permission_catalog(db)
 
     def permissions(self) -> Sequence[Permission]:
-        return self.db.scalars(select(Permission).order_by(Permission.key)).all()
+        return self.db.scalars(select(Permission).where(
+            Permission.key.in_(PERMISSION_DESCRIPTIONS),
+        ).order_by(Permission.key)).all()
 
     def users(self) -> Sequence[User]:
         self._require_system_admin()
+        # Historic registrations have separate tenant IDs. Only the account
+        # directory spans those boundaries, never personal workspace access.
         return self.db.scalars(
-            select(User)
-            .where(User.tenant_id == self.principal.tenant_id)
-            .order_by(User.created_at)
+            select(User).options(load_only(*(getattr(User, key) for key in UserView.model_fields)))
+            .order_by(User.created_at.desc(), User.id)
         ).all()
 
-    def create_user(self, payload: UserCreateRequest) -> User:
+    def user_detail(self, user_id: str) -> UserDetailView:
         self._require_system_admin()
-        username_normalized = normalize_identity(payload.username)
-        email_normalized = normalize_identity(payload.email) if payload.email else None
-        duplicate = self.db.scalar(
-            select(User).where(
-                User.tenant_id == self.principal.tenant_id,
-                or_(
-                    User.username_normalized == username_normalized,
-                    User.email_normalized == email_normalized
-                    if email_normalized is not None
-                    else User.id == "",
-                ),
-            )
+        user = self._directory_user(user_id)
+        last_login, active_count = self.db.execute(select(
+            func.max(AuthSession.created_at),
+            func.count().filter(AuthSession.revoked_at.is_(None), AuthSession.expires_at > utc_now()),
+        ).where(AuthSession.user_id == user.id, AuthSession.tenant_id == user.tenant_id)).one()
+        file_count, file_bytes = self.db.execute(select(
+            func.count(FileRecord.id), func.coalesce(func.sum(FileRecord.size_bytes), 0),
+        ).join(Workspace, Workspace.id == FileRecord.workspace_id).where(
+            Workspace.owner_user_id == user.id, Workspace.tenant_id == user.tenant_id,
+            Workspace.workspace_kind == "personal", FileRecord.lifecycle_status == "active",
+        )).one()
+        return UserDetailView(
+            **UserView.model_validate(user).model_dump(), last_login_at=last_login,
+            active_session_count=active_count, file_count=file_count, file_bytes=file_bytes,
         )
-        if duplicate is not None:
-            raise AppError(409, "identity_conflict", "Username or email already exists")
-        validate_new_password(payload.password)
-        user = User(
-            tenant_id=self.principal.tenant_id,
-            username=payload.username.strip(),
-            username_normalized=username_normalized,
-            email=payload.email.strip() if payload.email else None,
-            email_normalized=email_normalized,
-            display_name=payload.display_name.strip(),
-            password_hash=hash_password(payload.password),
-            is_system_admin=payload.is_system_admin,
-        )
-        self.db.add(user)
-        self.db.flush()
-        workspace = Workspace(
-            id=str(uuid4()),
-            tenant_id=self.principal.tenant_id,
-            owner_user_id=user.id,
-            workspace_kind="personal",
-            name=f"{user.display_name} 的学习空间",
-            description="用户私有工作区；组织管理员不能绕过此边界。",
-        )
-        self.db.add(workspace)
+
+    def create_user(self, payload: UserCreateRequest) -> User:
+        self._directory_writer()
+        user, workspace = create_personal_account(self.db, payload, is_system_admin=payload.is_system_admin)
         self.db.add(
             SecurityEvent(
-                tenant_id=self.principal.tenant_id,
+                tenant_id=user.tenant_id,
                 user_id=user.id,
                 event_type="identity.user_created",
                 outcome="success",
-                details={"created_by": self.principal.user_id, "workspace_id": workspace.id},
+                details={"created_by": self.principal.user_id, "workspace_id": workspace.id,
+                         "is_system_admin": user.is_system_admin},
             )
         )
         self.db.commit()
         self.db.refresh(user)
         return user
 
-    def update_user_status(self, user_id: str, payload: UserStatusUpdate) -> User:
-        self._require_system_admin()
-        if user_id == self.principal.user_id and payload.status != "active":
-            raise AppError(409, "cannot_disable_current_user", "Current administrator cannot disable itself")
-        user = self.db.scalar(
-            select(User).where(
-                User.id == user_id,
-                User.tenant_id == self.principal.tenant_id,
-            )
-        )
+    def _directory_user(self, user_id: str, *, for_change: bool = False) -> User:
+        user = self.db.get(User, user_id, populate_existing=True)
         if user is None:
             raise AppError(404, "user_not_found", "User not found")
+        if not for_change:
+            return user
+        if user.id == self.principal.user_id:
+            raise AppError(409, "cannot_disable_current_user", "Cannot change your own administrative access")
+        if user.status not in {"active", "disabled"}:
+            raise AppError(409, "account_not_manageable", "This account cannot be reactivated or changed")
         if user.id == "demo-user":
             raise AppError(
                 409,
                 "demo_status_managed_by_environment",
                 "Demo 状态只能通过宿主机 .env 中的 LEARNGRAPH_ENABLE_DEMO_LOGIN 修改并重建应用容器生效",
             )
+        return user
+
+    def update_user_status(self, user_id: str, payload: UserStatusUpdate) -> User:
+        self._directory_writer()
+        user = self._directory_user(user_id, for_change=True)
+        previous = user.status
+        if previous == payload.status:
+            return user
         user.status = payload.status
-        if payload.status != "active":
-            now = utc_now()
-            for session in self.db.scalars(
-                select(AuthSession).where(
-                    AuthSession.user_id == user.id,
-                    AuthSession.tenant_id == user.tenant_id,
-                    AuthSession.revoked_at.is_(None),
-                )
-            ).all():
-                session.revoked_at = now
-                session.revoked_reason = "user_disabled"
+        return self._commit_access_change(user, "user_disabled" if user.status == "disabled" else "user_enabled",
+                                          {"previous_status": previous, "status": user.status})
+
+    def update_user_admin(self, user_id: str, is_system_admin: bool) -> User:
+        self._directory_writer()
+        user = self._directory_user(user_id, for_change=True)
+        if user.is_system_admin == is_system_admin:
+            return user
+        if is_system_admin and user.status != "active":
+            raise AppError(409, "account_disabled", "Unban this account before granting administrator access")
+        user.is_system_admin = is_system_admin
+        return self._commit_access_change(user, "admin_changed", {"is_system_admin": is_system_admin})
+
+    def reset_user_password(self, user_id: str, payload: UserPasswordReset) -> User:
+        self._require_system_admin()
+        user = self._directory_user(user_id, for_change=True)
+        actor = self.db.get(User, self.principal.user_id)
+        current_password = payload.current_password.get_secret_value()
+        temporary_password = payload.new_password.get_secret_value()
+        validate_new_password(temporary_password)
+        if actor is None or not verify_password(current_password, actor.password_hash):
+            self.db.add(SecurityEvent(
+                tenant_id=user.tenant_id, user_id=user.id, event_type="identity.password_reset", outcome="failure",
+                details={"actor_id": self.principal.user_id, "reason": "admin_password_invalid"},
+            ))
+            self.db.commit()
+            raise AppError(403, "admin_password_invalid", "Administrator password is incorrect")
+        if temporary_password == current_password or verify_password(temporary_password, user.password_hash):
+            raise AppError(422, "temporary_password_reused", "Choose a different temporary password")
+
+        # Keep expensive hashing outside the writer lock. Discard stale resets if
+        # either account changed credentials while the request was in flight.
+        actor_hash, user_hash = actor.password_hash, user.password_hash
+        new_hash = hash_password(temporary_password)
+        actor = self._directory_writer()
+        user = self._directory_user(user_id, for_change=True)
+        if actor.password_hash != actor_hash or user.password_hash != user_hash:
+            raise AppError(409, "credentials_changed", "Credentials changed, please try again")
+        user.password_hash = new_hash
+        user.password_changed_at = utc_now()
+        user.must_change_password = True
+        user.failed_login_count = 0
+        user.locked_until = None
+        return self._commit_access_change(user, "password_reset", {"must_change_password": True})
+
+    def revoke_user_sessions(self, user_id: str) -> User:
+        self._directory_writer()
+        user = self._directory_user(user_id, for_change=True)
+        return self._commit_access_change(user, "sessions_revoked", {})
+
+    def _commit_access_change(self, user: User, reason: str, details: dict) -> User:
+        # Lock the updated user row before revoking sessions, including on PostgreSQL.
+        self.db.flush()
+        revoked = self.db.execute(update(AuthSession).where(
+            AuthSession.user_id == user.id, AuthSession.revoked_at.is_(None),
+        ).values(revoked_at=utc_now(), revoked_reason=reason))
+        self.db.add(SecurityEvent(
+            tenant_id=user.tenant_id, user_id=user.id, event_type=f"identity.{reason}", outcome="success",
+            details={"actor_id": self.principal.user_id, "revoked_session_count": revoked.rowcount, **details},
+        ))
         self.db.commit()
         self.db.refresh(user)
         return user
-
-    def organizations(self) -> Sequence[Organization]:
-        ids = self.db.scalars(
-            select(Membership.organization_id).where(
-                Membership.tenant_id == self.principal.tenant_id,
-                Membership.user_id == self.principal.user_id,
-                Membership.status == "active",
-            )
-        ).all()
-        if not ids:
-            return []
-        return self.db.scalars(
-            select(Organization)
-            .where(
-                Organization.tenant_id == self.principal.tenant_id,
-                Organization.id.in_(ids),
-            )
-            .order_by(Organization.created_at)
-        ).all()
-
-    def create_organization(self, payload: OrganizationCreateRequest) -> Organization:
-        duplicate = self.db.scalar(
-            select(Organization).where(
-                Organization.tenant_id == self.principal.tenant_id,
-                Organization.name == payload.name.strip(),
-            )
-        )
-        if duplicate is not None:
-            raise AppError(409, "organization_name_conflict", "Organization name already exists")
-        organization = Organization(
-            tenant_id=self.principal.tenant_id,
-            name=payload.name.strip(),
-            owner_user_id=self.principal.user_id,
-        )
-        self.db.add(organization)
-        self.db.flush()
-        roles = self._create_default_roles(organization)
-        membership = Membership(
-            tenant_id=self.principal.tenant_id,
-            organization_id=organization.id,
-            user_id=self.principal.user_id,
-            role_id=roles["Organization Admin"].id,
-            status="active",
-            invited_by=self.principal.user_id,
-            joined_at=utc_now(),
-        )
-        workspace = Workspace(
-            id=str(uuid4()),
-            tenant_id=self.principal.tenant_id,
-            owner_user_id=self.principal.user_id,
-            organization_id=organization.id,
-            workspace_kind="organization",
-            name=(payload.workspace_name or f"{organization.name} 共享空间").strip(),
-            description="组织共享工作区；成员访问仍由 Membership、Role 与 ACL 校验。",
-        )
-        self.db.add_all([membership, workspace])
-        self.db.flush()
-        AuditRepository(self.db, workspace.id).record(
-            actor_id=self.principal.user_id,
-            action="organization.create",
-            resource_type="organization",
-            resource_id=organization.id,
-            details={"workspace_id": workspace.id},
-        )
-        self.db.commit()
-        self.db.refresh(organization)
-        return organization
-
-    def roles(self, organization_id: str) -> list[RoleView]:
-        AuthorizationService(self.db, self.principal).require_organization_permission(
-            organization_id, "organization.read"
-        )
-        roles = self.db.scalars(
-            select(Role)
-            .where(
-                Role.tenant_id == self.principal.tenant_id,
-                Role.organization_id == organization_id,
-            )
-            .order_by(Role.created_at)
-        ).all()
-        return [self._role_view(item) for item in roles]
-
-    def create_role(self, organization_id: str, payload: RoleCreateRequest) -> RoleView:
-        AuthorizationService(self.db, self.principal).require_organization_permission(
-            organization_id, "organization.manage_roles"
-        )
-        duplicate = self.db.scalar(
-            select(Role).where(Role.organization_id == organization_id, Role.name == payload.name.strip())
-        )
-        if duplicate is not None:
-            raise AppError(409, "role_name_conflict", "Role name already exists")
-        permissions = self._resolve_permissions(payload.permission_keys)
-        role = Role(
-            tenant_id=self.principal.tenant_id,
-            organization_id=organization_id,
-            name=payload.name.strip(),
-            description=payload.description.strip(),
-            is_system=False,
-        )
-        self.db.add(role)
-        self.db.flush()
-        self.db.add_all(
-            [RolePermission(role_id=role.id, permission_id=item.id) for item in permissions]
-        )
-        self.db.commit()
-        self.db.refresh(role)
-        return self._role_view(role)
-
-    def update_role(
-        self, organization_id: str, role_id: str, payload: RoleUpdateRequest
-    ) -> RoleView:
-        AuthorizationService(self.db, self.principal).require_organization_permission(
-            organization_id, "organization.manage_roles"
-        )
-        role = self._require_role(organization_id, role_id)
-        if role.is_system:
-            raise AppError(409, "system_role_immutable", "Built-in roles are immutable")
-        if payload.description is not None:
-            role.description = payload.description.strip()
-        if payload.permission_keys is not None:
-            permissions = self._resolve_permissions(payload.permission_keys)
-            self.db.execute(delete(RolePermission).where(RolePermission.role_id == role.id))
-            self.db.add_all(
-                [RolePermission(role_id=role.id, permission_id=item.id) for item in permissions]
-            )
-        self.db.commit()
-        self.db.refresh(role)
-        return self._role_view(role)
-
-    def memberships(self, organization_id: str) -> list[MembershipView]:
-        AuthorizationService(self.db, self.principal).require_organization_permission(
-            organization_id, "organization.read"
-        )
-        rows = self.db.execute(
-            select(Membership, User, Role)
-            .join(User, User.id == Membership.user_id)
-            .join(Role, Role.id == Membership.role_id)
-            .where(
-                Membership.tenant_id == self.principal.tenant_id,
-                Membership.organization_id == organization_id,
-            )
-            .order_by(Membership.created_at)
-        ).all()
-        return [self._membership_view(membership, user, role) for membership, user, role in rows]
-
-    def add_membership(
-        self, organization_id: str, payload: MembershipCreateRequest
-    ) -> MembershipView:
-        AuthorizationService(self.db, self.principal).require_organization_permission(
-            organization_id, "organization.manage_members"
-        )
-        user = self.db.scalar(
-            select(User).where(
-                User.id == payload.user_id,
-                User.tenant_id == self.principal.tenant_id,
-                User.status == "active",
-            )
-        )
-        if user is None:
-            raise AppError(404, "user_not_found", "User not found")
-        role = self._require_role(organization_id, payload.role_id)
-        membership = self.db.scalar(
-            select(Membership).where(
-                Membership.organization_id == organization_id,
-                Membership.user_id == user.id,
-            )
-        )
-        now = utc_now()
-        if membership is None:
-            membership = Membership(
-                tenant_id=self.principal.tenant_id,
-                organization_id=organization_id,
-                user_id=user.id,
-                role_id=role.id,
-                status="active",
-                invited_by=self.principal.user_id,
-                joined_at=now,
-            )
-            self.db.add(membership)
-        else:
-            membership.role_id = role.id
-            membership.status = "active"
-            membership.revoked_at = None
-            membership.joined_at = membership.joined_at or now
-        self.db.commit()
-        self.db.refresh(membership)
-        return self._membership_view(membership, user, role)
-
-    def update_membership(
-        self,
-        organization_id: str,
-        membership_id: str,
-        payload: MembershipUpdateRequest,
-    ) -> MembershipView:
-        organization = AuthorizationService(
-            self.db, self.principal
-        ).require_organization_permission(organization_id, "organization.manage_members")
-        membership = self.db.scalar(
-            select(Membership).where(
-                Membership.id == membership_id,
-                Membership.tenant_id == self.principal.tenant_id,
-                Membership.organization_id == organization_id,
-            )
-        )
-        if membership is None:
-            raise AppError(404, "membership_not_found", "Membership not found")
-        if membership.user_id == organization.owner_user_id and payload.status == "revoked":
-            raise AppError(409, "organization_owner_required", "Organization owner cannot be revoked")
-        role = self._require_role(
-            organization_id,
-            payload.role_id or membership.role_id,
-        )
-        if payload.role_id is not None:
-            membership.role_id = role.id
-        if payload.status is not None:
-            membership.status = payload.status
-            membership.revoked_at = utc_now() if payload.status == "revoked" else None
-        user = self.db.get(User, membership.user_id)
-        assert user is not None
-        self.db.commit()
-        self.db.refresh(membership)
-        return self._membership_view(membership, user, role)
 
     def list_acls(self, workspace: Workspace) -> Sequence[ResourceACL]:
         permissions = AuthorizationService(self.db, self.principal).workspace_permissions(workspace)
@@ -948,48 +738,21 @@ class IdentityManagementService:
     def _require_system_admin(self) -> None:
         if not self.principal.is_system_admin:
             raise AppError(403, "system_admin_required", "System administrator permission is required")
+        if self.principal.must_change_password:
+            raise AppError(403, "password_change_required", "Change password before managing accounts")
 
-    def _resolve_permissions(self, keys: list[str]) -> Sequence[Permission]:
-        normalized = sorted(set(keys))
-        permissions = self.db.scalars(select(Permission).where(Permission.key.in_(normalized))).all()
-        if len(permissions) != len(normalized):
-            known = {item.key for item in permissions}
-            raise AppError(
-                422,
-                "unknown_permission",
-                "One or more permission keys are unknown",
-                {"unknown": [key for key in normalized if key not in known]},
-            )
-        return permissions
-
-    def _create_default_roles(self, organization: Organization) -> dict[str, Role]:
-        permission_by_key = {
-            item.key: item for item in self.db.scalars(select(Permission)).all()
-        }
-        definitions = {
-            "Organization Admin": ADMIN_PERMISSIONS,
-            "Member": MEMBER_PERMISSIONS,
-            "Viewer": VIEWER_PERMISSIONS,
-        }
-        result: dict[str, Role] = {}
-        for name, keys in definitions.items():
-            role = Role(
-                tenant_id=organization.tenant_id,
-                organization_id=organization.id,
-                name=name,
-                description=f"Built-in {name.casefold()} role",
-                is_system=True,
-            )
-            self.db.add(role)
-            self.db.flush()
-            self.db.add_all(
-                [
-                    RolePermission(role_id=role.id, permission_id=permission_by_key[key].id)
-                    for key in keys
-                ]
-            )
-            result[name] = role
-        return result
+    def _directory_writer(self) -> User:
+        self._require_system_admin()
+        # Recheck after serialization: two administrators must not disable
+        # or demote each other concurrently and leave the site unmanaged.
+        lock_account_directory(self.db)
+        actor = self.db.get(User, self.principal.user_id, populate_existing=True)
+        if actor is None or not actor.is_system_admin or actor.status != "active" or actor.must_change_password:
+            raise AppError(403, "system_admin_required", "Active system administrator required")
+        session = self.db.get(AuthSession, self.principal.session_id, populate_existing=True)
+        if session is not None and session.revoked_at is not None:
+            raise AppError(401, "session_invalid", "Sign in again before managing accounts")
+        return actor
 
     def _require_role(self, organization_id: str, role_id: str) -> Role:
         role = self.db.scalar(
@@ -1002,41 +765,6 @@ class IdentityManagementService:
         if role is None:
             raise AppError(404, "role_not_found", "Role not found in this organization")
         return role
-
-    def _role_view(self, role: Role) -> RoleView:
-        keys = self.db.scalars(
-            select(Permission.key)
-            .join(RolePermission, RolePermission.permission_id == Permission.id)
-            .where(RolePermission.role_id == role.id)
-            .order_by(Permission.key)
-        ).all()
-        return RoleView(
-            id=role.id,
-            tenant_id=role.tenant_id,
-            organization_id=role.organization_id,
-            name=role.name,
-            description=role.description,
-            is_system=role.is_system,
-            permission_keys=list(keys),
-            created_at=role.created_at,
-        )
-
-    @staticmethod
-    def _membership_view(membership: Membership, user: User, role: Role) -> MembershipView:
-        return MembershipView(
-            id=membership.id,
-            tenant_id=membership.tenant_id,
-            organization_id=membership.organization_id,
-            user_id=membership.user_id,
-            username=user.username,
-            display_name=user.display_name or user.username,
-            role_id=membership.role_id,
-            role_name=role.name,
-            status=membership.status,
-            joined_at=membership.joined_at,
-            revoked_at=membership.revoked_at,
-            created_at=membership.created_at,
-        )
 
     def _validate_grantee(self, workspace: Workspace, grantee_type: str, grantee_id: str) -> None:
         if grantee_type == "user":

@@ -96,7 +96,7 @@ async def lifespan(app: FastAPI):
     from app.services.database_migration import controller as primary_migration_controller
     primary_migration_controller(settings).recover_worker()
     mark_interrupted_document_jobs()
-    mark_interrupted_message_streams()
+    stream_recovery = mark_interrupted_message_streams()
     _prune_dead_egress_policy_snapshots()
     durable_queue_stop: asyncio.Event | None = None
     durable_queue_tasks: list[asyncio.Task[None]] = []
@@ -218,9 +218,17 @@ async def lifespan(app: FastAPI):
         feishu_task = asyncio.create_task(feishu_listener_manager.supervise(feishu_stop), name="feishu-listeners")
         wechat_stop = asyncio.Event()
         wechat_task = asyncio.create_task(wechat_listener_manager.supervise(wechat_stop), name="wechat-listeners")
+    layout_stop = asyncio.Event()
+    layout_task = None
+    if not getattr(stream_recovery, 'deferred', 0) and not settings.sqlite_read_only:
+        from app.core.scheduler import sqlite_layout_scheduler
+        layout_task = asyncio.create_task(sqlite_layout_scheduler(layout_stop))
     try:
         yield
     finally:
+        layout_stop.set()
+        if layout_task is not None:
+            await layout_task
         upload_stop.set()
         await upload_task
         if wechat_stop is not None and wechat_task is not None:

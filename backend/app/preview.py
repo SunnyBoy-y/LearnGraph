@@ -491,6 +491,9 @@ async def lifespan(_: FastAPI):
     # and reintroduce cross-process lock contention.
     if not get_settings().sqlite_read_only:
         init_database()
+    else:
+        from app.core.database import initialize_layout
+        initialize_layout()
     yield
 
 

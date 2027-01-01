@@ -135,7 +135,14 @@ def test_unavailable_video_route_fails_before_text_only_request():
                                               remote_capability=True, base_url="https://dashscope.aliyuncs.com")
     assert service._require_video_input_path([object()]) == "external_vision"
     service.model_provider.base_url = "https://dashscope.aliyuncs.com/api/v2/apps/protocols/compatible-mode/v1"
-    assert video_transport(service.model_provider) == "direct"
+    assert video_transport(service.model_provider) is None
+    assert service._require_video_input_path([object()]) == 'external_vision'
+    service.vision_provider = None
+    service.model_provider.supports_structured_chat = service.model_provider.supports_image_input = True
+    assert service._require_video_input_path([object()]) == 'frames'
+    service.model_provider.provider_type = 'dashscope_native'
+    assert video_transport(service.model_provider) == 'direct'
+    assert service._require_video_input_path([object()]) == 'native'
 
 
 def test_tool_rounds_share_one_upload_and_cleanup_on_cancel():

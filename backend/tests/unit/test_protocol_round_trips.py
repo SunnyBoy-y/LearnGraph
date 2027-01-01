@@ -295,10 +295,12 @@ def test_native_audio_and_hosted_video_lifecycle():
     with pytest.raises(ProviderResponseError):
         list(provider(Responses, sse(final()), capabilities={"supports_video_input": True})
              .stream_chat([Message("user", content_parts=[video])]))
-    list(provider(Responses, sse(final()), base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-                  capabilities={"supports_video_input": True}, seen=bodies)
-         .stream_chat([Message("user", content_parts=[video])]))
-    assert bodies[-1]["input"][0]["content"] == [video]
+    before = len(bodies)
+    with pytest.raises(ProviderResponseError, match='native video'):
+        list(provider(Responses, sse(final()), base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+                      capabilities={"supports_video_input": True}, seen=bodies)
+             .stream_chat([Message("user", content_parts=[video])]))
+    assert len(bodies) == before
 
 
 def test_chat_legacy_image_url_is_replayed_without_mutation():

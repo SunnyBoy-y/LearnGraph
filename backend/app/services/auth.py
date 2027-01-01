@@ -7,7 +7,7 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.admin_setup import admin_setup_complete, claim_admin_setup
+from app.core.admin_setup import LOCAL_TENANT_ID, admin_setup_complete, claim_admin_setup, lock_account_directory
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.security import (
@@ -58,6 +58,45 @@ def validate_new_password(password: str) -> None:
         raise AppError(422, "weak_password", "Password must contain at least 8 characters")
     if not re.search(r"[A-Za-z]", password) or not re.search(r"\d", password):
         raise AppError(422, "weak_password", "Password must contain both a letter and a number")
+
+
+def create_personal_account(
+    db: Session, payload: RegisterRequest, *, is_system_admin: bool, settings: Settings | None = None,
+) -> tuple[User, Workspace]:
+    """Both entry points use the same directory lock, login namespace and private workspace."""
+    from app.services.skill_package import ensure_official_skill_packages
+
+    username = payload.username.strip()
+    email = (payload.email or "").strip() or None
+    username_normalized = normalize_identity(username)
+    email_normalized = normalize_identity(email) if email else None
+    # Login accepts either identifier. Include old tenant rows and check both columns.
+    identifiers = [username_normalized] + ([email_normalized] if email_normalized else [])
+    if db.scalar(select(User.id).where(or_(
+        User.username_normalized.in_(identifiers), User.email_normalized.in_(identifiers),
+    )).limit(1)) is not None:
+        raise AppError(409, "identity_conflict", "Username or email already exists")
+    validate_new_password(payload.password)
+    user = User(
+        tenant_id=LOCAL_TENANT_ID,
+        username=username,
+        username_normalized=username_normalized,
+        email=email,
+        email_normalized=email_normalized,
+        display_name=payload.display_name.strip() or username,
+        password_hash=hash_password(payload.password),
+        is_system_admin=is_system_admin,
+    )
+    db.add(user)
+    db.flush()
+    workspace = Workspace(
+        id=str(uuid4()), tenant_id=user.tenant_id, owner_user_id=user.id,
+        workspace_kind="personal", name=f"{user.display_name} 的学习空间",
+        description="个人学习工作区",
+    )
+    db.add(workspace)
+    ensure_official_skill_packages(db, workspace.id, settings=settings)
+    return user, workspace
 
 
 class AuthService:
@@ -122,7 +161,7 @@ class AuthService:
             user is not None and user.id == "demo-user" and not self.settings.demo_login_enabled
         )
         if user is None or not password_valid or user.status != "active" or demo_disabled:
-            if user is not None:
+            if user is not None and user.status == "active":
                 user.failed_login_count += 1
                 if user.failed_login_count >= self.settings.auth_max_failed_logins:
                     user.locked_until = now + timedelta(minutes=self.settings.auth_lockout_minutes)
@@ -173,6 +212,16 @@ class AuthService:
             user_agent=user_agent,
             details={"session_id": session_id, "demo_endpoint": demo_only},
         )
+        # A reset or ban may have committed during password verification. Check
+        # again under SQLite's write transaction or a PostgreSQL row share lock,
+        # so a superseded login cannot insert a session after revocation.
+        self.db.flush()
+        current = self.db.execute(select(User.password_hash, User.status).where(
+            User.id == user.id,
+        ).with_for_update(read=True)).one_or_none()
+        if current is None or current.password_hash != user.password_hash or current.status != "active":
+            self.db.rollback()
+            raise AppError(401, "invalid_credentials", "Invalid username or password")
         # Single commit: AuthSession INSERT + SecurityEvent INSERT (plus the
         # users UPDATE only after prior failed attempts) flush together, so the
         # SQLite write lock is taken once and held for the shortest window.
@@ -200,46 +249,15 @@ class AuthService:
         device_id: str = "",
         allow_initial_admin: bool = True,
     ) -> LoginResponse:
-        username = payload.username.strip()
-        email = payload.email.strip() if payload.email else None
-        username_normalized = normalize_identity(username)
-        email_normalized = normalize_identity(email) if email else None
-        duplicate_conditions = [User.username_normalized == username_normalized]
-        if email_normalized:
-            duplicate_conditions.append(User.email_normalized == email_normalized)
-        if self.db.scalar(select(User).where(or_(*duplicate_conditions))) is not None:
-            raise AppError(409, "identity_conflict", "Username or email already exists")
-        validate_new_password(payload.password)
-
+        lock_account_directory(self.db)
         setup_complete = admin_setup_complete(self.db)
         if not setup_complete and not allow_initial_admin:
             raise AppError(409, "admin_setup_required", "Register the initial administrator first")
         is_first_admin = not setup_complete and claim_admin_setup(self.db)
 
-        tenant = Tenant(id=str(uuid4()), name=f"{payload.display_name.strip()} 的 LearnGraph", status="active")
-        self.db.add(tenant)
-        self.db.flush()
-        user = User(
-            tenant_id=tenant.id,
-            username=username,
-            username_normalized=username_normalized,
-            email=email,
-            email_normalized=email_normalized,
-            display_name=payload.display_name.strip(),
-            password_hash=hash_password(payload.password),
-            is_system_admin=is_first_admin,
+        user, workspace = create_personal_account(
+            self.db, payload, is_system_admin=is_first_admin, settings=self.settings,
         )
-        self.db.add(user)
-        self.db.flush()
-        workspace = Workspace(
-            id=str(uuid4()),
-            tenant_id=tenant.id,
-            owner_user_id=user.id,
-            workspace_kind="personal",
-            name=f"{user.display_name} 的学习空间",
-            description="注册时自动创建的个人学习工作区",
-        )
-        self.db.add(workspace)
         self._record_security(
             event_type="auth.register",
             outcome="success",
@@ -248,18 +266,9 @@ class AuthService:
             user_agent=user_agent,
             details={"workspace_id": workspace.id, "is_system_admin": user.is_system_admin},
         )
-        # New personal workspaces receive the official first-party Skill set at
-        # creation time, so read-only listing endpoints never need to write.
-        from app.services.skill_package import ensure_official_skill_packages
-
-        ensure_official_skill_packages(
-            self.db,
-            workspace.id,
-            settings=self.settings,
-        )
         self.db.commit()
         return self.login(
-            LoginRequest(username=username, password=payload.password),
+            LoginRequest(username=user.username, password=payload.password),
             user_agent=user_agent,
             ip_address=ip_address,
             device_id=device_id,
@@ -398,7 +407,15 @@ class AuthService:
         if verify_password(payload.new_password, user.password_hash):
             raise AppError(422, "password_unchanged", "New password must be different")
         validate_new_password(payload.new_password)
-        user.password_hash = hash_password(payload.new_password)
+        verified_hash = user.password_hash
+        new_hash = hash_password(payload.new_password)
+        lock_account_directory(self.db)
+        self.db.refresh(user, with_for_update=True)
+        session = self.db.get(AuthSession, principal.session_id, populate_existing=True)
+        if (user.password_hash != verified_hash or user.status != "active" or session is None
+                or session.user_id != user.id or session.revoked_at is not None or _utc(session.expires_at) <= utc_now()):
+            raise AppError(401, "session_invalid", "Sign in again before changing your password")
+        user.password_hash = new_hash
         user.password_changed_at = utc_now()
         user.must_change_password = False
         other_sessions = self.db.scalars(
@@ -451,14 +468,14 @@ class AuthService:
             )
         ).all()
         blockers = [
-            f"Transfer ownership of organization '{item.name}' before deleting the account"
+            f"Transfer ownership of shared workspace '{item.name}' before deleting the account"
             for item in owned_organizations
         ]
         if user.is_system_admin:
             other_admin = self.db.scalar(
                 select(User.id).where(
-                    User.tenant_id == principal.tenant_id,
                     User.id != principal.user_id,
+                    User.id != "demo-user",
                     User.status == "active",
                     User.is_system_admin.is_(True),
                 )
@@ -494,6 +511,8 @@ class AuthService:
                 "Confirmation must exactly match the current username",
             )
 
+        lock_account_directory(self.db)
+        self.db.refresh(user)
         impact = self.account_deletion_impact(principal)
         if not impact.can_delete:
             raise AppError(
@@ -554,7 +573,7 @@ class AuthService:
                 User.status == "active",
             )
         )
-        if other_active_user is None:
+        if other_active_user is None and principal.tenant_id != LOCAL_TENANT_ID:
             tenant = self.db.get(Tenant, principal.tenant_id)
             if tenant is not None:
                 tenant.name = "Deleted account tenant"

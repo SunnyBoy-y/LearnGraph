@@ -107,6 +107,11 @@ def probe_memory_search_fts_capability(db: Session) -> str:
     if db.bind is None or db.connection().dialect.name != "sqlite":
         return "unavailable"
     try:
+        connection = db.connection()
+        version = connection.exec_driver_sql("PRAGMA main.schema_version").scalar_one()
+        cached = connection.info.get("memory_fts")
+        if cached and cached[0] == version:
+            return cached[1]
         row = db.execute(
             text(
                 "SELECT sql FROM sqlite_master "
@@ -118,9 +123,9 @@ def probe_memory_search_fts_capability(db: Session) -> str:
     if row is None or not row[0]:
         return "unavailable"
     sql = str(row[0]).casefold()
-    if "tokenize" in sql and "trigram" in sql:
-        return "trigram"
-    return "unicode"
+    capability = "trigram" if "tokenize" in sql and "trigram" in sql else "unicode"
+    connection.info["memory_fts"] = (version, capability)
+    return capability
 
 
 def is_memory_search_fts_corruption(error: BaseException) -> bool:
@@ -289,8 +294,11 @@ class MemoryProjector:
             elif kind in {"wrong", "stale", "suppress_auto_recall"}:
                 document.status = {"wrong": "disputed", "stale": "stale", "suppress_auto_recall": "suppressed"}[kind]
             elif kind == "project_only":
-                document.subject_user_id = None
-                document.memory_layer = "L4"
+                project = ((payload or {}).get("payload") or {}).get("project_id")
+                if project:
+                    document.project_id = project
+                else:
+                    document.status = "suppressed"
             elif kind == "deny_child" and document.sensitivity in {"public", "normal"}:
                 document.sensitivity = "private"
             document.source_event_id = event.event_id
@@ -400,8 +408,12 @@ class MemoryProjector:
         if existing.event_at is None:
             existing.event_at = existing.valid_from or event.occurred_at
         metadata = {**(existing.metadata_json or {})}
-        from app.services.memory_usage import classify_memory
+        import unicodedata
+        from app.services.memory_usage import classify_memory, possible_presentation_preference
         metadata["usage_role"] = classify_memory(content, existing.memory_type)["role"]
+        combined = title + content
+        metadata["needs_normalization"] = unicodedata.normalize("NFKC", combined).casefold() != combined.lower()
+        metadata["presentation_possible"] = possible_presentation_preference(content, existing.memory_type)
         for field in ("timezone_name", "temporal_status", "summary_eligibility", "temporal_semantics"):
             if field in payload:
                 metadata[field] = payload[field]
@@ -668,64 +680,53 @@ class MemoryProjector:
         )
         return payload
 
+    def snapshot_record(self, record: MemoryRecord, content: str) -> None:
+        """Refresh the disposable search row without appending a synthetic observation."""
+        from app.services.memory_commands import MemoryCommandService
+
+        if (not content or record.deleted_at or record.content_destroyed_at or record.state != "active"
+                or record.auto_recall_suppressed or record.ledger_status != "active"):
+            self._remove_search_document(record.id)
+            return
+        marker = f"legacy:{record.id}:{record.revision}"
+        synthetic = MemoryEvent(
+            global_position=0, event_id=marker, stream_id="legacy", stream_version=record.revision,
+            event_type="legacy.memory_state_snapshotted", event_schema_version=1,
+            producer="migration", actor_type="system", actor_id="legacy:unknown",
+            tenant_id=record.tenant_id, workspace_id=record.workspace_id, subject_user_id=record.subject_user_id,
+            conversation_id=record.conversation_id or record.session_id, task_id=record.task_id,
+            project_id=record.project_id, file_id=record.file_id, knowledge_node_id=record.node_id,
+            idempotency_key=marker, payload_hash=f"sha256:{record.content_hash}",
+            metadata_json={"history_complete": False}, occurred_at=record.updated_at or datetime.now(timezone.utc),
+            ingested_at=datetime.now(timezone.utc),
+        )
+        self._apply_memory(synthetic, MemoryCommandService._payload(record, content), aggregate_id=record.id)
+
     def backfill_legacy(self, *, tenant_id: str, workspace_id: str) -> int:
         """Create snapshot search rows without pretending legacy history existed."""
 
         records = self.db.scalars(
-            select(MemoryRecord).where(MemoryRecord.workspace_id == workspace_id)
+            select(MemoryRecord).where(MemoryRecord.workspace_id == workspace_id, MemoryRecord.tenant_id == tenant_id)
         ).all()
         count = 0
         for record in records:
-            if record.state != "active":
+            if (record.state != "active" or record.deleted_at or record.content_destroyed_at
+                    or record.auto_recall_suppressed or record.ledger_status != "active"):
+                self._remove_search_document(record.id)
                 continue
             revision = self.db.scalar(
                 select(MemoryRevision)
                 .where(
                     MemoryRevision.workspace_id == workspace_id,
                     MemoryRevision.memory_id == record.id,
+                    MemoryRevision.revision == record.revision,
                     MemoryRevision.is_active.is_(True),
                 )
                 .order_by(MemoryRevision.revision.desc())
             )
             if revision is None or revision.content is None:
                 continue
-            # Snapshot marker only — not a real domain event. content-bearing
-            # payload still drives the upsert path via title/content presence.
-            synthetic = MemoryEvent(
-                global_position=0,
-                event_id=f"legacy:{record.id}:{record.revision}",
-                stream_id="legacy",
-                stream_version=record.revision,
-                event_type="legacy.memory_state_snapshotted",
-                event_schema_version=1,
-                producer="migration",
-                actor_type="system",
-                actor_id="legacy:unknown",
-                tenant_id=tenant_id,
-                workspace_id=workspace_id,
-                subject_user_id=record.subject_user_id,
-                idempotency_key=f"legacy:{record.id}:{record.revision}",
-                payload_hash=f"sha256:{record.content_hash}",
-                metadata_json={"history_complete": False},
-                occurred_at=record.updated_at or datetime.now(timezone.utc),
-                ingested_at=datetime.now(timezone.utc),
-            )
-            self._apply_memory(
-                synthetic,
-                {
-                    "memory_id": record.id,
-                    "title": record.title,
-                    "content": revision.content,
-                    "record_kind": record.record_kind,
-                    "canonical_key": record.canonical_key,
-                    "importance": record.importance,
-                    "confidence": record.confidence,
-                    "status": "active",
-                    "memory_layer": record.memory_layer,
-                    "sensitivity": record.sensitivity,
-                },
-                aggregate_id=record.id,
-            )
+            self.snapshot_record(record, revision.content)
             count += 1
         return count
 

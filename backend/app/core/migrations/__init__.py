@@ -651,6 +651,35 @@ def _acp_tables(connection: Connection) -> None:
     ACPSessionBinding.__table__.create(bind=connection, checkfirst=True)
 
 
+def _memory_governance(connection: Connection) -> None:
+    from app.domain.memory_event_models import (
+        LearningNodeState, MemoryBudget, MemoryChoice, MemoryDecision, MemoryDependency, MemoryGuard,
+        MemoryIssue, MemoryReceipt, MemorySlot,
+    )
+    for model in (MemoryGuard, MemorySlot, MemoryDecision, MemoryDependency, MemoryIssue,
+                  MemoryBudget, MemoryReceipt, MemoryChoice, LearningNodeState):
+        model.__table__.create(connection, checkfirst=True)
+    table = LearningNodeState.__table__
+    if "performance_json" not in {c["name"] for c in inspect(connection).get_columns(table.name)}:
+        column = CreateColumn(table.c.performance_json).compile(dialect=connection.dialect)
+        connection.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {column}")
+
+
+def _memory_learning_pauses(connection: Connection) -> None:
+    from app.domain.models import MemoryLearningPause
+    MemoryLearningPause.__table__.create(connection, checkfirst=True)
+
+
+def _memory_draft_owner(connection: Connection) -> None:
+    from app.domain.models import MemoryDraft
+    table = MemoryDraft.__table__
+    if not inspect(connection).has_table(table.name):
+        table.create(connection)
+    elif "subject_user_id" not in {c["name"] for c in inspect(connection).get_columns(table.name)}:
+        column = CreateColumn(table.c.subject_user_id).compile(dialect=connection.dialect)
+        connection.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {column}")
+
+
 MIGRATIONS = (
     SchemaMigration("0001_memory_foundation", "Create event-store FTS projection", _memory_foundation),
     SchemaMigration(
@@ -815,6 +844,9 @@ MIGRATIONS = (
     SchemaMigration("v1.34.0", "Scope immutable document chunk ordinals to each revision", apply_document_chunk_revisions),
     SchemaMigration("v1.35.0", "Index authorized file pages by creation time and identity", apply_file_page_index),
     SchemaMigration("v1.36.0", "Recount live workspace paths for content blobs", reconcile_blob_paths),
+    SchemaMigration("v1.37.0", "Scoped memory decisions, maintenance and learning performance", _memory_governance),
+    SchemaMigration("v1.38.0", "Bind memory drafts to their originating subject", _memory_draft_owner),
+    SchemaMigration("v1.39.0", "Preserve excluded memory learning intervals", _memory_learning_pauses),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.

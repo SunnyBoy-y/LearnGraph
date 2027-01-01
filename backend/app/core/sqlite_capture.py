@@ -65,12 +65,14 @@ class SQLiteCapture:
             holder["tx"] = None
 
     @staticmethod
-    def row_image(columns: list[str], alias: str) -> str:
+    def row_image(columns: list[str], alias: str, fields=()) -> str:
         objects = []
         for offset in range(0, len(columns), 40):
             items = []
             for name in columns[offset:offset + 40]:
                 value = f"{alias}.{quoted(name)}"
+                if name in fields:
+                    value = f'lg_value({value})'
                 items.extend(["'" + name.replace("'", "''") + "'", f"CASE WHEN typeof({value})='blob' THEN json_object('$lg_blob',hex({value})) ELSE {value} END"])
             objects.append("json_object(" + ",".join(items) + ")")
         if len(objects) == 1:
@@ -93,8 +95,12 @@ class SQLiteCapture:
             connection.execute("CREATE TABLE IF NOT EXISTS _lg_capture_commits(id INTEGER PRIMARY KEY AUTOINCREMENT, txid TEXT NOT NULL UNIQUE)")
             connection.execute("CREATE TABLE IF NOT EXISTS _lg_capture_rows(id INTEGER PRIMARY KEY AUTOINCREMENT, txid TEXT NOT NULL, table_name TEXT NOT NULL, operation TEXT NOT NULL, old_row TEXT, new_row TEXT)")
             connection.execute("CREATE INDEX IF NOT EXISTS _lg_capture_tx ON _lg_capture_rows(txid,id)")
+            from app.core.sqlite_shards import FIELDS, owner
+            projections = FIELDS if owner(connection) else {}
             for table, columns in tables.items():
-                for operation, old, new in [("INSERT", "NULL", self.row_image(columns, "NEW")), ("UPDATE", self.row_image(columns, "OLD"), self.row_image(columns, "NEW")), ("DELETE", self.row_image(columns, "OLD"), "NULL")]:
+                old_image = self.row_image(columns, 'OLD', projections.get(table, ()))
+                new_image = self.row_image(columns, 'NEW', projections.get(table, ()))
+                for operation, old, new in [("INSERT", "NULL", new_image), ("UPDATE", old_image, new_image), ("DELETE", old_image, "NULL")]:
                     name = quoted(f"_lg_capture_{table}_{operation.lower()}")
                     connection.execute(f"DROP TRIGGER IF EXISTS {name}")
                     connection.execute(f"CREATE TRIGGER {name} AFTER {operation} ON {quoted(table)} BEGIN SELECT CASE WHEN (SELECT sealed FROM _lg_database_fence WHERE singleton=1)=1 THEN RAISE(ABORT,'main_database_migrated_to_postgresql') END; INSERT INTO _lg_capture_rows(txid,table_name,operation,old_row,new_row) VALUES(lg_migration_txid(),'{table.replace(chr(39), chr(39)*2)}','{operation}',{old},{new}); END")

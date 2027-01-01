@@ -198,6 +198,8 @@ class ExerciseView(ORMModel):
 
 
 class ExerciseBankItemView(ExerciseView):
+    presentation: dict[str, Any] | None = None
+    last_attempt_at: datetime | None = None
     attempt_count: int = 0
     correct_count: int = 0
     last_is_correct: bool | None = None

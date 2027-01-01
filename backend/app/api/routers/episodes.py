@@ -16,6 +16,7 @@ from app.domain.schemas.memory_tasks import (
     EpisodeView,
 )
 from app.services.memory_episodes import MemoryEpisodeService
+from app.services.memory_governance import Owner, channel_permitted, policy_for, read_fence
 from app.services.authorization import AuthorizationService
 from app.services.episode_boundary import BoundaryInputs
 
@@ -45,6 +46,10 @@ def _require_conversation_access(
         db, context.principal
     ).can_access_resource(context.workspace, "session", session.id, permission):
         raise AppError(404, "conversation_not_found", "Conversation was not found")
+    policy = policy_for(db, context.workspace.id)
+    if (not policy["workspace_enabled"] or not policy["workspace_learning_enabled"] or not session.memory_enabled
+            or not session.memory_learning_enabled or not channel_permitted(db, session, context.principal.user_id)):
+        raise AppError(409, "memory_learning_disabled", "该会话未授权记忆学习")
 
 
 @router.post("/generate", response_model=EpisodeView)
@@ -125,6 +130,7 @@ def search_episodes(
     context: CurrentWorkspace,
     settings: AppSettings,
 ) -> list[EpisodeView]:
+    _require_episode_enabled(settings)
     if payload.conversation_id:
         session = db.scalar(
             select(ChatSession).where(
@@ -136,6 +142,9 @@ def search_episodes(
             db, context.principal
         ).can_access_resource(context.workspace, "session", session.id, "read"):
             raise AppError(404, "conversation_not_found", "Conversation was not found")
+    owner = Owner(context.workspace.tenant_id, context.workspace.id, context.principal.user_id)
+    if not read_fence(db, owner, payload.conversation_id):
+        return []
     return MemoryEpisodeService(db, event_store(db, settings)).search(
         memory_scope(
             context,

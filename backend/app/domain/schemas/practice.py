@@ -14,6 +14,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.domain.schemas.learning import AnswerSelections
+from app.domain.schemas.practice_board import QuestionPresentation
 
 AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4_000)]
 
@@ -96,6 +97,7 @@ class PracticeTrendPointView(BaseModel):
 # Session
 # --------------------------------------------------------------------------- #
 class PracticeSessionSummaryView(BaseModel):
+    exercise_ids: list[str] = Field(default_factory=list)
     id: str
     mode: str
     status: str
@@ -116,6 +118,7 @@ class PracticeSessionSummaryView(BaseModel):
 
 
 class PracticeSessionItemView(BaseModel):
+    presentation: QuestionPresentation | None = None
     position: int
     exercise_id: str
     node_id: str
@@ -158,6 +161,8 @@ class PracticeSessionView(BaseModel):
 
 class PracticeSessionCreateRequest(BaseModel):
     mode: PracticeSessionMode = "scheduled"
+    exercise_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=36)]] = Field(default_factory=list, max_length=100)
+    title: str = Field(default="", max_length=200)
     node_ids: list[str] = Field(default_factory=list, max_length=30)
     question_type: Literal[
         "single_choice",
@@ -179,6 +184,7 @@ class PracticeSessionCreateRequest(BaseModel):
 
 class PracticeAnswerRequest(BaseModel):
     exercise_id: str
+    expected_attempts: int | None = Field(default=None, ge=0)
     answer: AnswerText | AnswerSelections
     duration_ms: int = Field(default=0, ge=0, le=3_600_000)
 

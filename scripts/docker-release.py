@@ -84,6 +84,12 @@ def oci_model(source: Path, version: str, image: str, repository: str) -> dict:
     # Reproduce interpolation inside the updater without a host .env mount.
     # Preserve placeholders: publishing must never bake in CI/user secrets.
     variables = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", json.dumps(model)))
+    # Keep optional pass-through values unset. Substituting an empty string
+    # changes the second Compose parse and overrides restored profile settings.
+    for service in model['services'].values():
+        for variable, value in service.get('environment', {}).items():
+            if value is None and variable.startswith('LEARNGRAPH_'):
+                updater['environment'].setdefault(variable, None)
     for variable in sorted(variables):
         updater["environment"].setdefault(variable, f"${{{variable}:-}}")
     return model

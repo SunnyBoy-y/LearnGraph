@@ -4,6 +4,10 @@ from fastapi import APIRouter, Query, status
 from pydantic import BaseModel
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
+from app.core.errors import AppError
+from app.domain.schemas.practice_board import AcceptPaper
+from app.services.authorization import AuthorizationService
+from app.services.practice_board import accept_paper
 from app.domain.schemas.practice import (
     PracticeAnswerRequest,
     PracticeAnswerResult,
@@ -69,9 +73,20 @@ def create_practice_session(
     settings: AppSettings,
     tz_offset_minutes: int = Query(default=0, ge=-840, le=840),
 ) -> PracticeSessionView:
+    if payload.exercise_ids:
+        allowed = AuthorizationService(db, context.principal).filter_accessible_ids(
+            context.workspace, "exercise", payload.exercise_ids, "read"
+        )
+        if allowed != set(payload.exercise_ids):
+            raise AppError(404, "practice_item_not_found", "所选题目不可用")
     return service(db, context, settings).create_session(
         payload, tz_offset_minutes=tz_offset_minutes
     )
+
+
+@router.post("/papers", response_model=PracticeSessionView, status_code=status.HTTP_201_CREATED)
+def publish_paper(payload: AcceptPaper, db: DB, context: CurrentWorkspace, settings: AppSettings):
+    return accept_paper(service(db, context, settings), context, payload)
 
 
 @router.get("/sessions", response_model=list[PracticeSessionSummaryView])

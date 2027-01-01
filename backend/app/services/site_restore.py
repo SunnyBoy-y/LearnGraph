@@ -55,6 +55,9 @@ def recover_sqlite_offline(settings: Settings) -> dict:
     recovery_id = journal["id"]
     database = Path(journal["database"])
     database_before = Path(journal["database_before"])
+    from app.core.sqlite_shards import folder
+    if journal.get('had_shards') and folder(database_before).exists():
+        folder(database_before).rename(folder(database))
     if journal.get("had_database"):
         if database_before.exists():
             _copy_database(database_before, database)
@@ -167,6 +170,10 @@ def _restore_validated(members, settings: Settings, env_file: Path) -> dict:
     swapped: list[tuple[Path, Path, bool]] = []
     external_files: list[tuple[Path, bytes | None]] = []
     had_database = database.exists()
+    from app.core.sqlite_shards import folder
+    had_shards = folder(database).exists()
+    if had_shards and (not had_database or folder(database).resolve() != folder(database)):
+        raise AppError(409, 'sqlite_restore_invalid_layout', 'SQLite layout requires recovery before restore')
     had_env = env_file.exists()
     journal_path = state_root(settings) / "site-restore.json"
     journal_roots = [
@@ -185,6 +192,7 @@ def _restore_validated(members, settings: Settings, env_file: Path) -> dict:
         "database": str(database),
         "database_before": str(database_before),
         "had_database": had_database,
+        "had_shards": had_shards,
         "env_file": str(env_file),
         "env_before": str(env_before),
         "had_env": had_env,
@@ -288,6 +296,8 @@ def _restore_validated(members, settings: Settings, env_file: Path) -> dict:
                 else:
                     target.write_bytes(content)
                     os.chmod(target, 0o600)
+            if had_shards:
+                folder(database).rename(folder(database_before))
             _copy_database(snapshot, database)
             # Restore accounts/permissions but revoke historical sessions.
             with closing(sqlite3.connect(database, timeout=5)) as connection:
@@ -306,6 +316,8 @@ def _restore_validated(members, settings: Settings, env_file: Path) -> dict:
             temporary_env.replace(env_file)
             atomic_json(journal_path, {**journal, "state": "COMPLETED"})
         except Exception:
+            if had_shards and folder(database_before).exists():
+                folder(database_before).rename(folder(database))
             if had_database:
                 _copy_database(database_before, database)
             else:

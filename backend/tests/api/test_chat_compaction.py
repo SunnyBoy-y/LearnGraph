@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -8,6 +9,7 @@ from sqlalchemy import select
 
 from app.core.database import SessionLocal
 from app.domain.models import ChatGoalRun, ChatSession, ContextSummary, Message
+from app.prompts.turn import evidence_block
 from app.providers.ports.model import ProviderStreamEvent
 from app.providers.remote.openai import ProviderHTTPError
 from app.services.chat import ChatService
@@ -274,6 +276,7 @@ def test_manual_compact_endpoint_supports_focus_and_force(
     skipped_body = skipped_resp.json()
     assert skipped_body["skipped"] is True
     assert skipped_body["reason"] == "context_too_small"
+    assert client.get(f"/api/v1/sessions/{sid}/context-summary", headers=headers).json() is None
 
     # With focus + force, manual compact runs synchronous structured handoff summary
     focus_text = "保留 SQLite 锁报错堆栈与 Redis 缓存键名"
@@ -295,6 +298,49 @@ def test_manual_compact_endpoint_supports_focus_and_force(
         )
         assert len(summaries) == 1
         assert summaries[0].kind == "model"
+        view = client.get(f"/api/v1/sessions/{sid}/context-summary", headers=headers).json()
+        assert view["summary"] == summaries[0].summary
+        assert view["last_message_id"] == summaries[0].source_message_ids[-1]
+        assert view["turn_count"] == 1
+
+
+def test_compaction_view_matches_active_prefix_and_counts_only_user_turns(client, register_user, auth_headers):
+    headers, sid = _start_session(client, register_user, auth_headers)
+    other, _ = _start_session(client, register_user, auth_headers)
+    path = f"/api/v1/sessions/{sid}"
+    with SessionLocal() as db:
+        workspace_id = db.get(ChatSession, sid).workspace_id
+        rows = []
+        for i, role in enumerate(("user", "assistant", "user", "assistant", "user", "assistant")):
+            row = Message(workspace_id=workspace_id, session_id=sid, role=role, content=f"text {i}",
+                          created_at=datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=i),
+                          provider_trace={"turn_origin": {"kind": "goal_continuation"}} if i == 2 else {})
+            db.add(row)
+            db.flush()
+            rows.append(row)
+        covered = rows[:4]
+        ids = [m.id for m in covered]
+        for version, kind in enumerate(("model", "mechanical", "background"), 1):
+            record = ContextSummary(workspace_id=workspace_id, session_id=sid, version=version, kind=kind,
+                                    source_message_ids=ids, summary=kind * 80,
+                                    source_hash=ChatService._hash("\n".join(f"{m.id}:{m.content}" for m in covered)),
+                                    estimated_tokens_before=2000, estimated_tokens_after=400)
+            db.add(record)
+            db.flush()
+            if kind == "mechanical":
+                expected = {"id": record.id, "session_id": sid, "last_message_id": ids[-1], "turn_count": 1,
+                            "message_count": 4, "summary": record.summary}
+        db.commit()
+
+    for route in ("context-usage", "context-summary"):
+        assert client.get(f"{path}/{route}", headers=other).status_code == 404
+    assert client.get(f"{path}/context-summary", headers=headers).json() == expected
+    assert client.get(f"{path}/context-usage", headers=headers).json()["compaction"] == expected
+    with SessionLocal() as db:
+        db.get(Message, ids[0]).content = "edited"
+        db.commit()
+    assert client.get(f"{path}/context-summary", headers=headers).json() is None
+    assert client.get(f"{path}/context-usage", headers=headers).json()["compaction"] is None
 
 
 def test_reactive_overflow_compact_recovers_without_reexecuting_tools(
@@ -430,6 +476,7 @@ def test_old_turns_are_summarized_only_at_threshold_and_reused_after_reload(
     status = client.get(f"/api/v1/sessions/{sid}/context-usage?agent_mode=false", headers=headers).json()
     assert status["compaction_threshold_tokens"] == status["pre_turn_threshold_tokens"] == 90000
     assert status["compacted_message_count"] == 0
+    assert status["compaction"] is None
     provider.capabilities["chat_compaction_ratio"] = 0.12
     # Retry the database transaction without repeating the summary API call.
     import sqlite3
@@ -458,6 +505,11 @@ def test_old_turns_are_summarized_only_at_threshold_and_reused_after_reload(
         assert len(db.scalars(select(Message).where(Message.session_id == sid)).all()) == 8
         summary = db.scalar(select(ContextSummary).where(ContextSummary.session_id == sid, ContextSummary.kind == "model"))
         assert len(summary.source_message_ids) == 2
+        view = client.get(f"/api/v1/sessions/{sid}/context-usage", headers=headers).json()["compaction"]
+        assert view["last_message_id"] == summary.source_message_ids[-1]
+        assert view["summary"] == summary.summary
+        assert evidence_block("history_summary", view["summary"]) in [m["content"] for m in provider.histories[-1]]
+        assert len(provider.summary_prompts) == 1
 
 
 def test_first_turn_reduces_output_if_upstream_tokenizer_overflows(client, register_user, auth_headers, monkeypatch):

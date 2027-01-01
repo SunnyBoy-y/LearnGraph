@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 API_HEALTH = "http://127.0.0.1:8000/api/v1/livez"
 PREVIEW_HEALTH = "http://127.0.0.1:8001/api/v1/livez"
@@ -57,13 +58,26 @@ def serve() -> int:
     try:
         children.append(start("app.main:app", 8000))
         # Initialize schema/routes before preview opens read-only connections.
-        deadline = time.monotonic() + float(os.environ.get("LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT", "180"))
+        budget = float(os.environ.get("LEARNGRAPH_CONTAINER_STARTUP_TIMEOUT", "180"))
+        deadline = time.monotonic() + budget
+        from sqlalchemy.engine import make_url
+        url = make_url(os.environ.get('LEARNGRAPH_DATABASE_URL', 'sqlite:////data/learngraph.db'))
+        progress = Path(url.database + '.shards') / 'progress' if url.database and url.get_backend_name() == 'sqlite' else None
+        last = 0
         while not stopping:
             if children[0].poll() is not None:
                 print("API exited before preview startup", file=sys.stderr, flush=True)
                 return 1
             if healthy(API_HEALTH):
                 break
+            if progress:
+                try:
+                    stamp = progress.stat().st_mtime_ns
+                except FileNotFoundError:
+                    stamp = 0
+                if stamp > last:
+                    last = stamp
+                    deadline = time.monotonic() + budget
             if time.monotonic() >= deadline:
                 print("API startup timed out", file=sys.stderr, flush=True)
                 return 1

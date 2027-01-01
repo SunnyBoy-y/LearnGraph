@@ -54,13 +54,19 @@ class ReleaseTests(unittest.TestCase):
             host = json.loads(subprocess.check_output(command, env=env))
             # `config` escapes dollars for a second Compose parse; Docker's
             # actual container environment has the unescaped literal values.
-            sidecar_env = {**env, **{k: v.replace("$$", "$") for k, v in
-                                   host["services"]["release-updater"]["environment"].items()}}
+            forwarded = host['services']['release-updater']['environment']
+            self.assertIsNone(forwarded['LEARNGRAPH_MAX_UPLOAD_BYTES'])
+            sidecar_env = {**env, **{k: v.replace("$$", "$") for k, v in forwarded.items() if v is not None}}
             sidecar = json.loads(subprocess.check_output(command, env=sidecar_env))
             self.assertEqual(host, sidecar)
             self.assertEqual(host["services"]["app"]["ports"][0]["published"], "28500")
             self.assertEqual(host["services"]["app"]["environment"]["LEARNGRAPH_MASTER_KEY"],
                              env["LEARNGRAPH_MASTER_KEY"].replace("$", "$$"))
+            overrides = {'LEARNGRAPH_MAX_UPLOAD_BYTES': '3145728', 'LEARNGRAPH_SQLITE_ROLLBACK_DAYS': '2'}
+            configured = json.loads(subprocess.check_output(command, env={**env, **overrides}))
+            for key, value in overrides.items():
+                self.assertEqual(configured['services']['release-updater']['environment'][key], value)
+                self.assertEqual(configured['services']['app']['environment'][key], value)
 
     def test_release_keeps_services_and_never_requires_a_local_build(self):
         version = (ROOT / "VERSION").read_text().strip()

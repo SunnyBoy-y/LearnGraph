@@ -109,20 +109,17 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         self.base_url = normalize_anthropic_api_base_url(self.base_url)
 
     def _client(self) -> ContextManager[httpx.Client | _ReusableHTTPClient]:
+        headers = merge_provider_request_headers(
+            api_key=self.api_key, extra_headers=self.extra_headers, accept="application/json",
+            authorization_scheme=self.authorization_scheme,
+        )
+        headers.setdefault("anthropic-version", "2023-06-01")
         if self.transport is None:
-            return lease_client(self, merge_provider_request_headers(
-                api_key=self.api_key, extra_headers=self.extra_headers, accept="application/json",
-                authorization_scheme="anthropic",
-            ))
+            return lease_client(self, headers)
         if self._http_client is None:
             self._http_client = _ReusableHTTPClient(
                 httpx.Client(
-                    headers=merge_provider_request_headers(
-                        api_key=self.api_key,
-                        extra_headers=self.extra_headers,
-                        accept="application/json",
-                        authorization_scheme="anthropic",
-                    ),
+                    headers=headers,
                     timeout=self.timeout_seconds,
                     transport=self.transport,
                 )
@@ -264,6 +261,15 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
             return payload
         actual = options.actual_reasoning_effort
         thinking_mode = options.thinking_mode
+        if self.provider_type in {'ollama', 'ollama_cloud'}:
+            from app.providers.remote.ollama import ollama_think_value
+
+            value = ollama_think_value(thinking_mode, actual)
+            if isinstance(value, bool):
+                payload['thinking'] = {'type': 'enabled' if value else 'disabled'}
+            else:
+                payload['output_config'] = {'effort': value}
+            return payload
         if thinking_mode == "off":
             _, _, needs_explicit_disable = self._thinking_capabilities(self.model_id)
             if needs_explicit_disable:
@@ -657,6 +663,8 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
                 }
             ],
         }
+        if self.provider_type == 'ollama':
+            payload['temperature'] = 0
         payload = self._apply_call_options(payload, responses=False)
         try:
             with self._client() as client:

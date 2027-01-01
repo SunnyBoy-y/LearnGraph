@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.core.admin_setup import admin_setup_complete, claim_admin_setup
+from app.core.admin_setup import LOCAL_TENANT_ID, admin_setup_complete, claim_admin_setup
 from app.core.config import get_settings
 from app.core.security import hash_password, normalize_identity
 from app.domain.models import (
@@ -30,7 +30,6 @@ from app.services.authorization import ensure_permission_catalog
 
 
 DEMO_WORKSPACE_ID = "demo-workspace"
-LOCAL_TENANT_ID = "local-tenant"
 
 
 def ensure_auth_identities(db: Session) -> None:

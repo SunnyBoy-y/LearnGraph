@@ -97,7 +97,7 @@ _INTENT_MATRIX: list[tuple[str, re.Pattern[str], float, tuple[MemoryRoute, ...]]
             r"(掌握|复习|熟练|学会|mastery|review|learn|记住|背诵|练习)", re.I
         ),
         0.85,
-        ("learning_state",),
+        ("learning_state", "memory"),
     ),
     # User preference / habit
     (

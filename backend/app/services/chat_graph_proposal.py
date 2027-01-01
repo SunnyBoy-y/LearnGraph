@@ -201,7 +201,7 @@ def generate(
             for node in prompt_nodes
         )
         edge_context = "\n".join(
-            f"- {edge.source_node_id} -[{edge.relation}]-> {edge.target_node_id}" for edge in graph_edges
+            f"- {edge.source_node_id} -[{edge.relation}]-> {edge.target_node_id} (edge_id={edge.id})" for edge in graph_edges
         )
         base_revision = graph.revision
         target_context = (
@@ -244,6 +244,12 @@ def generate(
             "Keep the proposal small and reviewable (typically 1–6 node changes)."
         )
 
+    links_only = mode == "update" and any(word in payload.content for word in (
+        "只补联系", "只补充联系", "只补关系", "只添加关系", "只添加联系", "不改目录", "不改节点", "不拆节点", "只连线"))
+    if links_only:
+        action_rules = ("Only propose non-structural links among the listed node IDs and relevant material references. "
+                        "No node or hierarchy edits, removals, replacements or new prerequisite constraints. "
+                        "For analogy supply conditions and both endpoint citations (file_id, chunk_id, side).")
     recent_messages = chat._session_timeline(session.id)[-8:]
     history_context = "\n\n".join(
         f"[{message.role} message_id={message.id}]\n{message.content[:2_000]}" for message in recent_messages
@@ -343,6 +349,10 @@ def generate(
             )
             provider_returned = True
             candidate = ModelConversationGraphProposal.model_validate(raw)
+            if links_only and (candidate.nodes or any(e.relation in {"contains", "prerequisite"} or e.replace_edge_id
+                    or not {e.source_ref, e.target_ref} <= prompt_node_ids for e in candidate.edges)
+                    or any(m.node_ref not in prompt_node_ids for m in candidate.materials)):
+                raise AppError(422, "graph_links_only", "仅允许为所选节点补充联系和依据。")
             change_service.validate_proposal(candidate, mode=mode, graph=graph)
             proposal = candidate
         except Exception as exc:

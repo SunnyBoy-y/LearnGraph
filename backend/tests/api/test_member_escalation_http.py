@@ -18,61 +18,6 @@ from sqlalchemy import text
 from app.core.database import SessionLocal
 
 
-def _create_org_and_member(client, register_user, auth_headers):
-    """建组织（A 为 Admin）+ B 以 Member 加入。返回 (ws, token_a, token_b, org_id)。
-
-    注册会为每个用户创建独立 tenant，而组织成员必须同 tenant；
-    因此把 B 的 user.tenant_id 对齐 A 后让 B 重新登录取新 token。
-    """
-    token_a, _, _, _ = register_user("orgA")
-    token_b, _, _, _ = register_user("orgB")
-    me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
-    me_b = client.get("/api/v1/auth/me", headers=auth_headers(token_b)).json()
-    tenant_a = me_a["tenant_id"]
-    # B 对齐 tenant 并重新登录
-    from app.core.database import SessionLocal
-    from sqlalchemy import text as _text
-
-    with SessionLocal() as db:
-        db.execute(
-            _text("UPDATE users SET tenant_id=:t WHERE id=:uid"),
-            {"t": tenant_a, "uid": me_b["id"]},
-        )
-        db.commit()
-    login_b = client.post(
-        "/api/v1/auth/login",
-        json={"username": me_b["username"], "password": "ApiTest@Pass2026!x"},
-    )
-    assert login_b.status_code == 200, login_b.text
-    token_b = login_b.json()["access_token"]
-    r = client.post(
-        "/api/v1/organizations",
-        headers=auth_headers(token_a),
-        json={"name": f"审计组织 {uuid.uuid4().hex[:6]}", "workspace_name": "成员共享空间"},
-    )
-    assert r.status_code == 201, r.text
-    org_id = r.json()["id"]
-    # 组织工作区 id 从库中取
-    with SessionLocal() as db:
-        ws = db.execute(
-            _text("SELECT id FROM workspaces WHERE organization_id=:oid"),
-            {"oid": org_id},
-        ).scalar_one()
-    # Member 角色
-    roles = client.get(
-        f"/api/v1/organizations/{org_id}/roles", headers=auth_headers(token_a)
-    ).json()
-    member_role = next((x["id"] for x in roles if x["name"] == "Member"), None)
-    assert member_role, roles
-    r = client.post(
-        f"/api/v1/organizations/{org_id}/memberships",
-        headers=auth_headers(token_a),
-        json={"user_id": me_b["id"], "role_id": member_role},
-    )
-    assert r.status_code == 201, r.text
-    return ws, token_a, token_b, org_id
-
-
 def _insert_fetch_auth(client, headers, ws: str, actor_id: str, status: str = "pending") -> str:
     # chat_session_id 有外键约束，先通过 API 建真实会话
     r = client.post(
@@ -109,9 +54,9 @@ def _insert_fetch_auth(client, headers, ws: str, actor_id: str, status: str = "p
 
 
 
-def test_member_cannot_decide_others_fetch_auth(client, register_user, auth_headers):
+def test_member_cannot_decide_others_fetch_auth(client, legacy_shared_workspace, auth_headers):
     """S1-1 固化：B（Member）对 A 的 fetch 审批做 decision → 403。"""
-    ws, token_a, token_b, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, token_b, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     rid = _insert_fetch_auth(client, auth_headers(token_a, ws), ws, me_a["id"], "pending")
     r = client.post(
@@ -122,9 +67,9 @@ def test_member_cannot_decide_others_fetch_auth(client, register_user, auth_head
     assert r.status_code == 403, f"Member 代决定他人 fetch 审批应 403，实际 {r.status_code}"
 
 
-def test_owner_can_decide_own_fetch_auth(client, register_user, auth_headers):
+def test_owner_can_decide_own_fetch_auth(client, legacy_shared_workspace, auth_headers):
     """对照：A（owner）决定自己的 fetch 审批 → 200。"""
-    ws, token_a, _, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     rid = _insert_fetch_auth(client, auth_headers(token_a, ws), ws, me_a["id"], "pending")
     r = client.post(
@@ -135,9 +80,9 @@ def test_owner_can_decide_own_fetch_auth(client, register_user, auth_headers):
     assert r.status_code == 200, r.text
 
 
-def test_member_cannot_resume_others_fetch_auth(client, register_user, auth_headers):
+def test_member_cannot_resume_others_fetch_auth(client, legacy_shared_workspace, auth_headers):
     """S1-1 固化：B 对 A 的 approved+resume_payload 请求做 resume → 403。"""
-    ws, token_a, token_b, _ = _create_org_and_member(client, register_user, auth_headers)
+    ws, token_a, token_b, *_ = legacy_shared_workspace
     me_a = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     rid = _insert_fetch_auth(client, auth_headers(token_a, ws), ws, me_a["id"], "approved")
     r = client.post(

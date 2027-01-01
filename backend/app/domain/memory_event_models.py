@@ -16,11 +16,15 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
-from app.domain.models import TimestampMixin, WorkspaceScopedMixin, new_id, utc_now
+from app.domain.models import (
+    MemoryDraft, MemoryEvidence, MemoryJournalEntry, MemoryProviderBinding,
+    MemoryRecord, MemoryRevision, TimestampMixin, WorkspaceScopedMixin, new_id, utc_now,
+)
 
 
 class MemoryStream(Base, TimestampMixin):
@@ -366,6 +370,7 @@ class LearningNodeState(Base, TimestampMixin):
     last_assessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     next_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     source_evidence_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    performance_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
     algorithm_version: Mapped[str] = mapped_column(String(40), default="learning-state-v1")
     stream_version: Mapped[int] = mapped_column(Integer, default=0)
     head_event_id: Mapped[str] = mapped_column(String(64), index=True)
@@ -441,6 +446,161 @@ class MemoryRetrievalTrace(Base, TimestampMixin):
     strategy: Mapped[str] = mapped_column(String(40), default="hybrid_memory_v2")
     status: Mapped[str] = mapped_column(String(24), default="completed")
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PersonalScope:
+    tenant_id: Mapped[str] = mapped_column(String(64))
+    workspace_id: Mapped[str] = mapped_column(String(64))
+    subject_user_id: Mapped[str] = mapped_column(String(64))
+    scope_key: Mapped[str] = mapped_column(String(64))
+
+
+class MemoryGuard(Base, PersonalScope):
+    __tablename__ = "memory_guards"
+    # Single-key, small rows without secondary indexes need only one SQLite tree.
+    __table_args__ = {"sqlite_with_rowid": False}
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+    privacy_epoch: Mapped[int] = mapped_column(Integer, default=0)
+    phase: Mapped[str] = mapped_column(String(20), default="compat")
+    checkpoint: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    research_owner: Mapped[str] = mapped_column(String(64), default="")
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    selections: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class MemorySlot(Base, PersonalScope):
+    """One compiled condition/time partition per attribute. No plaintext source copies."""
+    __tablename__ = "memory_slots"
+    __table_args__ = (UniqueConstraint("scope_key", "slot_key"),
+                      Index("ix_slot_boundary", "next_boundary", sqlite_where=text("next_boundary IS NOT NULL")))
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slot_key: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    cells: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    next_boundary: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suppressed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suppression: Mapped[str] = mapped_column(String(16), default="")
+
+
+class MemoryDecision(Base, PersonalScope):
+    __tablename__ = "memory_decisions"
+    __table_args__ = (Index("ix_decision_slot_seq", "slot_id", "known_seq"),
+                      Index("ix_decision_record", "record_id", "revision", "workspace_id"))
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    slot_id: Mapped[str] = mapped_column(String(64))
+    record_id: Mapped[str] = mapped_column(String(64))
+    revision: Mapped[int] = mapped_column(Integer)
+    known_seq: Mapped[int] = mapped_column(Integer)
+    digest: Mapped[str] = mapped_column(String(64))
+    decision_by: Mapped[str] = mapped_column(String(20))
+    decision: Mapped[str] = mapped_column(String(20))
+    lifecycle: Mapped[str] = mapped_column(String(20), default="active")
+    attributes: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MemoryDependency(Base, PersonalScope):
+    """Versioned edges, independent of the old endpoint-only relation constraint."""
+    __tablename__ = "memory_dependencies"
+    __table_args__ = (
+        UniqueConstraint("target", "group_id", "scope_key", "source", "source_rev", "target_rev", "kind"),
+        Index("ix_memory_dependents", "workspace_id", "source", "source_rev"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String(160))
+    source_rev: Mapped[str] = mapped_column(String(64))
+    target: Mapped[str] = mapped_column(String(160))
+    target_rev: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(20))
+    group_id: Mapped[str] = mapped_column(String(64), default="-")
+    status: Mapped[str] = mapped_column(String(20), default="active")
+
+
+class MemoryIssue(Base, PersonalScope, TimestampMixin):
+    __tablename__ = "memory_issues"
+    __table_args__ = (Index("ix_memory_ready", "status", "wake_at", "priority"),
+                      Index("ix_memory_watch", "scope_key", "object_key", "status"))
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40))
+    object_key: Mapped[str] = mapped_column(String(64))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(24))
+    wake_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    priority: Mapped[float] = mapped_column(Float)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    goal: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MemoryChoice(Base, PersonalScope):
+    __tablename__ = "memory_choices"
+    __table_args__ = (Index("ix_choice_window", "scope_key", "context_key", "observed_at"),
+                      Index("ix_choice_session", "workspace_id", "session_id"))
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    context_key: Mapped[str] = mapped_column(String(64))
+    session_id: Mapped[str] = mapped_column(String(36))
+    message_id: Mapped[str] = mapped_column(String(36))
+    anchor_id: Mapped[str | None] = mapped_column(String(36))
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class MemoryBudget(Base):
+    __tablename__ = "memory_budgets"
+    __table_args__ = {"sqlite_with_rowid": False}
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    limits: Mapped[dict] = mapped_column(JSON, default=dict)
+    floor: Mapped[dict] = mapped_column(JSON, default=dict)
+    held: Mapped[dict] = mapped_column(JSON, default=dict)
+    spent: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class MemoryReceipt(Base, TimestampMixin):
+    __tablename__ = "memory_budget_receipts"
+    __table_args__ = {"sqlite_with_rowid": False}
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    buckets: Mapped[list] = mapped_column(JSON)
+    upper: Mapped[dict] = mapped_column(JSON)
+    actual: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16))
+
+
+def _sqlite_access_paths(model, *, redundant=(), sparse=()):
+    """Fresh SQLite schemas only. Keep existing databases and PostgreSQL indexes intact."""
+    for index in model.__table__.indexes:
+        if index.unique or len(index.columns) != 1:
+            continue
+        column = next(iter(index.columns))
+        if column.name in redundant:
+            # Keep the read-only startup preflight in sync with conditional DDL.
+            index.info["ddl_dialects"] = ("postgresql",)
+            index.ddl_if(dialect=index.info["ddl_dialects"])
+        elif column.name in sparse:
+            index.dialect_options["sqlite"]["where"] = column.is_not(None)
+
+
+# Prefixes of existing compound keys, or payload fields never used for an
+# independent lookup. Sparse foreign references still support equality seeks.
+_sqlite_access_paths(MemoryRecord,
+    redundant={"atom_kind", "memory_layer", "audience_type", "assertion_type", "canonical_key", "provider_binding_id",
+               "child_agent_denied", "head_event_id", "scope_type", "atom_schema_version", "summary_eligibility",
+               "temporal_status", "sensitivity", "auto_recall_suppressed", "lifecycle_status", "ledger_status"},
+    sparse={"scope_id", "goal_id", "node_id", "session_id", "valid_until", "next_review_at", "supersedes_id",
+            "recoverable_until", "superseded_by_id", "file_id", "task_id", "project_id", "conversation_id"})
+_sqlite_access_paths(MemoryEvidence, redundant={"authorship", "profile_eligible", "content_hash", "observed_at"},
+                     sparse={"message_part_id", "message_id", "tool_call_id", "file_id"})
+_sqlite_access_paths(MemoryRevision, redundant={"is_active", "workspace_id"}, sparse={"session_id"})
+_sqlite_access_paths(MemoryDraft, redundant={"operation"}, sparse={"target_memory_id", "goal_id", "node_id", "session_id"})
+_sqlite_access_paths(MemoryJournalEntry, redundant={"operation", "tombstone"}, sparse={"audit_retention_until"})
+_sqlite_access_paths(MemoryProviderBinding, redundant={"workspace_id"})
+_sqlite_access_paths(MemoryStream, redundant={"tenant_id"}, sparse={"task_id"})
+_sqlite_access_paths(MemoryEvent, redundant={"tenant_id", "stream_id", "producer", "sensitivity"},
+                     sparse={"correlation_id", "causation_id", "conversation_id", "file_id", "knowledge_node_id",
+                             "project_id", "task_id"})
+_sqlite_access_paths(MemoryProjectionOutbox,
+                     redundant={"status", "available_at", "projection_kind", "tenant_id", "aggregate_id"})
+_sqlite_access_paths(MemorySearchDocument,
+    redundant={"target_type", "tenant_id", "memory_layer", "memory_type", "zone", "sensitivity", "content_hash",
+               "source_event_id"}, sparse={"conversation_id", "file_id", "project_id", "task_id", "knowledge_node_id"})
 
 
 @dataclass(frozen=True, slots=True)

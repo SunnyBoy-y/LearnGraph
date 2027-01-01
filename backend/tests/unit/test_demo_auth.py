@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import Base, get_db
 from app.core.errors import install_error_handlers
 from app.core.security import hash_password
-from app.domain.models import User
+from app.domain.models import Tenant, User
 
 
 @pytest.fixture
@@ -124,6 +124,25 @@ def test_web_admin_cannot_enable_demo(demo_app):
     assert response.status_code == 409, response.text
     assert response.json()["error"]["code"] == "demo_status_managed_by_environment"
     assert db.get(User, "demo-user").status == "disabled"
+
+
+def test_last_admin_protection_is_global_and_only_counts_active_admins(demo_app):
+    _, db, client = demo_app
+    login = client.post("/api/v1/auth/login", json={"username": "admin", "password": "SetupPass123"}).json()
+    headers = {"Authorization": f"Bearer {login['access_token']}"}
+    impact = "/api/v1/auth/account/deletion-impact"
+    assert client.get(impact, headers=headers).json()["can_delete"] is False
+    db.add(Tenant(id="legacy", name="Legacy"))
+    db.add(User(id="legacy-admin", tenant_id="legacy", username="older", username_normalized="older",
+                password_hash=hash_password("LegacyAdmin123"), is_system_admin=True))
+    db.commit()
+    assert client.get(impact, headers=headers).json()["can_delete"] is True
+    assert client.patch("/api/v1/users/legacy-admin/status", headers=headers, json={"status": "disabled"}).status_code == 200
+    assert client.get(impact, headers=headers).json()["can_delete"] is False
+    response = client.post("/api/v1/auth/delete-account", headers=headers,
+                           json={"current_password": "SetupPass123", "confirmation": "admin"})
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "account_deletion_blocked"
 
 
 def test_regular_login_cannot_bypass_env_gate(demo_app):

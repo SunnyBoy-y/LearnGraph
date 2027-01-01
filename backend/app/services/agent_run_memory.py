@@ -88,6 +88,7 @@ class AgentRunProjectionService:
                 AgentRunProjection.id == run_id,
                 AgentRunProjection.tenant_id == scope.tenant_id,
                 AgentRunProjection.workspace_id == scope.workspace_id,
+                AgentRunProjection.subject_user_id == scope.principal_user_id,
             )
         )
         if row is None:
@@ -133,16 +134,20 @@ class StrategyPromotionService:
         self.db = db
 
     def evaluate(self, strategy: StrategyMemory, *, user_confirmed: bool = False) -> StrategyMemory:
-        successes = len(set(strategy.successful_run_ids_json))
-        failures = len(set(strategy.failed_run_ids_json))
+        from app.services.memory_learning import wilson
+        failed = set(strategy.failed_run_ids_json)
+        successes = len(set(strategy.successful_run_ids_json) - failed)
+        failures = len(failed)
         total = successes + failures
         strategy.success_rate = successes / total if total else 0.0
-        if successes >= 2 or (successes >= 1 and user_confirmed):
+        strategy.confidence = wilson(successes, total)
+        context = strategy.environment_json or {}
+        if (total >= 12 and strategy.confidence >= .65 and context.get("authoritative_outcomes")
+                and context.get("comparable_contexts", 0) >= 2 and context.get("unknowns") == 0):
             strategy.status = "verified"
         elif total >= 3 and strategy.success_rate < 0.5:
             strategy.status = "degraded"
         else:
             strategy.status = "candidate"
-        strategy.confidence = min(1.0, total / 5.0) * strategy.success_rate
         self.db.flush()
         return strategy

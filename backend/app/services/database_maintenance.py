@@ -118,7 +118,8 @@ def backup(settings, destination: Path, *, owner=None) -> dict:
                     closing(sqlite3.connect(database, timeout=backup_timeout)) as copy,
                 ):
                     live.execute(f"PRAGMA busy_timeout={int(backup_timeout * 1000)}")
-                    live.backup(copy, pages=256, sleep=0.02)
+                    from app.core.sqlite_shards import backup_into
+                    backup_into(live, copy, source, pages=256, sleep=0.02)
                     if copy.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or copy.execute("PRAGMA foreign_key_check").fetchone():
                         raise AppError(422, "database_backup_invalid", "SQLite 备份校验失败")
                 metadata, database_name = {"engine": "sqlite"}, "database.sqlite3"

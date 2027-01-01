@@ -173,7 +173,9 @@ class FileBrowser:
             scope.append(self.origin == origin)
         if q.strip():
             scope.append(self.lower(FileRecord.original_name).contains(q.strip().lower(), autoescape=True))
-        if status != "all":
+        if status in ("indexed", "failed"):
+            scope.append(FileRecord.parse_status == status)
+        elif status != "all":
             scope.append(self.status == status)
         if category != "all":
             scope.append(self.category == category)

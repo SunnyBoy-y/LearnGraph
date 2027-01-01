@@ -558,7 +558,7 @@ def ask(payload: AskRequest, db: DB, settings: AppSettings) -> dict[str, Any]:
             conversation_id=session_id,
             agent_id="main_agent",
         )
-        routed = MemoryRouter(MemoryHybridRetriever(db), db=db).route(
+        routed = MemoryRouter(MemoryHybridRetriever(db, include_benchmark=True), db=db).route(
             scope, payload.content, top_k=payload.top_k, min_score=payload.min_score
         )
         db.commit()

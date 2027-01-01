@@ -1,20 +1,108 @@
 """Exact, bounded-memory usage rollups without per-event result transport."""
 import json
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import asdict
+from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
+from threading import Lock
+from weakref import WeakKeyDictionary
 
 from sqlalchemy import Text, case, cast, func, literal, select
 
 from app.core.money import decimal_amount, exact_money
+from app.core.usage_days import usage_days_installed
 from app.domain.models import UsageEvent
 
 E = UsageEvent.__table__.c
 
 
+class _ReportDays:
+    def __init__(self):
+        self.lock = Lock()
+        self.versions = None
+        self.rows = []
+
+
+_engines = WeakKeyDictionary()
+_engines_lock = Lock()
+
+
+def _changed_days(days):
+    # ISO date strings also include legacy rows written without fractional
+    # seconds at midnight. Use a range for the index, retaining the exact
+    # bucket test for non-contiguous changes and nonstandard legacy dates.
+    buckets = func.substr(E.created_at, 1, 10).in_(days)
+    try:
+        first, last = min(days), max(days)
+        end = (date.fromisoformat(last) + timedelta(days=1)).isoformat()
+    except (ValueError, OverflowError):
+        return buckets
+    if len(first) != 10 or len(last) != 10 or last >= end:
+        return buckets
+    return (E.created_at >= first) & (E.created_at < end) & buckets
+
+
+def _cached_rows(db, query, cache_factory, key):
+    conn = db.connection()
+    driver = conn.connection.driver_connection
+    schema = driver.execute("PRAGMA main.schema_version").fetchone()[0]
+    installed = conn.info.get("lg_usage_schema")
+    if installed is None or installed[0] != schema:
+        installed = conn.info["lg_usage_schema"] = (schema, usage_days_installed(conn))
+    if not installed[1]:
+        return _rollup(db, query, cache_factory)
+
+    with _engines_lock:
+        entries = _engines.setdefault(conn.engine, OrderedDict())
+        entry = entries.setdefault(key, _ReportDays())
+        entries.move_to_end(key)
+        if len(entries) > 8:
+            entries.popitem(last=False)
+
+    def versions():
+        return dict(driver.execute(
+            "SELECT day,token FROM main._lg_usage_days WHERE workspace_id=? LIMIT 4097", (key[0],)
+        ))
+
+    # Only identical committed reads wait for one another. Writers, budget
+    # reservations and explicit transactions never use this lock or cache.
+    with entry.lock:
+        current = versions()
+        if len(current) > 4096:
+            return _rollup(db, query, cache_factory)
+        if entry.versions == current:
+            return entry.rows
+        dirty = set()
+        if entry.versions is not None:
+            dirty = {day for day in entry.versions.keys() | current.keys()
+                     if entry.versions.get(day) != current.get(day)}
+        partial = 0 < len(dirty) <= 64 and len(dirty) < len(current)
+        if partial:
+            rows = [row for row in entry.rows if row["day"] not in dirty]
+            rows.extend(_rollup(db, query.where(_changed_days(dirty)), cache_factory))
+        else:
+            rows = _rollup(db, query, cache_factory)
+        if current != versions():
+            # Never combine old cached days with a concurrently changed ledger.
+            return _rollup(db, query, cache_factory) if partial else rows
+        if len(rows) <= 1024 and len(json.dumps(rows)) <= 512 * 1024:
+            entry.versions, entry.rows = current, rows
+        return rows
+
+
 @exact_money
-def usage_aggregates(db, query, cache_factory):
+def usage_aggregates(db, query, cache_factory, *, committed_key=None):
+    rows = (_cached_rows(db, query, cache_factory, committed_key) if committed_key is not None
+            else _rollup(db, query, cache_factory))
+    components = defaultdict(Decimal)
+    for row in rows:
+        for name, value in row["components"].items():
+            components[name] += decimal_amount(value)
+    return rows, dict(components)
+
+
+def _rollup(db, query, cache_factory):
     sqlite = db.get_bind().dialect.name == "sqlite"
     keys = (
         E.provider_id, E.model_id, E.feature,
@@ -119,8 +207,4 @@ def usage_aggregates(db, query, cache_factory):
             group = groups[key]
             group.step(*row)
         rows = [group.data() for group in groups.values()]
-    components = defaultdict(Decimal)
-    for row in rows:
-        for name, value in row.pop("components").items():
-            components[name] += decimal_amount(value)
-    return rows, dict(components)
+    return rows

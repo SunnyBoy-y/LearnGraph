@@ -4,9 +4,10 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, bindparam, or_, select, text
 from app.domain.models import MemoryRecord
 from sqlalchemy.orm import Session
 
@@ -22,8 +23,11 @@ from app.services.memory_projector import (
     normalize_bm25_score,
     probe_memory_search_fts_capability,
 )
-from app.services.memory_safety import MemorySourceBatch, record_source_reason, unsafe_memory_reason, record_preference_verified
-from app.services.memory_usage import memory_usage, lexical_relevance, classify_memory, broad_recall, terms
+from app.services.memory_safety import (MemorySourceBatch, record_source_reason, unsafe_memory_reason,
+    event_document_sql, origin_access_sql, recall_scope_sql, record_preference_verified)
+from app.services.memory_usage import (
+    broad_recall, classify_memory, lexical_relevance, memory_usage, possible_presentation_preference, terms,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,11 +74,72 @@ def _tokens(value: str) -> set[str]:
     return tokens
 
 
+def _score(relevance, audience, importance, confidence, entity):
+    return (0.65 * relevance + 0.15 * audience + 0.10 * max(0.0, min(1.0, importance))
+            + 0.05 * max(0.0, min(1.0, confidence)) + 0.05 * entity)
+
+
+def _rank(score, observed_at, target_id, document_id):
+    try:
+        observed = datetime.fromisoformat(str(observed_at or '').replace('Z', '+00:00')).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        observed = 0.0
+    return (-score, -observed, target_id, document_id)
+
+
+@lru_cache(maxsize=32)
+def _search_shape(historical, cross_workspace, has_session, has_goal, has_project, benchmark):
+    """Cache SQL structure only. Every call supplies its own scope, clock and thresholds."""
+    d, r = MemorySearchDocument, MemoryRecord
+    actor = bindparam('recall_actor')
+    tenant = bindparam('recall_tenant')
+    layers = bindparam('recall_layers', expanding=True)
+    sensitivity = bindparam('recall_sensitivity', expanding=True)
+    now = bindparam('recall_at')
+    workspace = or_(d.workspace_id == bindparam('recall_workspace'),
+                    and_(d.workspace_id.is_(None), d.subject_user_id == actor))
+    if cross_workspace:
+        workspace = or_(workspace, d.subject_user_id == actor)
+    canonical = and_(
+        r.id.is_not(None), r.tenant_id == tenant,
+        recall_scope_sql(session_id=bindparam('recall_session') if has_session else None,
+                         goal_id=bindparam('recall_goal') if has_goal else None,
+                         node_ids=bindparam('recall_nodes', expanding=True),
+                         project_id=bindparam('recall_project') if has_project else None),
+        r.workspace_id.is_not_distinct_from(d.workspace_id),
+        or_(r.subject_user_id.is_(None), r.subject_user_id == actor),
+        r.state == 'active', r.lifecycle_status == 'active', r.ledger_status == 'active',
+        r.deleted_at.is_(None), r.content_destroyed_at.is_(None), r.auto_recall_suppressed.is_(False),
+        r.sensitivity.in_(sensitivity), r.memory_layer.in_(layers),
+        r.temporal_status.not_in(('cancelled', 'rescheduled', 'lapsed_unverified', 'expired')),
+    )
+    if historical:
+        canonical = and_(canonical, or_(r.atom_schema_version < 1,
+            r.summary_eligibility.in_(('durable', 'current', 'historical'))))
+        authorized = or_(canonical, and_(d.target_type == 'memory', r.id.is_(None), event_document_sql(history=True)))
+    else:
+        authorized = and_(canonical, r.zone != 'archive',
+            or_(r.atom_schema_version < 1, r.summary_eligibility.in_(('durable', 'current')),
+                and_(r.record_kind == 'event_summary', r.summary_eligibility == 'historical')),
+            or_(r.valid_from.is_(None), r.valid_from <= now),
+            or_(r.valid_until.is_(None), r.valid_until > now))
+    statement = (select(d, r).outerjoin(r, and_(d.target_type == 'memory', r.id == d.target_id))
+        .where(workspace, d.tenant_id == tenant, d.memory_layer.in_(layers),
+               or_(d.subject_user_id == actor, d.subject_user_id.is_(None)), d.sensitivity.in_(sensitivity),
+               or_(d.target_type == 'benchmark_evidence', authorized) if benchmark else authorized,
+               d.confidence >= bindparam('recall_confidence')).order_by(d.id))
+    if historical:
+        return statement.where(d.status.in_(('active', 'historical')))
+    return statement.where(d.status == 'active', or_(d.valid_from.is_(None), d.valid_from <= now),
+                           or_(d.valid_until.is_(None), d.valid_until > now))
+
+
 class MemoryHybridRetriever:
     """Scope-first structured + FTS retrieval with best-effort degradation."""
 
-    def __init__(self, db: Session) -> None:
+    def __init__(self, db: Session, *, include_benchmark: bool = False) -> None:
         self.db = db
+        self.include_benchmark = include_benchmark
 
     @turn_latency.timed("memory_search")
     def search(
@@ -102,51 +167,19 @@ class MemoryHybridRetriever:
         }
         query_tokens = _tokens(query)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        # ── Hard scope filters ──────────────────────────────────────────────
-        workspace_scope = (
-            (MemorySearchDocument.workspace_id == scope.workspace_id)
-            | (
-                MemorySearchDocument.workspace_id.is_(None)
-                & (MemorySearchDocument.subject_user_id == scope.principal_user_id)
-            )
-        )
-        if scope.cross_workspace_authorized:
-            workspace_scope = workspace_scope | (
-                MemorySearchDocument.subject_user_id == scope.principal_user_id
-            )
-        hard_filters = (
-            MemorySearchDocument.tenant_id == scope.tenant_id,
-            MemorySearchDocument.memory_layer.in_(allowed_layers),
-            MemorySearchDocument.status.in_(("active", "historical")) if window is not None else MemorySearchDocument.status == "active",
-            workspace_scope,
-            (MemorySearchDocument.subject_user_id == scope.principal_user_id)
-            | (MemorySearchDocument.subject_user_id.is_(None)),
-            MemorySearchDocument.sensitivity.in_(scope.allowed_sensitivity),
-        )
         if top_k <= 0:
             return RetrievalResult((), excluded)
         fts_scores = self._fts_scores(scope, query, limit=max(top_k * 5, 20))
         D, R = MemorySearchDocument, MemoryRecord
-        canonical_ok = and_(
-            R.tenant_id == scope.tenant_id,
-            R.workspace_id.is_not_distinct_from(D.workspace_id),
-            or_(R.subject_user_id.is_(None), R.subject_user_id == scope.principal_user_id),
-            R.state == "active", R.lifecycle_status == "active", R.ledger_status == "active",
-            R.zone != "archive" if window is None else True,
-            R.deleted_at.is_(None), R.content_destroyed_at.is_(None),
-            R.auto_recall_suppressed.is_(False),
-            R.sensitivity.in_(scope.allowed_sensitivity), R.memory_layer.in_(allowed_layers),
-            (or_(R.atom_schema_version < 1, R.summary_eligibility.in_(("durable", "current", "historical")))
-             if window is not None else
-             or_(R.atom_schema_version < 1, R.summary_eligibility.in_(("durable", "current")), and_(R.record_kind == "event_summary", R.summary_eligibility == "historical"))),
-            R.temporal_status.not_in(("cancelled", "rescheduled", "lapsed_unverified", "expired")),
-            or_(R.valid_until.is_(None), R.valid_until >= now) if window is None else True,
-        )
-        statement = (select(D, R).outerjoin(R, and_(D.target_type == "memory", R.id == D.target_id))
-            .where(*hard_filters, or_(R.id.is_(None), canonical_ok),
-                   or_(D.valid_until.is_(None), D.valid_until >= now) if window is None else True,
-                   D.confidence >= min_confidence)
-            .order_by(D.id))
+        statement = _search_shape(window is not None, scope.cross_workspace_authorized, bool(scope.conversation_id),
+                                  bool(scope.goal_id), bool(scope.project_id), self.include_benchmark)
+        if scope.agent_id != "main_agent":
+            statement = statement.where(or_(R.id.is_(None), R.child_agent_denied.is_(False)))
+        params = dict(recall_workspace=scope.workspace_id, recall_actor=scope.principal_user_id,
+                      recall_tenant=scope.tenant_id, recall_layers=tuple(allowed_layers),
+                      recall_sensitivity=tuple(scope.allowed_sensitivity), recall_session=scope.conversation_id,
+                      recall_goal=scope.goal_id, recall_project=scope.project_id, recall_nodes=tuple(scope.node_ids),
+                      recall_at=now, recall_confidence=min_confidence)
         pool_limit = max(top_k, min(200, max(24, top_k * 8)))
         pool = {}
         semantic_boosts = {}
@@ -163,24 +196,39 @@ class MemoryHybridRetriever:
             if isinstance(raw_sw, (int, float)) and not isinstance(raw_sw, bool) and raw_sw > 0:
                 semantic_weight = float(raw_sw)
             if embedding_enabled:
-                eligible = statement.order_by(None).with_only_columns(
+                eligible = statement.params(**params).order_by(None).with_only_columns(
                     D.target_id.label("target"), D.content_hash.label("projection_hash"),
                     R.content_hash.label("canonical_hash"),
-                ).where(D.target_type == "memory", D.workspace_id == scope.workspace_id).subquery()
+                ).where(D.target_type == "memory", D.workspace_id == scope.workspace_id,
+                        R.id.is_not(None), origin_access_sql(self.db, scope.principal_user_id, scope.workspace_id)).subquery()
                 semantic_boosts, embedding_status = cached_semantic_candidates(
-                    self.db, scope.workspace_id, get_settings(), query, eligible, embedding_cfg, limit=pool_limit * 2,
+                    self.db, scope.workspace_id, get_settings(), query, eligible, embedding_cfg,
                 )
         except Exception:
             embedding_status = "unavailable"
         turn_latency.mark("embedding_" + embedding_status)
 
+        from app.services.memory_governance import Owner, infer_intent
+        from app.services.memory_graph import neighbors
+        conditions = infer_intent(query)['condition']
+        if len(scope.node_ids) == 1:
+            conditions['node'] = scope.node_ids[0]
+        axes = list(conditions.items())
+        if scope.goal_id:
+            axes.append(('goal', scope.goal_id))
+        # Typed one-hop expansion feeds the same source, audience and usage checks as lexical hits.
+        if axes and not window:
+            semantic_boosts = dict(semantic_boosts)
+            for key in neighbors(self.db, Owner(scope.tenant_id, scope.workspace_id, scope.principal_user_id), axes):
+                semantic_boosts[key] = max(semantic_boosts.get(key, 0.), .35 * semantic_weight)
+
         def preliminary_rows(rows):
             for document, record in rows:
-                if document.target_type == "memory" and record is None:
-                    projection = document.metadata_json or {}
-                    if projection.get("temporal_status") in {"cancelled", "rescheduled", "lapsed_unverified", "expired"} or projection.get("summary_eligibility") == "excluded":
-                        excluded["usage_policy"] += 1
-                        continue
+                projection = document.metadata_json or {}
+                if (projection.get("temporal_status") in {"cancelled", "rescheduled", "lapsed_unverified", "expired"}
+                        or projection.get("summary_eligibility") == "excluded"):
+                    excluded["usage_policy"] += 1
+                    continue
                 metadata = temporal_metadata(record.structured_payload if record else document.metadata_json)
                 event_at = record.event_at if record else document.event_at
                 if window is not None and not window.matches_memory(event_at, metadata):
@@ -207,73 +255,38 @@ class MemoryHybridRetriever:
                     query, document.content, memory_type=usage_type, policy=policy,
                     same_task=bool(scope.task_id and document.task_id == scope.task_id),
                     same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
-                    semantic=semantic_boosts.get(document.target_id, 0.0) / max(0.25, semantic_weight), lexical_override=title_relevance,
+                    semantic=(semantic_boosts.get(document.target_id, 0.0) / max(0.25, semantic_weight)
+                              if document.target_type == 'memory' else 0.0), lexical_override=title_relevance,
                     temporal_match=temporal_match,
                 )
                 if not preliminary.allowed:
                     excluded["irrelevant" if preliminary.reason == "irrelevant_to_current_request" else "usage_policy"] += 1
                     continue
-                yield document, record, policy, usage_type, temporal_match
+                yield document, record, usage_type, preliminary
+
+        def cutoff():
+            return max(item[0] for item in pool.values()) if len(pool) >= top_k else None
 
         def bounded_rows():
-            for rows in self._candidate_batches(statement, scope, query, fts_scores, semantic_boosts,
-                                                pool_limit, window, lambda: len(pool) >= top_k):
+            for rows in self._candidate_batches(statement, params, scope, query, semantic_boosts, semantic_weight,
+                                                pool_limit, window, cutoff):
                 eligible = list(preliminary_rows(rows))
                 records = {record.id: record for _, record, *_ in eligible if record is not None}
-                batch = MemorySourceBatch(self.db, list(records.values()))
-                for document, record, policy, usage_type, temporal_match in eligible:
-                    yield document, record, policy, usage_type, temporal_match, batch
+                batch = MemorySourceBatch(self.db, list(records.values()), condition=conditions,
+                                          history_allowed=True)
+                for document, record, usage_type, preliminary in eligible:
+                    yield document, record, usage_type, preliminary, batch
 
-        semantic_entries = {}
-        for document, record, policy, usage_type, temporal_match, batch in bounded_rows():
+        for document, record, usage_type, applicability, batch in bounded_rows():
             if document.target_type == "memory" and record is not None:
                 revision = batch.revisions.get(record.id)
                 if revision is None or not revision.content or revision.content != document.content or record_source_reason(self.db, record, revision.content, batch=batch):
                     excluded["unsafe_source"] += 1
                     continue
             is_preference = classify_memory(document.content, usage_type)["role"] == "preference"
-            verified = (record_preference_verified(self.db, record, document.content, batch=batch) if record else False) if is_preference else True
-            applicability = memory_usage(
-                query, document.content, memory_type=usage_type, policy=policy,
-                same_task=bool(scope.task_id and document.task_id == scope.task_id),
-                same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
-                semantic=1.0, preference_verified=verified, temporal_match=temporal_match,
-            )
-            if not applicability.allowed:
+            if is_preference and (record is None or not record_preference_verified(self.db, record, document.content, batch=batch)):
                 excluded["usage_policy"] += 1
                 continue
-            tokens = _tokens(f"{document.subject} {document.content}")
-            lexical = len(query_tokens & tokens) / math.sqrt(len(query_tokens) * len(tokens)) if query_tokens and tokens else 0.0
-            lexical = max(lexical, fts_scores.get(document.id, 0.0), lexical_relevance(query, document.content))
-            entity = float(bool(query_tokens & _tokens(document.entity_aliases_text)))
-            scope_score = 1.0 if document.task_id and document.task_id == scope.task_id else 0.85 if document.workspace_id == scope.workspace_id else 0.70 if document.workspace_id is None else 0.45
-            score = 2.0 * lexical + 0.15 * scope_score + 0.15 * entity + 0.05 * document.importance + 0.05 * document.confidence
-            external = (document.metadata_json or {}).get("external_source") or {}
-            try:
-                observed = datetime.fromisoformat(str(external.get("observed_at") or "").replace("Z", "+00:00")).timestamp()
-            except (ValueError, TypeError, OverflowError):
-                observed = 0.0
-            rank = (-score, -observed, document.target_id, document.id)
-            key = (document.target_type, " ".join(document.content.casefold().split()))
-            entry = (rank, document, policy, verified, record)
-            previous = pool.get(key)
-            if previous is not None:
-                excluded["duplicate"] += 1
-            if previous is None or rank < previous[0]:
-                pool[key] = entry
-            if document.target_id in semantic_boosts:
-                semantic_entries.setdefault(key, entry)
-            if len(pool) > pool_limit:
-                del pool[max(pool, key=lambda value: pool[value][0])]
-        for key, entry in semantic_entries.items():
-            pool.setdefault(key, entry)
-        documents = [item[1] for item in sorted(pool.values(), key=lambda item: item[0])]
-        policies = {item[1].id: item[2] for item in pool.values()}
-        preference_checks = {item[1].id: item[3] for item in pool.values()}
-        canonical_records = {item[1].id: item[4] for item in pool.values()}
-        candidates: list[RetrievalCandidate] = []
-        for document in documents:
-            # ── Lifecycle: expired documents ────────────────────────────────
             # ── Audience / scope ────────────────────────────────────────────
             audience_ok = False
             scope_score = 0.0
@@ -315,177 +328,164 @@ class MemoryHybridRetriever:
             recency = 0.5
             confidence = max(0.0, min(1.0, document.confidence))
             importance = max(0.0, min(1.0, document.importance))
-            raw_boost = max(0.0, float(semantic_boosts.get(document.target_id, 0.0)))
+            raw_boost = semantic_boosts.get(document.target_id, 0.0) if document.target_type == 'memory' else 0.0
             semantic = min(
                 1.0,
                 raw_boost / max(0.25, semantic_weight),
             )
-            applicability = memory_usage(
-                query, document.content, memory_type=document.memory_type if document.target_type == "memory" else "external_reference",
-                policy=policies.get(document.id), semantic=semantic, lexical_override=lexical_relevance(query, document.subject),
-                same_task=bool(scope.task_id and document.task_id == scope.task_id),
-                same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
-                preference_verified=preference_checks.get(document.id, False),
-                temporal_match=window is not None,
-            )
-            if not applicability.allowed:
-                excluded["irrelevant" if applicability.reason == "irrelevant_to_current_request" else "usage_policy"] += 1
-                continue
-            score = (
-                0.65 * applicability.relevance
-                + 0.15 * scope_score
-                + 0.10 * importance
-                + 0.05 * confidence
-                + 0.05 * entity
-            )
+            score = _score(applicability.relevance, scope_score, importance, confidence, entity)
             if score < min_score:
                 excluded["quality"] += 1
                 continue
-            record = canonical_records.get(document.id)
             event_at = record.event_at if record else document.event_at
             metadata = temporal_metadata(record.structured_payload if record else document.metadata_json)
+            if (record and not window and not metadata and record.temporal_status == "timeless"
+                    and (record.structured_payload or {}).get("ingestion_time")):
+                event_at = None
             occurrence = ({**metadata, "event_at": utc_datetime(event_at).isoformat() if event_at else None}
                           if event_at is not None or metadata else None)
-            candidates.append(
-                RetrievalCandidate(
-                    document.id,
-                    document.target_type,
-                    document.target_id,
-                    document.subject,
-                    document.content,
-                    document.source_event_id,
-                    document.status,
-                    document.sensitivity,
-                    document.confidence,
-                    document.importance,
-                    score,
-                    {
-                        "semantic": semantic,
-                        "lexical": lexical,
-                        "scope": scope_score,
-                        "entity": entity,
-                        "importance": importance,
-                        "recency": recency,
-                        "confidence": confidence,
-                    },
-                    external_source=(
-                        dict(document.metadata_json.get("external_source") or {})
-                        if isinstance(getattr(document, "metadata_json", None), dict)
-                        else None
-                    ),
-                    trust=("user_explicit" if document.target_type == "memory" and (
-                        (record := canonical_records.get(document.id)) is not None
-                        and record.assertion_type == "explicit"
-                    ) else "derived"),
-                    allowed_effect=applicability.allowed_effect,
-                    occurrence=occurrence,
-                    retrieval_reason=applicability.reason,
-                )
+            candidate = RetrievalCandidate(
+                document.id,
+                document.target_type,
+                document.target_id,
+                document.subject,
+                document.content,
+                document.source_event_id,
+                document.status,
+                document.sensitivity,
+                document.confidence,
+                document.importance,
+                score,
+                {
+                    "semantic": semantic,
+                    "lexical": lexical,
+                    "scope": scope_score,
+                    "entity": entity,
+                    "importance": importance,
+                    "recency": recency,
+                    "confidence": confidence,
+                },
+                external_source=(
+                    dict(document.metadata_json.get("external_source") or {})
+                    if isinstance(getattr(document, "metadata_json", None), dict)
+                    else None
+                ),
+                trust=("user_explicit" if document.target_type == "memory" and (
+                    record is not None
+                    and record.assertion_type == "explicit"
+                ) else "derived"),
+                allowed_effect=applicability.allowed_effect,
+                occurrence=occurrence,
+                retrieval_reason=applicability.reason,
             )
-        def _sort_key(item: RetrievalCandidate) -> tuple[float, float, str]:
-            observed_rank = 0.0
-            if item.external_source:
-                try:
-                    observed_rank = datetime.fromisoformat(
-                        str(item.external_source.get("observed_at") or "").replace("Z", "+00:00")
-                    ).timestamp()
-                except (TypeError, ValueError, OverflowError):
-                    observed_rank = 0.0
-            return (-item.score, -observed_rank, item.target_id)
-
-        # Benchmark updates with the same lexical score prefer the latest
-        # historical observation, while ordinary memories retain the stable ID
-        # tie-break used before this provenance field existed.
-        candidates.sort(key=_sort_key)
-        deduped: list[RetrievalCandidate] = []
-        seen: set[tuple[str, str]] = set()
-        for candidate in candidates:
-            key = (candidate.target_type, re.sub(r"\s+", " ", candidate.content.casefold()).strip())
-            if key in seen:
-                excluded["duplicate"] += 1
-                continue
-            seen.add(key)
-            deduped.append(candidate)
-            if len(deduped) >= top_k:
-                break
+            key = (candidate.target_type, ' '.join(candidate.content.casefold().split()))
+            rank = _rank(score, (candidate.external_source or {}).get('observed_at'), document.target_id, document.id)
+            if key in pool:
+                excluded['duplicate'] += 1
+                if pool[key][0] <= rank:
+                    continue
+            pool[key] = (rank, candidate)
+            if len(pool) > top_k:
+                del pool[max(pool, key=lambda k: pool[k][0])]
+        deduped = [candidate for _, candidate in sorted(pool.values(), key=lambda item: item[0])]
         degraded: tuple[str, ...] = ()
         if embedding_status not in {"disabled", "ok", "cache_hit", "no_match", "no_candidates"}:
             degraded = ("embedding_" + embedding_status,)
         return RetrievalResult(tuple(deduped), excluded, degraded)
 
-    def _candidate_batches(self, statement, scope, query, fts, vectors, limit, window, enough):
-        """Keep separate lanes for scope, preferences, FTS and semantic hits.
+    def _candidate_batches(self, statement, params, scope, query, vectors, weight, limit, window, cutoff):
+        """Rank narrow rows before fetching expensive ORM records and live evidence.
 
-        Do not assume FTS coverage: legacy projections can lack FTS rows and
-        SQLite trigram cannot match two-character Chinese words. Rank the
-        scoped fallback by overlap *before* limiting ORM materialization.
+        SQL lower/LIKE and raw hit counts do not match the Unicode normalization
+        or length normalization of memory_usage. A page of weak hits cannot be
+        used as a stopping condition. Only stop if no remaining score bound can
+        beat the worst *validated*, distinct result, including the tie-break.
         """
         d, r = MemorySearchDocument, MemoryRecord
-        ids = statement.order_by(None).with_only_columns(d.id)
         page_size = max(64, min(limit * 2, 256))
-        keywords = sorted(terms(query), key=lambda value: (-len(value), value))
         if window is not None or broad_recall(query):
-            with self.db.execute(statement.execution_options(yield_per=128)) as stream:
+            with self.db.execute(statement.execution_options(yield_per=128), params) as stream:
                 yield from stream.partitions(128)
             return
-        # Small workspaces need neither multiple queries nor approximate ranking.
-        small = list(self.db.scalars(ids.limit(page_size + 1)))
+        # A ninth row is a sentinel, never a top-k. Larger histories continue
+        # through the complete narrow ranking path before fetching prose.
+        probe = self.db.scalars(statement.order_by(None).with_only_columns(d.id).limit(9), params).all()
+        if len(probe) < 9:
+            if probe:
+                yield self.db.execute(statement.where(d.id.in_(probe)), params).all()
+            return
+        left = terms(query)
+        matching = None
+        if left and len(left) <= 64:
+            # Use a SQL superset, never a fixed top-N cut before evidence
+            # validation. Compatibility rows may not have a normalized index.
+            conditions = [d.metadata_json["needs_normalization"].as_boolean().is_(True),
+                and_(r.id.is_not(None), d.metadata_json["presentation_possible"].as_boolean().is_not(False))]
+            if vectors:
+                conditions.append(d.target_id.in_(vectors))
+            for word in sorted(left):
+                conditions.extend((d.subject.icontains(word, autoescape=True), d.content.icontains(word, autoescape=True)))
+            legacy = d.metadata_json["needs_normalization"].as_boolean().is_(None)
+            if self.db.get_bind().dialect.name == "sqlite":
+                # Include compatibility letters, ideographs and combining marks
+                # in old rows even when SQLite's ASCII-only lower() misses them.
+                special = "*[^ -~\u3400-\u9fff\u3000-\u303f]*"
+                conditions.append(and_(legacy, or_(d.subject.op("GLOB")(special), d.content.op("GLOB")(special))))
+            elif self.db.get_bind().dialect.name == "postgresql":
+                special = "[^ -~\u3400-\u9fff\u3000-\u303f]"
+                conditions.append(and_(legacy, or_(d.subject.collate("C").op("~")(special), d.content.collate("C").op("~")(special))))
+            else:
+                conditions.append(legacy)
+            matching = or_(*conditions)
+            # Keep exact exclusion diagnostics for small legacy scopes. For a
+            # larger scope don't fetch every unrelated projection to classify it.
+            statement = statement.where(or_(matching, and_(legacy, r.id.is_(None), d.target_type == "memory")))
+        ids = statement.order_by(None).with_only_columns(d.id)
+        small = list(self.db.scalars(ids.limit(page_size + 1), params))
         if len(small) <= page_size:
             if small:
-                yield self.db.execute(statement.where(d.id.in_(small))).all()
+                yield self.db.execute(statement.where(d.id.in_(small)), params).all()
             return
-        preferred = set(fts)
-        if vectors:
-            preferred.update(self.db.scalars(ids.where(d.target_type == "memory", d.target_id.in_(vectors.keys()))))
-        lanes = [or_(d.memory_type == "learning_preference", d.metadata_json["usage_role"].as_string() == "preference",
-                     r.structured_payload["usage_policy"]["role"].as_string() == "preference")]
-        if scope.task_id:
-            lanes.append(d.task_id == scope.task_id)
-        if scope.conversation_id:
-            lanes.append(d.conversation_id == scope.conversation_id)
-        for lane in lanes:
-            preferred.update(self.db.scalars(ids.where(lane).order_by(d.importance.desc(), d.updated_at.desc(), d.id).limit(limit)))
-        if len(keywords) > 32:
-            # A long prompt can exceed SQL expression/parameter limits. Rank
-            # narrow rows against ALL terms, including the tail of the prompt.
-            left = set(keywords)
-            scores = []
-            columns = ids.with_only_columns(d.id, d.subject, d.content)
-            with self.db.execute(columns.execution_options(yield_per=256)) as stream:
-                for doc_id, subject, content in stream:
-                    right = terms(subject + " " + content)
-                    hits = len(left & right)
-                    if hits:
-                        scores.append((-hits / math.sqrt(len(right)), doc_id))
-            scores.sort()
-            for offset in range(0, max(1, len(scores)), page_size):
-                selected = sorted(preferred.union(doc_id for _, doc_id in scores[offset:offset + page_size]))
-                for start in range(0, len(selected), 128):
-                    yield self.db.execute(statement.where(d.id.in_(selected[start:start + 128]))).all()
-                if enough():
-                    break
-                preferred.clear()
-            return
-        combined = func.lower(d.subject + " " + d.content + " " + d.entity_aliases_text)
-        matches = [combined.contains(term, autoescape=True) for term in keywords]
-        if matches:
-            overlap = sum(case((match, 1), else_=0) for match in matches)
-            ranked = ids.where(or_(*matches)).order_by(overlap.desc(), d.importance.desc(), d.confidence.desc(), d.id)
-        else:
-            ranked = ids.where(False)
-        # If initial hits were deleted, unsafe, duplicates or outside the live
-        # permission set, page through later matches until a useful set survives.
-        with self.db.execute(ranked.execution_options(yield_per=page_size)) as hits:
-            pages = hits.scalars().partitions(page_size)
-            page = next(pages, ())
-            while page or preferred:
-                selected = sorted(preferred.union(page))
-                for offset in range(0, len(selected), 128):
-                    yield self.db.execute(statement.where(d.id.in_(selected[offset:offset + 128]))).all()
-                if enough():
-                    return
-                preferred.clear()
-                page = next(pages, ())
+
+        if matching is not None:
+            ids = ids.where(matching)
+        query_tokens = _tokens(query)
+
+        def overlap(text):
+            if not text or not left:
+                return 0.0
+            right = terms(text)
+            return len(left & right) / math.sqrt(len(left) * len(right)) if right else 0.0
+
+        columns = ids.with_only_columns(
+            d.id, d.target_id, d.subject, d.content, d.entity_aliases_text, d.memory_type,
+            d.workspace_id, d.task_id, d.importance, d.confidence, r.id,
+            d.metadata_json['external_source']['observed_at'].as_string(),
+        )
+        ranked = []
+        with self.db.execute(columns.execution_options(yield_per=256), params) as stream:
+            for doc_id, target, title, content, aliases, kind, workspace, task, importance, confidence, record, observed in stream:
+                lexical = max(overlap(title), overlap(content))
+                semantic = min(1.0, vectors.get(target, 0.0) / max(0.25, weight))
+                same_task = bool(task and task == scope.task_id)
+                relevance = max(lexical, semantic)
+                # Outside explicit recall, only presentation and in-task
+                # continuity can raise the final relevance above the match.
+                if (record and possible_presentation_preference(content, kind)) or (same_task and relevance >= 0.2):
+                    relevance = max(0.35, relevance)
+                if not relevance:
+                    continue
+                audience = 1.0 if same_task else 0.85 if workspace == scope.workspace_id else 0.70 if workspace is None else 0.45
+                entity = float(bool(aliases and query_tokens & _tokens(aliases)))
+                upper = _score(relevance, audience, importance, confidence, entity)
+                ranked.append(_rank(upper, observed, target, doc_id))
+        ranked.sort()
+        for offset in range(0, len(ranked), page_size):
+            worst = cutoff()
+            if worst is not None and ranked[offset] >= worst:
+                break
+            selected = [row[-1] for row in ranked[offset:offset + page_size]]
+            yield self.db.execute(statement.where(d.id.in_(selected)), params).all()
 
     @turn_latency.timed("memory_fts")
     def _fts_scores(

@@ -1,0 +1,12 @@
+{
+  "group":"D", "basis":"01-design.md §11、12、17 中的选题、无对话重审、开关矩阵和目标休眠；test_memory_batch_queue.py、test_memory_event_driven.py。",
+  "cases":[
+    {"id":"D01","given":"同用户两个可执行议题，A 特征 [1,0.5,1,0.5,0,1]、G=1、成本占比0.1；B 特征 [0,1,0.5,1,0,0.5]、G=0.5、占比0.25；等待信用0，使用参考权重","events":["空闲时执行一次选择","检查得分、选择对象和原因"],"expect":{"a_score":6.071429,"b_score":1.25,"selected":"A","selected_a_problem_not_random_memory":true},"proof":["job","usage"]},
+    {"id":"D02","given":"已有提示依赖旧判断，尚未核对的四周历史包含同一提交副本及难度变化；有空闲和预算","events":["不产生新对话，唤醒一次历史重审","按来源重建并核实旧判断","检查发布和相关画像"],"expect":{"new_chats":0,"historical_action_completed":true,"unsupported_old_claim_active":false,"stale_section_readable":false,"self_created_roots":0},"proof":["job","storage","read"]},
+    {"id":"D03","given":"已执行相同动作，依赖指纹未变，所有可区分证据已用尽，无真实到期事件","events":["跨多次工作器空闲通知","等待一个月但无新证据或规则边界","检查收据和依赖版本"],"expect":{"additional_calls":0,"new_claim_versions":0,"repeated_full_scans":0,"waiting_for_evidence":true},"proof":["job","usage","storage"]},
+    {"id":"D04","given":"工作区、自动审核和 dream 原来开启，已有可选研究在途","events":["关闭 dream 并刷新页面","迟到结果回来","继续普通自动处理、到期、纠错和删除"],"expect":{"dream_after_reload":false,"auto_after_reload":true,"late_publish":false,"normal_governance":true,"mandatory_invalidation":true},"proof":["policy","job","storage","ui"]},
+    {"id":"D05","given":"分别设置 A=false 且 D=true、WL=false、W=false、WR=false，其他许可有效","events":["各样本尝试新增长期判断、后台研究、回答读取和撤销"],"expect":{"auto_off_new_inferences":0,"learning_off_dream_runs":0,"workspace_off_reads":0,"workspace_off_observations":0,"recall_off_injections":0,"revocation_always_works":true},"proof":["policy","job","read"]},
+    {"id":"D06","given":"长期目标比较提示依赖与难度差异，发现窗口截止点固定，已休眠","events":["到达不相关事件","新的自然同难度独立迁移反证到达","重开后反驳旧解释，再更改研究口径"],"expect":{"irrelevant_wakes":0,"relevant_wake":true,"original_hypothesis_refuted":true,"old_validation_reused_as_proof":false,"outbound_messages":0,"extra_exercises":0},"proof":["event","job","decision"]},
+    {"id":"D07","given":"两个 worker 竞争同一就绪议题，另有低频可推进问题和等待很久但 G=0 的问题","events":["竞争租约","以参考防饥饿策略执行八个可支付选择机会","前台恢复并触发让出"],"expect":{"max_concurrent_same_issue":1,"old_eligible_served":true,"zero_gain_selected":false,"yielded_on_foreground":true,"double_charges":0},"proof":["job","concurrency","usage"]}
+  ]
+}

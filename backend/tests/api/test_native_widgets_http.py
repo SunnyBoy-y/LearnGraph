@@ -19,7 +19,7 @@ class WidgetProvider:
             commands = [
                 ("show_native_widget", {"widget": "connector.manager", "state_mode": "snapshot"}),
                 ("show_native_widget", {"widget": "model.settings"}),
-                ("propose_memory_draft", {"operation": "CREATE", "title": "复习偏好", "content": "每天晚上复习半小时", "auto_commit": False}),
+                ("propose_memory_draft", {"operation": "CREATE", "title": "复习偏好", "content": "我每天晚上复习半小时。", "auto_commit": False}),
             ]
             yield ProviderStreamEvent("tool_calls", tool_calls=[
                 {"id": f"widget-{index}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
@@ -57,7 +57,7 @@ def test_widget_stream_history_and_memory_confirm(client, register_user, auth_he
             policy.value = {**(policy.value or {}), "workspace_enabled": True, "workspace_recall_enabled": True, "auto_confirm_all": False}
         db.commit()
     reply = client.post(f"/api/v1/sessions/{sid}/messages/stream", headers=headers,
-                        json={"content": "检查连接、调整模型并记住我的复习偏好", "agent_mode": True})
+                        json={"content": "检查连接、调整模型，保存记忆前请我确认。\n我每天晚上复习半小时。", "agent_mode": True})
     assert reply.status_code == 200, reply.text
     events = [json.loads(line[5:]) for line in reply.text.splitlines() if line.startswith("data:")]
     assert events[-1]["type"] == "message.completed", reply.text[-3000:]

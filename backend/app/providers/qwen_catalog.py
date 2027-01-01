@@ -30,6 +30,10 @@ QWEN_IMAGE_EDIT_SOURCE = (
 )
 
 LEARNGRAPH_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
+_QWEN38_EFFORT_MODELS = {
+    "qwen3.8-max", "qwen3.8-max-0902", "qwen3.8-flash", "qwen3.8-27b", "qwen3.8-2.4t-a95b",
+}
+_QWEN4_EFFORT_MODELS = {"qwen4-max", "qwen4-35b-a3b"}
 
 
 def is_dashscope_api_base_url(base_url: str | None) -> bool:
@@ -86,7 +90,18 @@ def is_dashscope_origin(base_url: str | None) -> bool:
     except ValueError:
         return False
     host = (parsed.hostname or "").casefold()
-    return bool(host) and host.endswith(".maas.aliyuncs.com")
+    return (parsed.scheme == "https" and parsed.username is None and parsed.password is None
+            and host.endswith(".maas.aliyuncs.com"))
+
+
+def dashscope_base_url(url: str, *, native: bool) -> str:
+    """Map known official API roots on the same tenant, never rewrite a relay."""
+    parsed = urlsplit(url.strip())
+    if (not is_dashscope_origin(url) or parsed.port not in (None, 443) or parsed.query or parsed.fragment
+            or parsed.path.rstrip('/') not in {'', '/api/v1', '/compatible-mode/v1', '/apps/anthropic'}):
+        raise ValueError('DashScope requires a Model Studio API base URL')
+    path = '/api/v1' if native else '/compatible-mode/v1'
+    return parsed._replace(path=path).geturl()
 
 
 # Capability claims that describe the DashScope wire dialect (hosted search
@@ -112,14 +127,7 @@ PROTOCOL_FAMILY_DASHSCOPE = "dashscope"
 
 
 def protocol_family_for(provider_type: str | None, base_url: str | None) -> str:
-    """Return the wire-protocol family a Provider row actually speaks.
-
-    The endpoint is the decisive signal (a model identifier is not a protocol
-    declaration): DashScope hosts many model families but always speaks its
-    own dialect, while a relay named ``qwen-*`` still speaks plain OpenAI
-    Chat Completions.  The result is persisted on the Provider's capability
-    snapshot and gates which catalogue defaults may be granted at runtime.
-    """
+    """Legacy catalogue scope, not the wire protocol. Never route by this field."""
 
     if is_dashscope_origin(base_url):
         return PROTOCOL_FAMILY_DASHSCOPE
@@ -368,8 +376,15 @@ def _context_defaults(model: str) -> tuple[int, int]:
 
 def _supports_vision(model: str) -> bool:
     return (
-        model
-        in {
+        model in _QWEN4_EFFORT_MODELS
+        or model in {
+            "qwen3.8-max",
+            "qwen3.8-max-0902",
+            "qwen3.8-flash",
+            "qwen3.8-27b",
+            "qwen3.8-omni-flash",
+            "qwen3.7-flash",
+            "qwen3.7-flash-2026-07-15",
             "qwen3.7-max-2026-06-08",
             "qwen3.7-plus",
             "qwen3.7-plus-2026-05-26",
@@ -379,6 +394,7 @@ def _supports_vision(model: str) -> bool:
             "qwen3.6-flash-2026-04-16",
             "qwen3.5-plus",
             "qwen3.5-plus-2026-02-15",
+            "qwen3.5-plus-2026-04-20",
             "qwen3.5-flash",
             "qwen3.5-flash-2026-02-23",
         }
@@ -406,7 +422,7 @@ def _supports_video(model: str) -> bool:
     # Vision-only models and third-party weights need independent evidence
     # (supplier metadata or a workspace override) before sending raw video.
     return _supports_vision(model) and _starts(
-        model, ("qwen3-vl", "qwen3-omni", "qwen3.5-", "qwen3.6-", "qwen3.7-")
+        model, ("qwen3-vl", "qwen3-omni", "qwen3.5-", "qwen3.6-", "qwen3.7-", "qwen3.8-", "qwen4-")
     )
 
 
@@ -424,7 +440,8 @@ def _supports_responses_tools(model: str) -> bool:
 
 def _supports_web_search(model: str) -> bool:
     return (
-        _supports_responses_tools(model)
+        model in _QWEN4_EFFORT_MODELS
+        or _supports_responses_tools(model)
         or _starts(
             model,
             (
@@ -563,7 +580,7 @@ def _qwen_model_defaults_raw(model_id: str) -> dict[str, Any]:
         }
     context, output = _context_defaults(model)
     pure = _is_pure_reasoning(model)
-    hybrid_on = _is_hybrid_default_on(model) and not pure
+    hybrid_on = (_is_hybrid_default_on(model) or model in _QWEN38_EFFORT_MODELS or model in _QWEN4_EFFORT_MODELS) and not pure
     hybrid_off = _is_hybrid_default_off(model) and not pure
     reasoning = pure or hybrid_on or hybrid_off
 
@@ -595,8 +612,7 @@ def _qwen_model_defaults_raw(model_id: str) -> dict[str, Any]:
         # No separate MCP declaration: LearnGraph exposes MCP servers as
         # ordinary function tools in the same request, so agent tool support
         # already covers them and a second key could only contradict it.
-        "preserve_thinking": model
-        in {
+        "preserve_thinking": model in _QWEN38_EFFORT_MODELS or model in _QWEN4_EFFORT_MODELS or model in {
             "qwen3.8-max-preview",
             "qwen3.7-max",
             "qwen3.7-max-2026-06-08",
@@ -622,13 +638,14 @@ def _qwen_model_defaults_raw(model_id: str) -> dict[str, Any]:
         "image_input_mode": "native" if _supports_vision(model) else "auto",
         "default_search_route": "auto",
         "native_tool_protocol": (
-            "responses" if _supports_responses_tools(model) else "chat_completions"
+            "responses" if _supports_responses_tools(model) or model in _QWEN4_EFFORT_MODELS else "chat_completions"
         ),
         "chat_search_strategy": (
             "agent"
             if _starts(
                 model,
                 (
+                    "qwen3.8-omni",
                     "qwen3.7-max",
                     "qwen3-max",
                     "qwen3.5-plus",
@@ -679,16 +696,24 @@ def _qwen_model_defaults_raw(model_id: str) -> dict[str, Any]:
     result["reasoning_efforts"] = list(LEARNGRAPH_EFFORTS)
     result["default_thinking_mode"] = "medium" if (pure or hybrid_on) else "off"
 
-    if model == "qwen3.8-max-preview":
+    if model in _QWEN4_EFFORT_MODELS:
+        result["reasoning_parameter"] = "reasoning_effort"
+        result["default_thinking_mode"] = "high"
+        result["reasoning_efforts"] = ["low", "high", "xhigh"]
+        result["thinking_mapping"] = {"off": "none", "low": "low", "high": "high", "xhigh": "xhigh"}
+        return result
+
+    if model == "qwen3.8-max-preview" or model in _QWEN38_EFFORT_MODELS:
         # The API documents three values and their equivalent token budgets.
         result["reasoning_parameter"] = "reasoning_effort"
         result["default_thinking_mode"] = "xhigh"
         result["thinking_mapping"] = {
-            "off": None,
+            "off": None if pure else "none",
             **proportional_effort_mapping(("low", "medium", "xhigh")),
         }
         result["reasoning_efforts"] = ["low", "medium", "xhigh"]
-        result["legacy_thinking_mapping"] = {"low": "low", "medium": "medium", "high": "medium", "xhigh": "xhigh"}
+        if model == "qwen3.8-max-preview":
+            result["legacy_thinking_mapping"] = {"low": "low", "medium": "medium", "high": "medium", "xhigh": "xhigh"}
         result["provider_reasoning_budgets"] = {
             "low": 4_096,
             "medium": 16_384,

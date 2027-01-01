@@ -109,20 +109,13 @@ def stage_macos(package, stage, current, version):
             pass
 
 
-def backup(profile, job):
-    database = profile / 'learngraph.db'
-    if database.exists():
-        with closing(sqlite3.connect(database)) as src, closing(sqlite3.connect(job / 'before.db')) as dst:
-            src.backup(dst)
-            if dst.execute('PRAGMA quick_check').fetchone() != ('ok',):
-                raise ValueError('Invalid backup')
-
-
-def restore_database(profile, job):
-    snapshot = job / 'before.db'
-    if snapshot.is_file():
-        with closing(sqlite3.connect(snapshot)) as src, closing(sqlite3.connect(profile / 'learngraph.db')) as dst:
-            src.backup(dst)
+def layout_published(profile):
+    path = profile / 'learngraph.db'
+    root = profile / 'learngraph.db.shards'
+    if not path.is_file():
+        return (root / 'original.db').exists()
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_layout'").fetchone())
 
 
 @contextmanager
@@ -264,15 +257,6 @@ def wait_for_profile(profile):
     raise TimeoutError('The workspace is still open in another process')
 
 
-def complete(profile, job, version):
-    snapshot = job / 'before.db'
-    if snapshot.is_file():
-        backups = profile / 'update-backups'
-        backups.mkdir(exist_ok=True)
-        snapshot.replace(backups / (time.strftime('%Y%m%d-%H%M%S') + '-before-' + version + '.db'))
-    (job / 'completed').touch()
-
-
 def main():
     root, profile, package = map(Path, sys.argv[1:4])
     digest, version, parent, host = sys.argv[4:]
@@ -284,7 +268,11 @@ def main():
     with package.open('rb') as stream:
         if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
             raise ValueError('Invalid package digest')
-    backup(profile, job)
+    # Only the backend can safely migrate a catalogue and its payload stores.
+    # A stale single-file job must never overwrite a live generation.
+    if (job / 'before.db').exists():
+        raise RuntimeError('An older update transaction needs recovery')
+    was_sharded = layout_published(profile)
     previous_version = (root / ('Contents/Resources/desktop-host/VERSION' if package.suffix == '.dmg' else 'desktop-host/VERSION')).read_text().strip().lstrip('vV')
     log = profile / 'startup.log'
     before = log.stat().st_size if log.exists() else 0
@@ -304,7 +292,6 @@ def main():
             if root.exists():
                 root.rename(job / 'failed-program')
             (previous / 'program').rename(root)
-            restore_database(profile, job)
             update_registry(root, previous_version)
             launch(root)
             raise
@@ -331,23 +318,32 @@ def main():
     elif package.suffix != '.exe':
         process, moved = switch(root, stage, job / 'previous', portable)
     try:
-        for _ in range(600):
+        progress = profile / 'learngraph.db.shards' / 'progress'
+        last = 0
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
             if log_has_started(log, before):
                 if not portable and not mac:
                     update_registry(root, version)
-                complete(profile, job, version)
+                (job / 'completed').touch()
                 package.unlink(missing_ok=True)
                 shutil.rmtree(job / ('previous.app' if mac else 'previous'), ignore_errors=True)
                 return
             if process.poll() is not None:
                 raise RuntimeError('Updated application failed to start')
+            if progress.is_file() and (stamp := progress.stat().st_mtime_ns) > last:
+                last = stamp
+                deadline = time.monotonic() + 300
             time.sleep(.5)
         raise TimeoutError('Updated application did not become ready')
     except Exception:
         stop_application(root, process)
         wait_for_profile(profile)
+        if not was_sharded and layout_published(profile):
+            # The new generation may already have accepted writes. Launching a
+            # legacy binary or restoring an old snapshot would fork the profile.
+            raise RuntimeError('Database upgraded; restart the new application to recover')
         restore(moved)
-        restore_database(profile, job)
         if package.suffix == '.exe':
             update_registry(root, previous_version)
         launch(root)

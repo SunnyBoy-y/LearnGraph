@@ -236,6 +236,7 @@ class VoiceContextService:
             "voice": True,
             "voice_turn": True,
             "voice_turn_id": turn_id,
+            "voice_final": bool(memory and include_user and include_assistant and assistant_status == "completed"),
             "request_id": request_id,
             "client_message_id": client_message_id,
             "audio_cursor_ms": audio_cursor_ms,

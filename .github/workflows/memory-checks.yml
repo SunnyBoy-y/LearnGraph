@@ -6,9 +6,13 @@ on:
     paths:
       - "backend/app/**"
       - "backend/tests/**"
+      - "backend/scripts/memory_*.py"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
       - "frontend/src/features/memory/**"
+      - "frontend/src/features/settings/**"
+      - "frontend/src/types/memory.ts"
+      - "frontend/src/api/memory.ts"
       - "frontend/src/api/**"
       - "frontend/src/types/**"
       - "frontend/package*.json"
@@ -19,9 +23,13 @@ on:
     paths:
       - "backend/app/**"
       - "backend/tests/**"
+      - "backend/scripts/memory_*.py"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
       - "frontend/src/features/memory/**"
+      - "frontend/src/features/settings/**"
+      - "frontend/src/types/memory.ts"
+      - "frontend/src/api/memory.ts"
       - "frontend/src/api/**"
       - "frontend/src/types/**"
       - "frontend/package*.json"
@@ -57,8 +65,8 @@ jobs:
         run: >
           uv run --locked --extra test --extra voice pytest -q -m "not integration"
           tests/memory tests/api/test_memory*.py tests/unit/test_memory*.py
-          tests/test_memory_batch_deletion.py tests/test_session_memory_deletion.py
-          tests/voice/test_voice_memory*.py
+          tests/test_memory_batch_deletion.py tests/test_session_memory_deletion.py tests/test_conversation_link.py
+          tests/voice/test_voice_memory*.py tests/voice/test_voice_tools_and_labels.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -77,4 +85,4 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - name: Memory UI tests
-        run: npm run test:ci -- src/features/memory
+        run: npm run test:ci -- src/features/memory src/features/settings

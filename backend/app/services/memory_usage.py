@@ -13,6 +13,8 @@ import re
 import threading
 import unicodedata
 
+from app.services.memory_decisions import PERSONAL_FIELD, SINGLE_ATTRIBUTE
+
 
 _PREFERENCE = re.compile(r"喜欢|偏好|习惯|更愿意|总是|热衷|钟爱|爱好|最爱|喜爱|感兴趣|\b(?:prefers?|likes?|enjoys?|favorite|favourite)\b", re.I)
 _STYLE = re.compile(
@@ -72,6 +74,8 @@ def _presentation_only(content: str) -> bool:
 
 def is_durable_presentation_request(text: str) -> bool:
     text = unicodedata.normalize("NFKC", text).strip()
+    if re.fullmatch(r"(?:以后|今后|我希望|用户希望)(?:讲|解释|学习)?(?:[\w]{1,15}时?)?先(?:给|讲|看|用|举)?(?:反例|例子|示例|举例|概念|理论|定义|图示|图解)[。.!！]?", text):
+        return not re.search(r"假设|如果|不要|不能|别|不先|说过|他说|她说|转发", text)
     prefix = _DURABLE_PRESENTATION.match(text)
     if not prefix or _TASK.search(text):
         return False
@@ -115,7 +119,13 @@ def classify_memory(content: str, memory_type: str = "semantic_memory") -> dict[
 
 def broad_recall(query: str) -> bool:
     return bool(_SELF_RECALL.search(query) or _PERSONALIZE.search(query) or _RECALL.search(query)
-                or re.search(r"偏好|喜好|喜欢什么|喜欢啥|what.{0,12}(?:like|prefer)", query, re.I))
+                or re.search(r"偏好|喜好|喜欢什么|喜欢啥|口味是什么|what.{0,12}(?:like|prefer)", query, re.I))
+
+
+def possible_presentation_preference(content: str, memory_type: str) -> bool:
+    """Cheap superset of presentation preferences, including pre-projection records."""
+    return (memory_type == "learning_preference" or bool(_PREFERENCE.search(content))
+            or bool(_DURABLE_PRESENTATION.match(unicodedata.normalize("NFKC", content).strip())))
 
 
 def _classify_memory(content: str, memory_type: str) -> dict[str, str | int]:
@@ -203,6 +213,9 @@ def memory_usage(
         if temporal_match:
             return UsageDecision(True, "temporal_recall", max(relevance, 0.65), "context")
         if effect == "presentation":
+            topic = re.search(r"(?:以后|今后)(?:讲|解释|学习)([\w]{1,15}?)先", content)
+            if topic and topic[1].removesuffix("时") not in query and not (self_recall or recalling):
+                return UsageDecision(False, "other_teaching_topic", relevance)
             return UsageDecision(True, "presentation_only", max(relevance, 0.35), effect)
         # A request to use established tastes explicitly authorizes suggestions,
         # not a claim that the chosen subject was specified by the user.
@@ -222,7 +235,22 @@ def memory_usage(
         return UsageDecision(False, "theme_requires_current_authorization", relevance)
     if temporal_match:
         return UsageDecision(True, "temporal_recall", max(relevance, 0.65), "context")
+    field = PERSONAL_FIELD.fullmatch(content.strip())
+    if (field and re.search(r'(?:我|自己).{0,12}(?:喜欢|偏好|爱好|喜好).{0,24}(?:[?？]|吗|什么|哪些)', query)
+            and not self_recall and not personalized and not same_task
+            and not (terms(query) & (terms(field[1]) | terms(field[2])))
+            and not re.search(r'[,，、：:]|和|以及',field[2])):
+        # Embedding similarity alone cannot turn an unrelated identifier into a taste.
+        return UsageDecision(False, 'unrelated_personal_attribute', relevance)
+    if field and (asked := SINGLE_ATTRIBUTE.fullmatch(query.strip())):
+        # Keep compound assertions and open-ended questions on the normal path.
+        if (field[1].startswith(asked[1]) and field[1] not in (asked[1], asked[1] + asked[2])
+                and not re.search(r"[,，、：:]|和|以及|编号|代号|名称|方向|主题", field[2])):
+            return UsageDecision(False, "other_personal_attribute", relevance)
     if role == "task_episode" or effect == "task_context":
+        if (field and field[1] in query.replace("的", "") and re.search(r"我的|我(?:之前|曾经)?(?:说|提到)过", query)
+                and re.search(r"什么|哪[个些]|叫啥|是啥|回顾|查一下", query) and not _NEW_TASK.search(query)):
+            return UsageDecision(True, "explicit_task_attribute_recall", max(relevance, .35), "task_context")
         if not recalling and not (same_task and relevance >= 0.2 and not _NEW_TASK.search(query)):
             return UsageDecision(False, "episode_requires_task_continuation", relevance)
         if same_task or (same_conversation and recalling):
@@ -238,6 +266,15 @@ def memory_usage(
 
 def evidence_has_preference(text: str, statement: str) -> bool:
     """Do not promote task frequency, silence or assistant output to taste."""
+    from app.services.memory_decisions import NOT_SELF, preference_atoms
+    if NOT_SELF.search(text):
+        return False
+    actual = {(obj, sign) for obj, sign, *_ in preference_atoms(text)}
+    proposed = {(obj, sign) for obj, sign, *_ in preference_atoms(statement)}
+    if proposed and actual:
+        return proposed <= actual and not _TASK.search(text)
+    if re.search(r"不喜欢|不偏好|不爱|不习惯|don.t like", text, re.I):
+        return False
     substance = terms(statement) - terms("用户喜欢用户偏好")
     return any(_PREFERENCE.search(clause) and not _TASK.search(clause) and bool(substance & terms(clause))
                for clause in re.split(r"[，,。.!?；;\n]", text))

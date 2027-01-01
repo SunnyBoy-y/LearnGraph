@@ -15,6 +15,17 @@ from starlette.datastructures import Headers
 logger = logging.getLogger(__name__)
 server_logger = logging.getLogger("uvicorn.error.chat_latency")
 _ROUTE = re.compile(r"/sessions(?:/[^/]+/messages/(?:(?P<stream>stream)|[^/]+/(?P<retry>retry)))?/?$")
+_BODY_TEXT = re.compile(r"[^\s\u200b-\u200f\u2060\ufeff]")
+
+
+def has_body_text(value: object) -> bool:
+    return isinstance(value, str) and _BODY_TEXT.search(value) is not None
+
+
+def is_body_delta(part: dict) -> bool:
+    metadata = part.get("data") or {}
+    return (part.get("type") == "text" and has_body_text(part.get("content_delta"))
+            and not (isinstance(metadata, dict) and metadata.get("kind") in ("plan_narration", "progress", "commentary")))
 
 
 class TurnLatency:

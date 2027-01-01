@@ -174,16 +174,6 @@ class MasteryService:
         state = self.ensure_session_state(session_id, now=now)
         state.pending_message_count += 1
         state.activity_version += 1
-        self.message_activities.add(
-            MasteryMessageActivity(
-                workspace_id=self.workspace_id,
-                message_id=message_id,
-                session_id=session_id,
-                activity_version=state.activity_version,
-                node_ids=unique_node_ids,
-                recorded_at=now,
-            )
-        )
         state.last_message_id = message_id
         state.last_activity_at = now
         state.idle_due_at = now + timedelta(
@@ -194,7 +184,17 @@ class MasteryService:
             node_counts[node_id] = int(node_counts.get(node_id, 0)) + 1
         state.pending_node_counts = node_counts
         state.pending_node_ids = list(node_counts)
-
+        # ScopedRepository.add flushes the whole session, including the state.
+        self.message_activities.add(
+            MasteryMessageActivity(
+                workspace_id=self.workspace_id,
+                message_id=message_id,
+                session_id=session_id,
+                activity_version=state.activity_version,
+                node_ids=unique_node_ids,
+                recorded_at=now,
+            )
+        )
         awarded_nodes: list[str] = []
         for node_id in unique_node_ids:
             node = self.nodes.require(node_id, "graph node")
@@ -211,6 +211,7 @@ class MasteryService:
                     confidence=0.5,
                     status="accepted",
                     metadata_json={
+                        "subject_user_id": self.actor_id,
                         "message_id": message_id,
                         "session_id": session_id,
                         "first_effective_inquiry": first_inquiry,
@@ -761,6 +762,7 @@ class MasteryService:
                     .where(
                         Evidence.workspace_id == self.workspace_id,
                         Evidence.node_id == node.id,
+                        Evidence.metadata_json["subject_user_id"].as_string() == self.actor_id,
                         Evidence.status == "accepted",
                     )
                     .limit(3)

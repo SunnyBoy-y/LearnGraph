@@ -52,8 +52,9 @@ def video_transport(provider) -> str | None:
     if protocol in _RESPONSES:
         if _official(provider):
             return "hosted"
-        return "direct" if is_dashscope_origin(provider.base_url) else None
-    if protocol in {"qwen", "openai_compatible_chat", "openai_compatible_vision"}:
+        # Model Studio Responses accepts selected public URLs, not local data: video.
+        return None
+    if protocol in {"qwen", "dashscope_native", "openai_compatible_chat", "openai_compatible_vision", "gemini_native"}:
         return None if _official(provider) else "direct"
     return None
 
@@ -62,7 +63,7 @@ def audio_transport(provider) -> str | None:
     if not (getattr(provider, "capabilities", None) or {}).get("supports_audio_input"):
         return None
     protocol = getattr(provider, "provider_type", None)
-    if protocol in {"openai_compatible_chat", "qwen"} or (protocol in _RESPONSES and _official(provider)):
+    if protocol in {"openai_compatible_chat", "qwen", "dashscope_native", "gemini_native"} or (protocol in _RESPONSES and _official(provider)):
         return "input_audio"
     return None
 
@@ -73,7 +74,7 @@ def native_audio_format(provider, filename: str, mime_type: str) -> str | None:
     mime = (mime_type or "").partition(";")[0].lower().strip()
     fmt = next((key for key, value in _AUDIO_MIME.items() if value == mime), None)
     fmt = fmt or filename.rsplit(".", 1)[-1].lower()
-    if fmt in {"mp3", "wav"} or (provider.provider_type in _RESPONSES and fmt in _AUDIO_MIME):
+    if fmt in {"mp3", "wav"} or (provider.provider_type in _RESPONSES | {"gemini_native"} and fmt in _AUDIO_MIME):
         return fmt
     return None
 

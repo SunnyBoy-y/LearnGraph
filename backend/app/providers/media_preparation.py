@@ -196,6 +196,36 @@ def _stage_source(source: Path, chunks, expected_size: int) -> None:
             raise MediaPreparationError('Incomplete source')
 
 
+def sample_video_frames(content, *, count: int, max_bytes: int, expected_size: int | None = None) -> list[bytes]:
+    """Bounded visual fallback for image-capable transports without video input."""
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg or not 1 <= count <= 12 or max_bytes <= 0:
+        raise MediaPreparationError('Video sampling is unavailable')
+    with _CHAT_ENCODERS, tempfile.TemporaryDirectory(prefix='lg-video-') as directory:
+        root = Path(directory)
+        source = root / 'source'
+        if isinstance(content, bytes):
+            _stage_source(source, [content], len(content))
+        else:
+            _stage_source(source, content, expected_size or 0)
+        info = probe(source)
+        duration = _duration(info)
+        tracks = _tracks(info, 'video')
+        if (not duration or duration > 3600 or len(tracks) != 1 or
+                int(tracks[0].get('width') or 0) * int(tracks[0].get('height') or 0) > 40_000_000):
+            raise MediaPreparationError('Cannot sample this video within the decoder budget')
+        # Take at most two frames per second and cover the whole timeline.
+        rate = min(2, count / duration)
+        _run([ffmpeg, '-nostdin', '-v', 'error', '-xerror', '-threads', '2', '-filter_threads', '2',
+              *_LOCAL_MEDIA, '-i', str(source), '-map', '0:V:0', '-an', '-sn', '-dn',
+              '-vf', f'fps={rate:.10f}:round=up,scale=768:768:force_original_aspect_ratio=decrease',
+              '-frames:v', str(count), '-q:v', '4', str(root / 'frame-%02d.jpg')], seconds=60)
+        files = sorted(root.glob('frame-*.jpg'))
+        if not files or sum(frame.stat().st_size for frame in files) > max_bytes:
+            raise MediaPreparationError('No frames fit the model input budget')
+        return [frame.read_bytes() for frame in files]
+
+
 def _tracks(info, kind):
     return [s for s in info.get("streams", []) if s.get("codec_type") == kind
             and not s.get("disposition", {}).get("attached_pic")]

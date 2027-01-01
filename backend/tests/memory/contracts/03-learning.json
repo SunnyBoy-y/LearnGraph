@@ -1,0 +1,12 @@
+{
+  "group":"L", "basis":"01-design.md §09、17 的序列与判分规则；test_producers.py、test_learning_packages.py。计算向量固定使用参考参数 d=0.8、f=0.6，不强制生产默认值。",
+  "cases":[
+    {"id":"L01","given":"同一主体与节点先有 4 个独立正确初答","events":["记下近期表现","追加四次普通有效提问，不含判分","读取业务参与度和独立表现"],"expect":{"before":1,"after":1,"opportunities":4,"participation_increased":true,"questions_as_scores":0},"proof":["event","learning"]},
+    {"id":"L02","given":"两个独立样本，等难度、独立、已判分、同一口径；参考参数","events":["按 00001111 回放甲","按 11110000 回放乙","检查近期表现与失败压力"],"expect":{"recent_a":0.709421,"recent_b":0.290579,"failure_a":0.28201,"failure_b":2.176,"reported_as_probability":false},"proof":["learning","package"]},
+    {"id":"L03","given":"一次初答错后看提示重答正确，另一次在初答前已看到提示","events":["处理两个业务提交及其聊天回声","重新同步相同提交","查询独立成绩与受助结果"],"expect":{"independent_n":1,"independent_correct":0,"assisted_successes":2,"new_transfer_successes":0},"proof":["event","learning"]},
+    {"id":"L04","given":"诊断码 nonminimal_key；12月27日两道不同题型诊断为同一错误；同一评分口径","events":["28日提示后重做原题正确","28日第一道独立辨析新变体正确","29日另一表结构中独立辨析正确","不发聊天，检查当前状态与下次讲解"],"expect":{"misconception_states":["active","active","recovering","resolved"],"independent_n":4,"recent":0.609756,"old_error_injected_as_active":false,"chapter_mastered":false},"proof":["learning","storage","package"]},
+    {"id":"L05","given":"多知识点 SQL 测评只有整题总分，后续来自同一提交的评分订正定位到一个步骤","events":["整题判错","收到步骤评分 v2","重新收到迟到的 v1","读取复合任务和各节点"],"expect":{"initial_individual_failures":0,"diagnosed_nodes_after_v2":1,"latest_grade_version":2,"duplicate_opportunities":0},"proof":["event","learning"]},
+    {"id":"L06","given":"同一工作区的两位学生使用同一个知识节点，一位连续正确，一位连续错误","events":["交替提交正式测评与练习","分别重建节点","按两用户读取和注入"],"expect":{"a_recent":1,"b_recent":0,"other_subject_roots":0,"formal_assessment_reflected":true},"proof":["learning","read","package"]},
+    {"id":"L07","given":"已解除的具体误区，之后只有陈旧证据或无关正确题","events":["推进时间，未产生新独立回忆","一次同类诊断失败","另一独立变体再次诊断同类失败"],"expect":{"fabricated_retention_probability":false,"time_as_wrong_answer":false,"recurrence":["suspected","active"],"old_roots_reused_for_recurrence":0},"proof":["learning","event"]}
+  ]
+}

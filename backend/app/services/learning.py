@@ -147,6 +147,17 @@ class EvidenceService:
             self.mastery_scheduler.apply_evidence(evidence, node)
         elif node.evidence_state == "none":
             node.evidence_state = "unverified"
+        subject = (evidence.metadata_json or {}).get("subject_user_id")
+        if subject and evidence.source_type in {"exercise", "assessment", "exam"}:
+            from app.domain.models import Workspace
+            from app.domain.memory_event_models import MemoryScopeContext
+            from app.services.learning_state import LearningStateProjector
+            workspace = self.db.get(Workspace, self.workspace_id)
+            if workspace:
+                LearningStateProjector(self.db).rebuild_node(
+                    MemoryScopeContext(workspace.tenant_id, subject, self.workspace_id),
+                    node.id, head_event_id=evidence.id,
+                )
         self.audit.record(
             actor_id=self.actor_id,
             action=f"evidence.{payload.decision}",
@@ -324,10 +335,12 @@ class ExerciseService:
         self,
         *,
         wrong_only: bool = False,
+        personal: bool = False,
         node_id: str | None = None,
         question_type: str | None = None,
         batch_id: str | None = None,
     ) -> list[ExerciseBankItemView]:
+        actor_scope = [AnswerRecord.actor_id == self.actor_id] if personal else []
         query = self.exercises.query().order_by(Exercise.created_at.desc())
         if node_id:
             query = query.where(Exercise.node_id == node_id)
@@ -341,6 +354,7 @@ class ExerciseService:
                     select(AnswerRecord.id).where(
                         AnswerRecord.workspace_id == self.workspace_id,
                         AnswerRecord.exercise_id == Exercise.id,
+                        *actor_scope,
                         AnswerRecord.is_correct.is_(False),
                     )
                 )
@@ -361,6 +375,7 @@ class ExerciseService:
             .where(
                 AnswerRecord.workspace_id == self.workspace_id,
                 AnswerRecord.exercise_id.in_(exercise_ids),
+                *actor_scope,
             )
             .group_by(AnswerRecord.exercise_id)
         ).all()
@@ -373,14 +388,17 @@ class ExerciseService:
             .where(
                 AnswerRecord.workspace_id == self.workspace_id,
                 AnswerRecord.exercise_id.in_(exercise_ids),
+                *actor_scope,
             )
             .order_by(AnswerRecord.created_at.desc())
         ).all()
         last_map: dict[str, bool] = {}
+        last_dates = {}
         for exercise_id, is_correct, _created in last_rows:
             key = str(exercise_id)
             if key not in last_map:
                 last_map[key] = bool(is_correct)
+                last_dates[key] = _created
         views: list[ExerciseBankItemView] = []
         for item in items:
             base = ExerciseView.model_validate(item)
@@ -391,6 +409,8 @@ class ExerciseService:
                     attempt_count=attempt_count,
                     correct_count=correct_count,
                     last_is_correct=last_map.get(item.id),
+                    last_attempt_at=last_dates.get(item.id),
+                    presentation=(item.metadata_json or {}).get("practice_presentation"),
                 )
             )
         return views
@@ -1486,11 +1506,10 @@ class ExerciseService:
             try:
                 from app.services.learning_state import LearningStateProjector
 
-                LearningStateProjector(self.db).rebuild_node(
-                    scope,
-                    exercise.node_id,
-                    head_event_id=result.event.event_id,
-                )
+                with self.db.begin_nested():
+                    LearningStateProjector(self.db).rebuild_node(
+                        scope, exercise.node_id, head_event_id=result.event.event_id,
+                    )
             except Exception:
                 import logging
 
@@ -1527,6 +1546,11 @@ class ExerciseService:
 
         exercise = self.exercises.require(exercise_id, "exercise")
         evaluation = self._grade(exercise, payload)
+        if not practice_session_id:
+            prior_attempts = self.db.scalar(select(func.max(AnswerRecord.attempt_index)).where(
+                AnswerRecord.workspace_id == self.workspace_id, AnswerRecord.actor_id == self.actor_id,
+                AnswerRecord.exercise_id == exercise.id, AnswerRecord.practice_session_id.is_(None)))
+            attempt_index = max(attempt_index, (prior_attempts or 0) + 1)
         correct = evaluation.is_correct
         stored_answer = evaluation.stored_answer
         feedback = evaluation.feedback
@@ -1586,6 +1610,14 @@ class ExerciseService:
                 ),
                 score=max(0.0, min(1.0, float(evaluation.score_ratio))),
                 metadata_json={
+                    "subject_user_id": self.actor_id,
+                    "opportunity_id": f"{practice_session_id or 'practice'}:{exercise.id}",
+                    "variant_id": exercise.id,
+                    "difficulty_band": exercise.difficulty,
+                    **{key: exercise.metadata_json[key] for key in ("item_family", "course_rev", "rubric_rev",
+                       "transfer_tag", "tests_error") if isinstance((exercise.metadata_json or {}).get(key), str)},
+                    "error_code": (exercise.metadata_json or {}).get("tests_error") if not correct else None,
+                    "grade_version": 1,
                     "answer_record_id": answer.id,
                     "exercise_id": exercise.id,
                     "question_type": exercise.question_type,

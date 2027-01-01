@@ -299,10 +299,16 @@ def enqueue_memory_extraction(
     with SessionLocal() as db:
         from app.domain.models import ChatSession, MemoryExtractionState, MemoryJobState
         from app.services.memory_job_guard import job_id_for
-        from app.services.memory_enhancement import _new_messages_since, _workspace_memory_enabled
+        from app.services.memory_enhancement import _new_messages_since
+        from app.services.memory_governance import channel_permitted, policy_for
         from app.services.memory_batching import extraction_readiness
         session = db.scalar(select(ChatSession).where(ChatSession.id == session_id, ChatSession.workspace_id == workspace_id))
-        if session is None or not session.memory_enabled or not session.memory_learning_enabled or not _workspace_memory_enabled(db, workspace_id):
+        if (session is None or not session.memory_enabled or not session.memory_learning_enabled
+                or session.status == "deleted" or session.writeback_policy == "manual_only"):
+            return None
+        policy = policy_for(db, workspace_id)
+        if (not policy["workspace_enabled"] or not policy["workspace_learning_enabled"]
+                or not policy["auto_confirm_all"] or not channel_permitted(db, session, actor_id)):
             return None
         state = db.scalar(select(MemoryExtractionState).where(MemoryExtractionState.workspace_id == workspace_id, MemoryExtractionState.session_id == session_id))
         pending = _new_messages_since(db, workspace_id, session_id, state)
@@ -559,13 +565,24 @@ def _backoff(failures: int, base: float) -> float:
 
 def _prune_attempt_history() -> None:
     cutoff = utc_now() - timedelta(days=31)
-    with SessionLocal() as db:
-        old_tokens = select(DurableJobAttempt.lease_token).where(
-            DurableJobAttempt.finished_at < cutoff,
-        ).order_by(DurableJobAttempt.finished_at).limit(5000)
-        db.execute(delete(DurableJobAttempt).where(DurableJobAttempt.lease_token.in_(old_tokens))
-                   .execution_options(synchronize_session=False))
-        db.commit()
+    batch_size = 500
+    expired = DurableJobAttempt.finished_at < cutoff
+    candidates = select(DurableJobAttempt.lease_token).where(expired).order_by(
+        DurableJobAttempt.finished_at,
+    ).limit(batch_size)
+    # Preserve the 5,000-row sweep budget. Empty polls never queue for the
+    # writer, and each batch rechecks eligibility after competing updates.
+    with sqlite_write_priority(WritePriority.BACKGROUND), SessionLocal() as db:
+        for _ in range(5000 // batch_size):
+            tokens = db.scalars(candidates).all()
+            if not tokens:
+                break
+            db.execute(delete(DurableJobAttempt).where(
+                expired, DurableJobAttempt.lease_token.in_(tokens),
+            ).execution_options(synchronize_session=False))
+            db.commit()
+            if len(tokens) < batch_size:
+                break
 
 
 async def durable_queue_worker(stop: asyncio.Event, worker_id: str, *, goal_lane: bool | None = None, lane: str | None = None) -> None:

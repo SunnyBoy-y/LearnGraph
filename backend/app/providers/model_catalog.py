@@ -192,7 +192,7 @@ def unified_model_defaults(
 
     normalized_provider = (provider_type or "").strip().casefold()
     normalized_model = model_id.strip().casefold()
-    if normalized_provider == "qwen" or normalized_model.startswith(
+    if normalized_provider in {"qwen", "dashscope_native"} or normalized_model.startswith(
         (
             "qwen",
             "qwq",
@@ -223,15 +223,33 @@ def unified_model_defaults(
         "ollama_cloud": "ollama-cloud",
         "codex_chatgpt": "openai",
     }.get(normalized_provider, "")
-    if dashscope_hosted and normalized_provider == "qwen":
+    if dashscope_hosted and normalized_provider in {"qwen", "dashscope_native"}:
         supplier = "alibaba-cn"
     overlay = capability_overlay(model_id, base, supplier=supplier)
     if overlay:
         base.update(overlay)
+    if dashscope_hosted and normalized_provider == "openai_responses" and base.get("reasoning_parameter") in {
+        "thinking_budget", "enable_thinking", "thinking",
+    }:
+        # DashScope Chat budgets are not Responses fields. Convert catalogue
+        # tiers before user overrides are applied, never send numeric effort.
+        base["reasoning_parameter"] = "reasoning.effort"
+        base["thinking_mapping"] = {"off": "none", **{mode: mode for mode in base.get("reasoning_efforts", [])}}
+    if normalized_provider == 'gemini_native':
+        base.setdefault('supports_structured_output', True)
+    if normalized_provider == 'gemini_native' and normalized_model in {
+        'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite',
+    }:
+        # Only the native 2.5 endpoint accepts a numeric thinking budget.
+        required = normalized_model == 'gemini-2.5-pro'
+        base.update(reasoning_parameter='thinking_budget', thinking_required=required,
+                    reasoning_efforts=['low', 'medium', 'high'], default_thinking_mode='medium' if required else 'off',
+                    thinking_mapping={'off': None, 'low': 1024, 'medium': 4096, 'high': 16384})
     if (
         not dashscope_hosted
         and normalized_provider in {"openai_compatible_chat", "openai_responses", "github_copilot", "codex_chatgpt"}
-        and base.get("reasoning_parameter") in {"enable_thinking", "thinking_budget"}
+        and (base.get("reasoning_parameter") in {"enable_thinking", "thinking_budget"}
+             or (normalized_provider == "openai_responses" and base.get("reasoning_parameter") == "thinking"))
     ):
         # A vendor-neutral reasoning flag does not grant the canonical vendor's
         # private request fields to a relay. Explicit saved mappings are merged

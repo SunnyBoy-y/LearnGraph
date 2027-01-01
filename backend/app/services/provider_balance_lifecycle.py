@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.domain.models import ProviderConfig, ProviderSecret, WorkspaceSecretReference
 from app.domain.provider_balance_models import ProviderBalanceLease, ProviderBalanceManualState, ProviderBalanceState
-from app.providers.remote.balance import detect_balance_vendor, official_no_balance_notice, supports_gateway_billing
+from app.providers.remote.balance import billing_base_url, detect_balance_vendor, official_no_balance_notice, supports_gateway_billing
 
 logger = logging.getLogger(__name__)
 MAX_REQUESTS = 3
@@ -73,16 +73,55 @@ def enqueue_initial(service, provider: ProviderConfig) -> None:
         ))
 
 
+def update_connection_binding(service, provider: ProviderConfig, previous_binding: str | None, previous_type: str,
+                              previous_url: str | None, previous_headers: dict) -> None:
+    """Keep verified results and the original schedule only for a wire-only switch."""
+    caps = provider.capabilities or {}
+    same_target = billing_base_url(previous_url, previous_type) == billing_base_url(provider.base_url, provider.provider_type)
+    if caps.get('balance_query') and previous_url != provider.base_url:
+        same_target = False
+    if not previous_binding or not same_target or previous_headers != (caps.get('extra_headers') or {}):
+        invalidate(service, provider.id)
+        return
+
+    # A saved custom result is independent of automatic discovery, which is
+    # stopped when a script is configured. Never transfer an unconsumed token.
+    binding = binding_for(service.db, provider)
+    manual = service.db.execute(update(ProviderBalanceManualState).where(
+        ProviderBalanceManualState.provider_id == provider.id,
+        ProviderBalanceManualState.binding == previous_binding,
+        ProviderBalanceManualState.state == 'saved',
+    ).values(binding=binding))
+    if not manual.rowcount:
+        _invalidate_manual(service, provider)
+    automatic = service.db.execute(update(ProviderBalanceState).where(
+        ProviderBalanceState.provider_id == provider.id,
+        ProviderBalanceState.workspace_id == service.workspace_id,
+        ProviderBalanceState.binding == previous_binding,
+        ProviderBalanceState.state.in_(['pending', 'ready']),
+    ).values(binding=binding))
+    if not automatic.rowcount:
+        _invalidate_automatic(service, provider.id)
+
+
 def invalidate(service, provider_id: str) -> None:
     provider = service.providers.require(provider_id, 'provider')
+    _invalidate_manual(service, provider)
+    _invalidate_automatic(service, provider_id)
+
+
+def _invalidate_manual(service, provider: ProviderConfig) -> None:
     caps = dict(provider.capabilities or {})
     bucket = caps.get('balance_query')
     if isinstance(bucket, dict) and 'last_result' in bucket:
         caps['balance_query'] = {key: value for key, value in bucket.items() if key != 'last_result'}
         provider.capabilities = caps
     service.db.execute(update(ProviderBalanceManualState).where(
-        ProviderBalanceManualState.provider_id == provider_id,
+        ProviderBalanceManualState.provider_id == provider.id,
     ).values(state='invalidated', run_token=None, deadline_at=None))
+
+
+def _invalidate_automatic(service, provider_id: str) -> None:
     service.db.execute(update(ProviderBalanceState).where(
         ProviderBalanceState.provider_id == provider_id,
         ProviderBalanceState.workspace_id == service.workspace_id,
@@ -218,17 +257,13 @@ def request_discovery(service, provider_id: str) -> dict:
 
 
 def _method(service, provider: ProviderConfig) -> str:
-    from app.services.management import _is_dashscope_host
-    from app.providers.remote.deepseek import is_official_deepseek_api_base_url
     if provider.provider_type == "codex_chatgpt":
         return "codex:v1"
-    if _is_dashscope_host(provider.base_url):
-        if not (provider.capabilities or {}).get("balance_access_key_reference"):
-            raise BalanceFailure("auth_error", "需配置阿里云账务AccessKey，API Key不能查询账户余额")
-        return "dashscope:v1"
-    if is_official_deepseek_api_base_url(provider.base_url):
-        return "deepseek:v1"
     vendor = detect_balance_vendor(provider.base_url)
+    if vendor == "dashscope":
+        label = (provider.capabilities or {}).get("balance_access_key_reference")
+        if not isinstance(label, str) or not label.strip():
+            raise BalanceFailure("auth_error", "需配置阿里云账务AccessKey，API Key不能查询账户余额")
     if vendor:
         return f"{vendor}:v1"
     notice = official_no_balance_notice(provider.base_url)

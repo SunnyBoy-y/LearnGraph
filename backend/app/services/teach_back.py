@@ -15,6 +15,7 @@ from app.domain.models import ChatSession, Message, MessagePartRecord, MessageVe
 from app.domain.schemas.files import FileReferenceCreate
 from app.domain.schemas.teach_back import Dialogue, Evaluation, Plan, Prepare, Topics, Turn
 from app.providers.ports.model import ProviderChatMessage
+from app.repositories.domain import next_message_time
 from app.services.chat_generation_lock import serialize_suggested_prompt_generation
 from app.services.file_references import FileReferenceService
 from app.services.model_attempt import model_attempt, rejects_structured_output
@@ -246,6 +247,7 @@ class TeachBackService:
                           "data": {"file_id": file.id, "filename": file.original_name, "media_type": file.mime_type}})
         trace = {"provider_id": self.provider.provider_id, "model_id": self.provider.model_id} if role == "assistant" else {}
         row = Message(id=uid(), workspace_id=self.workspace_id, session_id=self.session.id, role=role, content=text,
+                      created_at=next_message_time(self.rows[-1].created_at if self.rows else None),
                       parts=parts, provider_trace=trace, status="completed")
         self.db.add(row)
         self.db.flush()

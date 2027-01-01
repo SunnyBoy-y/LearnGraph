@@ -215,6 +215,9 @@ class Settings(BaseSettings):
     sqlite_synchronous: Literal["FULL", "NORMAL"] = "FULL"
     sqlite_telemetry_enabled: bool = True
     sqlite_telemetry_shards: int = Field(default=1, ge=1)
+    # Compatibility only for legacy, unconverted binds. A published local
+    # layout always uses the assigned shard, independent of this setting.
+    sqlite_stream_journals: bool | Literal['auto'] = 'auto'
     stream_delta_window_ms: int = Field(default=25, ge=0, le=100)
     stream_delta_batch_count: int = Field(default=32, ge=1, le=64)
     stream_checkpoint_bytes: int = Field(default=256 * 1024, ge=65536, le=2 * 1024 * 1024)
@@ -235,6 +238,7 @@ class Settings(BaseSettings):
     sqlite_migration_backup_enabled: bool = False
     # 默认只保留最新一份迁移前备份；<=0 表示全部保留（不清理）。
     sqlite_migration_backup_keep: int = 1
+    sqlite_rollback_days: int = Field(default=7, ge=0, le=7)
     sqlite_migration_backup_dir: str = ""
     # Zero overflow setting is a valid operator override. Unset values scale
     # with the effective host/container budget, including the desktop host.
@@ -670,9 +674,9 @@ class Settings(BaseSettings):
     # web_fetch.policy allowlist; otherwise the explicit remote FetchProvider /
     # Qwen companion path is used. This is the global hard gate: each workspace
     # can additionally toggle its own sandbox fetch switch and channel priority
-    # in Provider 管理 -> 网页抓取 (``web_fetch.runtime`` setting). Defaults to
-    # off; deployments must opt in after configuring the policy, proxy and image.
-    sandbox_web_fetch_enabled: bool = False
+    # in Provider 管理 -> 网页抓取 (``web_fetch.runtime`` setting). Enabled by
+    # default; workspace authorization and the egress policy still apply.
+    sandbox_web_fetch_enabled: bool = True
     # --- Frontend-sandbox networking (browser MagicCard / HTML preview) -------
     # Approval-free by product decision (only backend sandboxes require egress
     # approval). When enabled, JS-initiated network calls inside the browser

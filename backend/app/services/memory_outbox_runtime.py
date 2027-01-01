@@ -42,6 +42,14 @@ def run_memory_outbox_once(*, limit: int = 25) -> dict[str, int]:
             strict_leases=settings.memory_outbox_strict_leases,
         )
         report = worker.run_once(limit=limit)
+        from app.services.memory_governance import advance_boundaries
+        if advance_boundaries(db):
+            db.commit()
+        else:
+            db.rollback()
+        if not report.claimed:
+            from app.services.memory_dream import dream_tick
+            dream_tick(db, settings=settings)
         return {
             "claimed": report.claimed,
             "succeeded": report.succeeded,

@@ -170,7 +170,8 @@ def test_portable(archive):
             assert (root / 'custom-user-file.txt').read_text() == 'keep unrelated portable files'
             with closing(sqlite3.connect(profile / 'learngraph.db')) as database:
                 assert database.execute('SELECT value FROM portable_update_proof').fetchone() == ('keep conversation data',)
-            assert list((profile / 'update-backups').glob('*.db'))
+            assert not list((profile / 'update-backups').glob('*.db'))
+            assert len(list((profile / 'learngraph.db.shards').glob('chat-*.db'))) == 4
             print('PASS: shipped portable ZIP, native GUI/WebGL, isolated portable profile, native update/restart, '
                   'SQLite/attachments/identity/unrelated-file retention (local version-only upgrade fixture).')
         finally:

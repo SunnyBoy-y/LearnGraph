@@ -196,7 +196,7 @@ def test_is_write_statement_handles_case_comments_cte_and_begin(sql: str, expect
     assert _is_write_statement(sql) is expected
 
 
-def test_gate_wait_ms_is_recorded_on_contention(tmp_path):
+def test_gate_wait_ms_is_recorded_on_contention(tmp_path, monkeypatch):
     eng = _make_wal_engine(tmp_path / "wait.db")
     try:
         with eng.begin() as conn:
@@ -204,11 +204,21 @@ def test_gate_wait_ms_is_recorded_on_contention(tmp_path):
         reset_sqlite_metrics()
         SF = sessionmaker(bind=eng, autoflush=False, expire_on_commit=False)
         holding = threading.Event()
+        contended = threading.Event()
+        acquire = database_mod._sqlite_acquire_gate
+
+        def wait_for_gate(gate):
+            contended.set()
+            return acquire(gate)
+
+        monkeypatch.setattr(database_mod, "_sqlite_acquire_gate", wait_for_gate)
 
         def holder():
             with SF() as db:
                 db.execute(text("INSERT INTO items (val) VALUES ('first')"))
                 holding.set()
+                # Connection setup may exceed the entire intended wait on CI.
+                assert contended.wait(5)
                 time.sleep(0.08)
                 db.commit()
 
@@ -364,6 +374,44 @@ def test_sqlite_pragmas_configured_on_connect(tmp_path):
             assert int(conn.exec_driver_sql("PRAGMA cache_size").scalar()) == -65536
     finally:
         eng.dispose()
+
+
+def test_archive_rechecks_resumed_messages_outside_candidate_scan(tmp_path, monkeypatch):
+    from app.core.scheduler import _archive_sqlite_batch
+
+    engine = _make_wal_engine(tmp_path / "resume.db")
+    with engine.begin() as conn:
+        conn.exec_driver_sql("CREATE TABLE messages(id TEXT PRIMARY KEY, workspace_id TEXT, status TEXT, updated_at TEXT)")
+        conn.exec_driver_sql("INSERT INTO messages VALUES ('m','w','completed','2025-01-01')")
+        conn.exec_driver_sql("CREATE TABLE message_stream_events(message_id TEXT, workspace_id TEXT, created_at TEXT)")
+        conn.exec_driver_sql("INSERT INTO message_stream_events VALUES ('m','w','2025-01-01')")
+        conn.exec_driver_sql("CREATE TABLE message_stream_events_archive AS SELECT * FROM message_stream_events WHERE 0")
+    with sessionmaker(bind=engine)() as db:
+        writes = []
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def capture(conn, cursor, statement, *args):
+            if statement.startswith(("INSERT", "DELETE")):
+                writes.append(statement)
+
+        def resume():
+            assert not session_holds_write_gate(db)
+            with engine.begin() as conn:
+                conn.exec_driver_sql("UPDATE messages SET status='streaming'")
+            return 0
+
+        monkeypatch.setattr(database_mod, "active_stream_count", resume)
+        args = (db, "message_stream_events", "message_stream_events_archive", "2026-01-01", 100)
+        assert _archive_sqlite_batch(*args) == 0
+        assert db.scalar(text("SELECT count(*) FROM message_stream_events")) == 1
+        assert db.scalar(text("SELECT count(*) FROM message_stream_events_archive")) == 0
+        monkeypatch.setattr(database_mod, "active_stream_count", lambda: 0)
+        with engine.begin() as conn:
+            conn.exec_driver_sql("UPDATE messages SET status='completed'")
+        assert _archive_sqlite_batch(*args) == 1
+        assert db.scalar(text("SELECT count(*) FROM message_stream_events_archive")) == 1
+        assert len(writes) == 4 and all("ORDER BY" not in sql for sql in writes)
+    engine.dispose()
 
 
 def test_hot_table_archive_and_retention_are_deterministic_and_batched(tmp_path, monkeypatch):

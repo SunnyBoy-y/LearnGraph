@@ -176,6 +176,7 @@ def _profile_atom_query(workspace_id: str, owner_subject_id: str | None = None):
         .where(
             MemoryRecord.workspace_id == workspace_id,
             MemoryRecord.tenant_id == select(Workspace.tenant_id).where(Workspace.id == workspace_id).scalar_subquery(),
+            MemoryRecord.project_id.is_(None),
             (MemoryRecord.subject_user_id.is_(None)) | (MemoryRecord.subject_user_id == owner_subject_id),
             MemoryRecord.lifecycle_status == "active",
             MemoryRecord.deleted_at.is_(None), MemoryRecord.content_destroyed_at.is_(None),
@@ -210,6 +211,7 @@ def _visible_atom_query(workspace_id: str, owner_subject_id: str | None = None):
         .where(
             MemoryRecord.workspace_id == workspace_id,
             MemoryRecord.tenant_id == select(Workspace.tenant_id).where(Workspace.id == workspace_id).scalar_subquery(),
+            MemoryRecord.project_id.is_(None),
             (MemoryRecord.subject_user_id.is_(None)) | (MemoryRecord.subject_user_id == owner_subject_id),
             MemoryRecord.lifecycle_status == "active",
             MemoryRecord.deleted_at.is_(None), MemoryRecord.content_destroyed_at.is_(None),
@@ -278,6 +280,80 @@ def _atom_fingerprint(records: list[MemoryRecord]) -> str:
         for record in sorted(records, key=lambda item: item.id)
     )
     return _content_hash(canonical)
+
+
+def section_manifest(db, owner, records):
+    from app.services.memory_governance import digest
+    groups = {}
+    for record in records:
+        if (record.workspace_id != owner.workspace_id or record.tenant_id != owner.tenant_id
+                or record.subject_user_id not in (None, owner.subject_user_id)):
+            continue
+        key = digest(record.record_kind, record.node_id, record.goal_id, record.zone)
+        groups.setdefault(key, []).append(record)
+    return {key: {"hash": _atom_fingerprint(rows), "refs": {r.id: r.revision for r in rows}}
+            for key, rows in groups.items()}
+
+
+def publish_sections(db, owner, proposed):
+    """CAS the entire source set, including new facts not referenced by the old profile."""
+    from app.services.memory_governance import lock_guard
+    guard = lock_guard(db, owner)
+    if guard.phase == "restricted":
+        return None
+    actual = section_manifest(db, owner, _eligible_profile_records(db, owner.workspace_id, owner.subject_user_id))
+    if proposed != actual:
+        return None
+    old = guard.checkpoint.get("sections", {})
+    changed = {key for key in old.keys() | actual.keys() if old.get(key, {}).get("hash") != actual.get(key, {}).get("hash")}
+    if changed:
+        refreshed = {k: old[k] if k not in changed else {**v, "version": old.get(k, {}).get("version", 0)+1}
+                     for k, v in actual.items()}
+        guard.checkpoint = {**guard.checkpoint, "sections": refreshed}
+        db.flush()
+    return changed
+
+
+def _profile_delta(current, baseline, manifest, atoms):
+    """Keep verified paragraphs only while every cited source group is unchanged."""
+    if not current or baseline.get("fingerprint") != current.source_fingerprint:
+        return [], atoms
+    previous = baseline.get("groups", {})
+    clean = {ref for key, group in manifest.items() if previous.get(key) == group["hash"]
+             for ref in group["refs"]}
+    retained = []
+    for section in current.structured_sections or []:
+        paragraphs = [item for item in section.get("paragraphs", []) if item.get("atom_ids")
+                      and set(item["atom_ids"]) <= clean
+                      and current.claim_atom_map.get(item["id"]) == item["atom_ids"]]
+        if paragraphs:
+            retained.append({**section, "paragraphs": paragraphs})
+    # A dropped mixed claim may have been the only account of a clean source.
+    covered = {ref for section in retained for p in section["paragraphs"] for ref in p["atom_ids"]}
+    missing = {ref for refs in current.claim_atom_map.values() for ref in refs} - covered
+    return retained, [atom for atom in atoms if atom["id"] not in clean or atom["id"] in missing]
+
+
+def _merge_profile_sections(retained, generated):
+    sections, claims, parts = [], {}, []
+    for section in [*retained, *generated]:
+        entry = dict(section)
+        if entry["kind"] == "overview" and any(s["kind"] == "overview" for s in sections):
+            entry.update(kind="dimension", key="recent_changes", heading="近期变化")
+        if entry["kind"] == "dimension":
+            parts.append(f"## {entry['heading']}")
+        paragraphs = []
+        for paragraph in entry["paragraphs"]:
+            key = paragraph["id"]
+            if key in claims:
+                key = f"section{len(sections)}p{len(paragraphs)}"
+                while key in claims:
+                    key += "a"
+            paragraphs.append({**paragraph, "id": key})
+            claims[key] = paragraph["atom_ids"]
+            parts.append(paragraph["text"])
+        sections.append({**entry, "paragraphs": paragraphs})
+    return sections, claims, "\n\n".join(parts).strip()[:_PROFILE_MAX_MARKDOWN_CHARS]
 
 
 def current_profile_prompt(
@@ -956,7 +1032,8 @@ class MemoryProfileService:
         payloads: list[dict[str, Any]] = []
         for record in records:
             revision = batch.revisions.get(record.id)
-            if revision is None or not revision.content:
+            if revision is None or not revision.content or (not require_evidence and
+                    record_source_reason(self.db, record, revision.content, batch=batch)):
                 continue
             payloads.append(
                 {
@@ -1093,19 +1170,63 @@ class MemoryProfileService:
                 current.stale_reason = ""
                 self.db.commit()
             return self._profile_view(current)
+        from app.services.memory_governance import Owner, lock_guard
+        from app.domain.memory_event_models import MemoryGuard
+        owner = Owner(records[0].tenant_id, self.workspace_id, self.actor_id)
+        manifest = section_manifest(self.db, owner, records)
         if not selected_provider_id or not selected_model_id:
+            if lease is not None:
+                lease.fence(self.db)
+            changed = publish_sections(self.db, owner, manifest)
+            if changed is None:
+                self.db.rollback()
+                raise AppError(409, "memory_profile_changed", "画像依据已变化")
+            self.db.commit()
             # 未配置记忆提取/摘要模型：与 get_profile 一致降级为无模型的
             # 原子快照视图，而不是抛出 memory_profile_model_unconfigured，
             # 保证刷新入口在未配置状态下也不报英文错误、仍能看到全部原子。
             return self._atomic_snapshot_view()
+        guard = self.db.get(MemoryGuard, owner.key)
+        baseline = (guard.checkpoint or {}).get("profile_sources", {}) if guard else {}
+        retained, dirty = [], atoms
+        if (not force and current and current.model_id == selected_model_id
+                and current.prompt_version == PROFILE_PROMPT_VERSION and baseline.get("provider") == selected_provider_id):
+            retained, dirty = _profile_delta(current, baseline, manifest, atoms)
+        generated = []
+        model_id = selected_model_id
+        if dirty or not retained:
+            generated, model_id = self._generate_sections(dirty or atoms, selected_provider_id, selected_model_id, fingerprint)
+        sections, claim_map, markdown = _merge_profile_sections(retained, generated)
+        if lease is not None:
+            lease.fence(self.db)
+        guard = lock_guard(self.db, owner)
+        for record in records:
+            self.db.expire(record)
+        if publish_sections(self.db, owner, manifest) is None:
+            raise AppError(409, "memory_profile_sources_changed", "Memory sources changed during profile generation; refresh again")
+        if (retained and len(dirty) < len(atoms) and current.source_fingerprint != fingerprint
+                and model_id == selected_model_id and "profile_delta" in guard.checkpoint):
+            from app.services.memory_budget import credit_profile_delta
+            credit_profile_delta(self.db, owner, guard, provider=selected_provider_id, model=model_id,
+                                 prompt=PROFILE_PROMPT_VERSION, atoms=len(atoms), dirty=len(dirty), fingerprint=fingerprint)
+        guard.checkpoint = {**guard.checkpoint, "profile_sources": {
+            "fingerprint": fingerprint, "provider": selected_provider_id,
+            "groups": {key: group["hash"] for key, group in manifest.items()},
+        }}
+        return self._save_profile(sections, claim_map, markdown, fingerprint, {a["id"] for a in atoms}, model_id,
+                                  manifest=manifest, owner=owner)
+
+    def _generate_sections(self, atoms, selected_provider_id, selected_model_id, fingerprint):
         # UUID citations can consume most of a small model's output window.
         # Use short, request-local references on the wire; persist original IDs
         # for provenance, deletion and report-selection actions.
         atom_refs = {f"A{index + 1}": atom["id"] for index, atom in enumerate(atoms)}
-        prompt_atoms = [
-            {**atom, "id": reference}
-            for reference, atom in zip(atom_refs, atoms)
-        ]
+        def compact_atom(atom):
+            # Keep conditions and dates, but never serialize a redundant title
+            # or empty fields twice (generation and verification).
+            return {k:v for k,v in atom.items() if v is not None and v != ''
+                    and not (k == 'title' and atom.get('statement','').startswith(v))}
+        prompt_atoms = [{**compact_atom(atom), 'id':ref} for ref, atom in zip(atom_refs, atoms)]
 
         def resolve_references(values: Any) -> list[str]:
             return list(dict.fromkeys(
@@ -1150,7 +1271,6 @@ class MemoryProfileService:
             )
         except AppError:
             raise
-        allowed_ids = {item["id"] for item in atoms}
         sections: list[dict[str, Any]] = []
         claim_map: dict[str, list[str]] = {}
         markdown_parts: list[str] = []
@@ -1223,7 +1343,7 @@ class MemoryProfileService:
             for paragraph in section["paragraphs"]
         ]
         cited_ids = {atom_id for claim in claims for atom_id in claim["atom_ids"]}
-        verification_atoms = [atom for atom in atoms if atom["id"] in cited_ids]
+        verification_atoms = [compact_atom(atom) for atom in atoms if atom["id"] in cited_ids]
         verification_prompt = (
             "你是记忆摘要事实校验器。逐条判断 CLAIMS 是否由其 atom_ids "
             "对应的 ATOMS 支持。摘要本身是高层综合，因此：\n"
@@ -1242,6 +1362,10 @@ class MemoryProfileService:
             f"ATOMS:\n{json.dumps(verification_atoms, ensure_ascii=False)}\n\n"
             f"CLAIMS:\n{json.dumps(claims, ensure_ascii=False)}"
         )
+        # The verifier is a separate transmission. Never resend sources revoked during generation.
+        self.db.expire_all()
+        if _atom_fingerprint(_eligible_profile_records(self.db, self.workspace_id, self.actor_id)) != fingerprint:
+            raise AppError(409, "memory_profile_sources_changed", "Memory sources changed during profile generation; refresh again")
         try:
             verification, _ = self._model_json(
                 prompt=verification_prompt,
@@ -1294,24 +1418,9 @@ class MemoryProfileService:
                 "memory_profile_unsupported_claims",
                 "No generated profile claims passed atom entailment verification",
             )
-        # The model ran outside the write transaction. A conversation may have
-        # been deleted meanwhile; never publish a summary of forgotten atoms.
-        if lease is not None:
-            lease.fence(self.db)
-        from sqlalchemy import update
+        return sections, model_id
 
-        self.db.execute(update(MemoryRecord).where(
-            MemoryRecord.workspace_id == self.workspace_id,
-            MemoryRecord.id.in_([record.id for record in records]),
-        ).values(updated_at=MemoryRecord.updated_at).execution_options(synchronize_session=False))
-        for record in records:
-            self.db.expire(record)
-        current_records = _eligible_profile_records(self.db, self.workspace_id, self.actor_id)
-        if _atom_fingerprint(current_records) != fingerprint:
-            raise AppError(
-                409, "memory_profile_sources_changed",
-                "Memory sources changed during profile generation; refresh again",
-            )
+    def _save_profile(self, sections, claim_map, markdown, fingerprint, allowed_ids, model_id, *, manifest, owner):
         version = (
             self.db.scalar(
                 select(sql_func.max(MemoryProfileSnapshot.version)).where(
@@ -1347,6 +1456,9 @@ class MemoryProfileService:
             activated_at=now,
         )
         self.db.add(snapshot)
+        if manifest:
+            from app.services.memory_graph import link_profile
+            link_profile(self.db, owner, snapshot, manifest)
         self.db.commit()
         self.db.refresh(snapshot)
         return self._profile_view(snapshot)
@@ -1634,7 +1746,8 @@ class MemoryProfileService:
                     reason="explicit_user_profile_intent",
                 )
                 try:
-                    committed = self.memory.decide_draft(draft.id, decision)
+                    with self.memory.atomic_write():
+                        committed = self.memory._decide_draft(draft.id, decision, automatic=True)
                 except Exception as exc:
                     # A damaged FTS shadow table can fail only when SQLite
                     # mutates a particular index segment, so an earlier global
@@ -1645,7 +1758,8 @@ class MemoryProfileService:
                     if not is_memory_search_fts_corruption(exc):
                         raise
                     self._repair_search_projection_if_needed(force=True)
-                    committed = self.memory.decide_draft(draft.id, decision)
+                    with self.memory.atomic_write():
+                        committed = self.memory._decide_draft(draft.id, decision, automatic=True)
                 auto_committed += 1
                 if committed.result_memory_id:
                     affected.append(committed.result_memory_id)

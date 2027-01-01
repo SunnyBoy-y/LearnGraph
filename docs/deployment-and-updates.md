@@ -26,7 +26,9 @@ LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh
 
 网页更新、自动安装和命令行更新默认都复用原数据库。SQLite 启动迁移把结构变更、数据修改、结构校验和外键校验放在同一事务，失败或提交前进程退出时回滚；健康检查失败时更新器恢复上一版本程序，不覆盖已提交的业务数据。兼容标记不同的版本禁止自动切换。事务不能修复磁盘损坏或已提交的业务逻辑错误。
 
-需要独立恢复副本时，可在网页勾选备份，或使用 `--database-only` 显式备份主库后升级、`--with-backup` 备份主库和数据卷后升级、`--backup-only` 仅备份。显式备份分别保留最近 `BACKUP_KEEP` 份。启动迁移前整库快照默认关闭，可通过 `LEARNGRAPH_SQLITE_MIGRATION_BACKUP_ENABLED=true` 显式开启。历史快照不会因关闭开关自动删除。目标镜像已经健康运行时，命令行更新直接结束。
+首次升级本地 SQLite 时，先停旧写入者，挂载完整数据目录。新版自动转换并保留原文件，不额外复制整库。不要只备份 `learngraph.db` 或让旧镜像直接接管已分库的数据卷。空间、断点续传及重来命令见 [SQLite 分库与恢复](storage/sqlite-stream-journals.md)。
+
+需要独立恢复副本时，可在网页勾选备份，或使用 `--database-only` 显式备份主库后升级、`--with-backup` 备份主库和数据卷后升级、`--backup-only` 仅备份。显式备份分别保留最近 `BACKUP_KEEP` 份。常规结构迁移前整库快照默认关闭，可通过 `LEARNGRAPH_SQLITE_MIGRATION_BACKUP_ENABLED=true` 显式开启。历史快照不会因关闭开关自动删除。目标镜像已经健康运行时，命令行更新直接结束。
 
 日常源码构建可使用 `docker compose build app`，复用上一次的依赖和运行时镜像层。只修改版本号不会重新安装系统依赖或重新打包前端。拉取发布镜像时，与本机已有镜像内容相同的层可直接复用。
 
@@ -34,14 +36,14 @@ LEARNGRAPH_EXPECTED_PROJECT=learngraph ./scripts/docker-update.sh
 
 排查耗时时可执行 `docker compose --progress plain build app`，分别查看 `load build context`、依赖安装、前端编译和 `exporting to image` 的用时。首次生成新镜像层仍可能较慢；日常构建保留 BuildKit 缓存，不需要加 `--no-cache` 或清理缓存。构建配置回归检查：`python -m unittest discover -s docker/tests -v`；设置环境变量 `LEARNGRAPH_TEST_DOCKER_BUILD=1` 可额外验证 BuildKit 实际过滤后的上下文（需要 Docker）。
 
-局域网访问可在根目录 `.env` 中设置监听地址；交互式子应用的预览地址也需要让浏览器可访问：
+局域网访问可在根目录 `.env` 中设置监听地址。需要从其他设备预览交互式子应用时，为预览配置单独的 HTTPS 域名，并反向代理到预览端口（默认 `18001`）。下例域名需替换为实际地址：
 
 ```dotenv
 LEARNGRAPH_LISTEN_HOST=0.0.0.0
-LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN=http://<局域网IP>:18001
+LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN=https://preview.example.com
 ```
 
-修改后执行 `docker compose up -d`。端口和其他配置见根目录 `.env.example` 与 `backend/.env.example`。
+预览地址只填源，不带路径。明文 HTTP 只允许 `localhost` 和 `127.0.0.1`，局域网 IP 也不例外。网页中已保存的预览地址优先于环境变量。修改 `.env` 后使用原部署的 Compose 文件和 profile 执行 `docker compose up -d`。Docker 选项见根目录 `.env.example`；`backend/.env.example` 面向源码开发，不会自动传入容器。
 
 Docker 部署访问宿主机 Ollama 等服务时，可在宿主机运行 `node scripts/host-bridge.mjs`，并在生成的 `data/host-bridge/host-services/` 注册表中启用所需服务。公网访问需自行配置反向代理或内网穿透：主站使用 18000，交互式子应用预览使用 18001；源码模式对应 5173 和 8001。预览公网地址通过 `LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN` 配置。源码模式另需在 `frontend/.env` 配置 `LEARNGRAPH_PUBLIC_ORIGIN`。
 

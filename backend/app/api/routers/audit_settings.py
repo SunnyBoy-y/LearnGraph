@@ -229,6 +229,8 @@ def update_setting(
     db: DB,
     context: CurrentWorkspace,
 ) -> SettingView:
+    if key in {"memory.shared_policy", "memory.enhancement"}:
+        context.require_permission("workspace.manage")
     if key in SETTING_STORAGE_KEYS:
         context.require_permission("workspace.manage")
         lock_workspace_settings(db, context.workspace_id)

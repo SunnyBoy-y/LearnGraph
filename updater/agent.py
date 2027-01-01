@@ -27,6 +27,8 @@ VERSION = re.compile(r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?$")
 COMPAT_LABEL = "io.learngraph.update-compatibility"
 DATABASE_LABEL = "io.learngraph.primary-database"
 DATABASE_CAPABILITY = "sqlite-postgresql-v1"
+LAYOUT_LABEL = "io.learngraph.sqlite-layout"
+SQLITE_LAYOUT = "shards-v1"
 TOPOLOGY_LABEL = "io.learngraph.app-topology"
 COMBINED_TOPOLOGY = "combined-preview-v1"
 OFFICIAL_REPOSITORY = "SunnyBoy-y/LearnGraph"
@@ -83,6 +85,8 @@ if not url.startswith('sqlite:///'):
 src=sqlite3.connect(Path(url[10:]).resolve().as_uri()+'?mode=ro',uri=True)
 try:
     fenced=src.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_database_fence'").fetchone()
+    if src.execute("SELECT 1 FROM sqlite_master WHERE name='_lg_layout'").fetchone():
+        raise RuntimeError('Sharded SQLite requires the layout-aware maintenance tool')
     row=src.execute('SELECT sealed FROM _lg_database_fence WHERE singleton=1').fetchone() if fenced else None
     if job.get('state') == 'FAILED':
         if fenced and not row or src.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB '_lg_capture_*'").fetchone():
@@ -708,6 +712,28 @@ finally:
         self.phase(job, "rolling_back", "正在恢复更新前的镜像，不恢复数据库快照",
                    rollback_attempts=job.get("rollback_attempts", 0) + 1)
         try:
+            if job.get('sqlite_layout_upgrade'):
+                # A timed-out first boot may still be converting, or may have
+                # published and accepted writes. Never reconnect an old image.
+                current = self.containers()
+                if any(item['Image'] not in (job['previous_images'].get(service), job['target_images'].get(service))
+                       or job.get('compose_project') and item['Config']['Labels'].get('com.docker.compose.project') != job['compose_project']
+                       for service, item in current.items()):
+                    if self.reconcile_external_deployment(job):
+                        return
+                    raise UpdateError('部署已发生变更')
+                if (set(current) != set(job['target_images']) or any(
+                        item['Image'] != job['target_images'][service] or
+                        item.get('State', {}).get('Health', {}).get('Status') != 'healthy'
+                        for service, item in current.items())):
+                    raise UpdateError('等待分库升级完成')
+                self.verify_database(job)
+                job.pop('recovery_retry_at', None)
+                job.pop('recovery_attempts', None)
+                job.pop('error', None)
+                self.state['failed_versions'] = [v for v in self.state['failed_versions'] if v != job['target_version']]
+                self.phase(job, 'succeeded', '分库升级完成，容器和数据库已通过健康检查')
+                return
             for service, previous in job["previous_images"].items():
                 ids = self.compose(["ps", "--all", "--quiet", service]).splitlines()
                 if len(ids) > 1:
@@ -726,7 +752,9 @@ finally:
             job.pop("recovery_attempts", None)
             self.phase(job, "rolled_back", "更新失败，已恢复原版本并通过健康检查")
         except Exception:
-            self.phase(job, "rollback_failed", "回滚尚未通过健康检查，将自动重试；原镜像已保留")
+            message = ('正在等待分库版本恢复健康，禁止自动回退到旧格式；请检查空间及启动日志'
+                       if job.get('sqlite_layout_upgrade') else '回滚尚未通过健康检查，将自动重试；原镜像已保留')
+            self.phase(job, "rollback_failed", message)
             self.defer_recovery(job)
 
     def prepare_image(self, job: dict) -> dict:
@@ -789,6 +817,13 @@ finally:
                 raise UpdateError("目标镜像不支持合并预览拓扑，禁止更新或回退到独立预览版本")
             if self.compatibility(images) != compatibility:
                 raise UpdateError("数据库兼容标记不同，禁止自动升级/回退；请使用人工备份迁移流程")
+            if database['engine'] == 'sqlite':
+                old_layout = (self.image_info(previous['app'])['Config'].get('Labels') or {}).get(LAYOUT_LABEL)
+                next_layout = (self.image_info(images['app'])['Config'].get('Labels') or {}).get(LAYOUT_LABEL)
+                if old_layout != next_layout:
+                    if old_layout is not None or next_layout != SQLITE_LAYOUT or job['kind'] != 'update':
+                        raise UpdateError('目标镜像不兼容当前 SQLite 分库布局，禁止覆盖或降级')
+                    job['sqlite_layout_upgrade'] = True
             if database["engine"] == "postgresql" and any((self.image_info(image)["Config"].get("Labels") or {}).get(DATABASE_LABEL) != DATABASE_CAPABILITY for image in images.values()):
                 raise UpdateError("目标镜像不支持 PostgreSQL 单向主库，禁止升级或版本回退到 SQLite 版本")
             if images == previous:

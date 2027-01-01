@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+from types import SimpleNamespace
 
 from sqlalchemy import LargeBinary, cast
 
@@ -15,15 +16,15 @@ class TimelinePageSource:
     has_more: bool
 
     @staticmethod
-    def projection(query):
+    def projection(query, *, raw: bool):
         # Preserve the scoped query and the exact cursor order. BLOB avoids
         # deserializing a whole page of tool payloads on every idle poll.
         return query.with_only_columns(
             Message.id, Message.workspace_id, Message.session_id, Message.parent_message_id,
             Message.role, Message.version, Message.status, Message.created_at,
-            cast(Message.content, LargeBinary).label("content"),
-            cast(Message.parts, LargeBinary).label("parts"),
-            cast(Message.provider_trace, LargeBinary).label("provider_trace"),
+            cast(Message.content, LargeBinary).label("content") if raw else Message.content,
+            cast(Message.parts, LargeBinary).label("parts") if raw else Message.parts,
+            cast(Message.provider_trace, LargeBinary).label("provider_trace") if raw else Message.provider_trace,
         )
 
     def fingerprint(self, scope: bytes) -> bytes:
@@ -42,4 +43,4 @@ class TimelinePageSource:
             values = row._asdict()
             values.update(content=row.content.decode(), parts=json.loads(row.parts),
                           provider_trace=json.loads(row.provider_trace))
-            yield Message(**values)
+            yield SimpleNamespace(**values)

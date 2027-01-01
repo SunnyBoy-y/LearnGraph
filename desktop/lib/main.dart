@@ -110,7 +110,8 @@ class _DesktopHomeState extends State<DesktopHome> {
       _summary.clear();
     });
     final clock = Stopwatch()..start();
-    Duration remaining() => _startupBudget - clock.elapsed;
+    var lastProgress = Duration.zero;
+    Duration remaining() => _startupBudget - (clock.elapsed - lastProgress);
     IOSink? sink;
     void record(String event) {
       final line = '[boot] ${clock.elapsedMilliseconds} ms  $event';
@@ -218,6 +219,17 @@ class _DesktopHomeState extends State<DesktopHome> {
           .transform(const LineSplitter())
           .listen((line) {
             log.writeln(line);
+            if (line.startsWith('[sqlite-layout] ') &&
+                !ready.isCompleted &&
+                mounted &&
+                identical(host, _host)) {
+              lastProgress = clock.elapsed;
+              setState(() => _phase = '正在迁移并校验本地数据库…');
+            }
+            if (line.contains('SQLite migration paused; need') ||
+                line.contains('database or disk is full')) {
+              hint = '可用空间不足，数据库迁移已暂停。释放磁盘空间后重新启动即可继续。';
+            }
             if (line.contains('Another LearnGraph Desktop instance')) {
               hint = '此工作区已打开，请切回原窗口，或稍后重试。';
             } else if (line.contains('DLL load failed') ||
@@ -276,7 +288,7 @@ class _DesktopHomeState extends State<DesktopHome> {
       });
       // Fail fast on either side; never expose a ticket before both are ready.
       late Uri launch;
-      await Future.wait<void>([
+      final startup = Future.wait<void>([
         ready.future.then((url) {
           launch = url;
           if (!identical(_host, host)) return;
@@ -286,7 +298,16 @@ class _DesktopHomeState extends State<DesktopHome> {
         desktopChannel.invokeMethod<void>('prepareWorkspace').then((_) {
           if (identical(_host, host)) record('$_webViewName ready');
         }),
-      ], eagerError: true).timeout(remaining());
+      ], eagerError: true);
+      while (true) {
+        final result = await startup.timeout(remaining(), onTimeout: () {
+          if (remaining() <= Duration.zero) {
+            throw TimeoutException('Workspace startup timed out');
+          }
+          return <void>[];
+        });
+        if (result.isNotEmpty) break;
+      }
       if (!mounted || !identical(host, _host)) return;
       setState(() => _phase = '正在加载工作区界面…');
       await desktopChannel

@@ -128,6 +128,16 @@ def test_archived_historical_memory_only_competes_for_explicit_time_recall(store
     assert [item.target_id for item in result.candidates] == ["past"]
     assert result.candidates[0].occurrence["event_at"] == utc_datetime(DAY).isoformat()
     assert len(service.timeline(window=OccurrenceWindow(DAY, DAY + timedelta(days=1)))["memories"]) == 1
+    from app.services.memory_governance import Owner, SendDependencies
+    built = ContextBuilder(db, MemoryRouter(retriever)).build(scope,
+        ContextBuildRequest(query="2026年10月18日发生什么", token_budget=2000, timezone_name="UTC"))
+    check = SendDependencies.capture(built.view, "2026年10月18日发生什么", ())
+    actor = Owner(scope.tenant_id, scope.workspace_id, scope.principal_user_id)
+    assert check.documents and check.current(db, actor)
+    db.get(MemoryStream, "s-past").status = "forgotten"
+    db.commit()
+    assert not check.current(db, actor)
+    assert not service.timeline(window=OccurrenceWindow(DAY, DAY + timedelta(days=1)))["memories"]
 
 
 def test_temporal_filter_does_not_bypass_principal_or_suppression(store):
@@ -152,8 +162,10 @@ def test_projection_only_temporal_status_cannot_bypass_recall_eligibility(store,
 
 
 def test_context_and_timeline_include_only_scoped_overlapping_episodes(store):
+    from app.domain.models import ChatSession
     db, service, scope = store
     for name, start, user in [("inside", DAY, "temporal-u"), ("outside", DAY + timedelta(days=2), "temporal-u"), ("foreign", DAY, "other")]:
+        db.add(ChatSession(id=f"conversation-{name}", workspace_id="temporal-w", title="course", memory_enabled=True))
         db.add(ConversationEpisode(id=name, stream_id=f"episode-stream-{name}", content_hash="hash", head_event_id=f"episode-event-{name}",
                                    tenant_id="temporal-t", workspace_id="temporal-w", subject_user_id=user,
                                    conversation_id=f"conversation-{name}", title=name, summary="完成了索引实验", status="closed",
@@ -165,12 +177,18 @@ def test_context_and_timeline_include_only_scoped_overlapping_episodes(store):
     assert [item["episode_id"] for item in result.view.episodes] == ["inside"]
     assert "kind=time_window" in result.prompt_block
     assert "occurrence" in result.prompt_block
+    db.get(ChatSession, "conversation-inside").memory_enabled = False
+    db.commit()
+    assert not service.timeline(window=OccurrenceWindow(DAY, DAY + timedelta(days=1)))["episodes"]
+    assert not ContextBuilder(db, MemoryRouter(MemoryHybridRetriever(db))).build(
+        scope, ContextBuildRequest(query="2026年10月18日发生了什么", token_budget=4000)).view.episodes
 
 
 def test_legacy_context_uses_same_occurrence_window_without_current_fallback(store):
-    from app.domain.schemas.management import MemoryCreateRequest
+    from app.domain.schemas.management import MemoryCreateRequest, MemoryPolicyUpdateRequest
 
     _, service, _ = store
+    service.update_policy(MemoryPolicyUpdateRequest(workspace_enabled=True))
     past = service.create(MemoryCreateRequest(title="完成索引实验", content="我完成了数据库索引实验。", event_at=DAY, zone="archive"))
     service.create(MemoryCreateRequest(title="其他日期", content="我完成了网页实验。", event_at=DAY + timedelta(days=2)))
     result = service.effective_memory_package(query_text="2026年10月18日发生了什么")
@@ -215,7 +233,7 @@ def test_extraction_normalizes_both_past_facts_and_future_plans(store, monkeypat
     db, service, _ = store
     db.add(WorkspaceSetting(workspace_id=service.workspace_id, key="memory.shared_policy", value={"workspace_enabled": True}))
     db.add(ChatSession(id="temporal-s", workspace_id=service.workspace_id, title="temporal", memory_enabled=True))
-    db.add(Message(id="temporal-m", workspace_id=service.workspace_id, session_id="temporal-s", role="user", status="completed", content=statement, created_at=OBSERVED))
+    db.add(Message(id="temporal-m", workspace_id=service.workspace_id, session_id="temporal-s", role="user", status="completed", content=statement, created_at=OBSERVED, provider_trace={"timezone_name": "Asia/Shanghai"}))
     db.add(MemoryEvidence(id="temporal-e", workspace_id=service.workspace_id, source_kind="user_statement", source_id="temporal-m",
                           message_id="temporal-m", authorship="user", profile_eligible=True, observed_at=OBSERVED, content_hash=hashlib.sha256(statement.encode()).hexdigest()))
     db.commit()

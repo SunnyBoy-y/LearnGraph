@@ -15,7 +15,7 @@ from app.domain.memory_event_models import (
 from app.domain.memory_event_types import MemoryEventType
 from app.domain.models import (
     ChatSession, MemoryDeletionRecovery, MemoryDraft, MemoryEmbedding,
-    MemoryEvidence, MemoryExtractionState, MemoryJobState, MemoryJournalEntry, MemoryProfileSnapshot,
+    MemoryEvidence, MemoryExtractionState, MemoryJobState, MemoryJournalEntry, MemoryLearningPause, MemoryProfileSnapshot,
     MemoryRecord, MemoryRevision, Message, Project, Workspace, utc_now,
 )
 from app.services.memory_commands import MemoryCommandService
@@ -78,6 +78,9 @@ def test_single_delete_clears_content_copies_and_keeps_other_sessions(env):
     db.add_all([
         MemoryDraft(id="draft", workspace_id="w", session_id="delete", content="draft secret"),
         MemoryExtractionState(workspace_id="w", session_id="delete"),
+        MemoryLearningPause(workspace_id="w", session_id="delete", since=now),
+        MemoryLearningPause(workspace_id="w", session_id="keep", since=now),
+        MemoryLearningPause(workspace_id="w", session_id=None, since=now),
         MemoryJobState(id="delete-extraction-job", workspace_id="w", kind="extraction", resource_id="delete", checkpoint={"extraction_call": {"phase": "started"}}),
         MemoryEvidence(id="evidence", workspace_id="w", source_kind="user_statement",
                        source_id="message", message_id="message", authorship="user",
@@ -108,6 +111,7 @@ def test_single_delete_clears_content_copies_and_keeps_other_sessions(env):
     assert revision.content is None and not revision.is_active
     for model in (MemoryDraft, MemoryEvidence, MemoryExtractionState, MemoryJobState, MemoryEmbedding):
         assert db.scalar(select(model)) is None
+    assert set(db.scalars(select(MemoryLearningPause.session_id))) == {"keep", None}
     assert db.scalar(select(MemoryJournalEntry)).payload == {}
     assert db.scalar(select(MemoryDeletionRecovery)).encrypted_payload is None
     assert db.scalar(select(MemoryProfileSnapshot)).markdown == ""
@@ -285,7 +289,7 @@ def test_extraction_discards_model_result_after_source_deletion(env):
         patch.object(enhancement, "load_enhancement_config", return_value=config),
         patch.object(enhancement, "_workspace_memory_enabled", return_value=True),
         patch.object(enhancement, "model_provider_for_workspace", return_value=model),
-        patch.object(enhancement, "_existing_memory_context", return_value=([], [])),
+        patch.object(enhancement, "_existing_memory_context", return_value=([], "")),
         patch.object(enhancement, "_user_evidence_for_messages", return_value={"message": SimpleNamespace(id="ev", observed_at=utc_now())}),
         patch.object(enhancement, "BillingService"),
     ):

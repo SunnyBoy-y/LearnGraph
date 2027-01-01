@@ -171,6 +171,28 @@ def practice(client, register_user, auth_headers, stub_chat_service, monkeypatch
     return call, outputs
 
 
+def test_teach_back_preserves_turn_order_on_repeated_clock_ticks(practice, monkeypatch):
+    from datetime import datetime, timezone
+    from itertools import count
+    from uuid import UUID
+    from app.repositories import domain
+    from app.services import teach_back
+
+    call, outputs = practice
+    tick = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    ids = count(1000, -1)  # A UUID tie-break would reverse the conversation.
+    monkeypatch.setattr(domain, 'utc_now', lambda: tick)
+    monkeypatch.setattr(teach_back, 'uid', lambda: str(UUID(int=next(ids))))
+    outputs.extend([{'reply': '学习范围', 'topics': [{'title': 'TCP'}]}, {'reply': '为什么？'}, {'reply': '请继续'}])
+    call('prepare', content='我来教你 TCP')
+    call('start')
+    call('explain', content='有三次握手')
+    rows = call()['messages']
+    assert [row['role'] for row in rows] == ['user', 'assistant', 'assistant', 'user', 'assistant']
+    assert [row['content'] for row in rows[-2:]] == ['有三次握手', '请继续']
+    assert all(a['created_at'] < b['created_at'] for a, b in zip(rows, rows[1:]))
+
+
 def test_flow(practice):
     call, outputs = practice
     outputs.extend([{"reply": "学习范围", "topics": [{"title": "TCP"}]}, {"reply": "为什么？"}])

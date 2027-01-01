@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
@@ -26,6 +26,25 @@ def client():
         application.include_router(router, prefix='/api/v1')
     with TestClient(application) as transport:
         yield transport
+
+
+@pytest.fixture
+def register_user(register_user):
+    # These tests run the worker directly, bypassing the scheduler's terminal
+    # transition. Don't let a later global scheduler recover their test jobs.
+    workspaces = []
+
+    def register(*args, **kwargs):
+        result = register_user(*args, **kwargs)
+        workspaces.append(result[1])
+        return result
+
+    yield register
+    if workspaces:
+        with SessionLocal() as db:
+            db.execute(update(SandboxJob).where(SandboxJob.workspace_id.in_(workspaces),
+                SandboxJob.status.in_(("QUEUED", "STARTING", "RUNNING", "PAUSED"))).values(status="CANCELLED"))
+            db.commit()
 
 
 class Provider:

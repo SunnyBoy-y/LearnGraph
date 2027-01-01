@@ -67,6 +67,8 @@ class QwenResponsesToolProvider:
                     "input": input_text,
                     "tools": tools,
                 }
+                if any(tool.get('type') == 'web_search' for tool in tools):
+                    request_body['include'] = ['web_search_call.action.sources']
                 if (
                     self.model_id.casefold().startswith("qwen3-max")
                     and any(tool.get("type") == "web_extractor" for tool in tools)
@@ -105,6 +107,12 @@ class QwenResponsesToolProvider:
             for name, value in raw_tools.items():
                 if isinstance(value, dict):
                     self.last_tool_usage[str(name)] = int(value.get("count") or 0)
+        # The current tool_usage supersedes the old x_tools counters.
+        if isinstance(payload.get('tool_usage'), dict):
+            for name, value in payload['tool_usage'].items():
+                count = value.get('num_requests') if isinstance(value, dict) else None
+                if type(count) is int and count >= 0:
+                    self.last_tool_usage[str(name)] = count
         return payload
 
     @staticmethod

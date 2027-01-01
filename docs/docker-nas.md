@@ -16,11 +16,11 @@ docker compose -p learngraph \
 
 默认只监听本机，访问 `http://127.0.0.1:18000` 注册首个管理员。默认启动 `app`、`egress-proxy`、`sandboxd` 和 `release-updater`；Runner 使用同版发布镜像，在「扩展中心 → 沙箱」初始化时拉取并检查。需要首次安装就自动检查 Runner 时，使用下方 Docker-only 安装器。
 
-NAS 局域网访问可在一个固定部署目录创建 `.env`（替换为实际地址），并始终显式带上此文件：
+NAS 局域网访问可在一个固定部署目录创建 `.env`（替换为实际地址），并始终显式带上此文件。远程预览需要把独立的 HTTPS 域名反代到 NAS 的预览端口 `18001`，不能直接填写局域网 IP 的 HTTP 地址：
 
 ~~~dotenv
 LEARNGRAPH_LISTEN_HOST=0.0.0.0
-LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN=http://192.168.1.100:18001
+LEARNGRAPH_SUBAPP_PREVIEW_ORIGIN=https://preview.example.com
 LEARNGRAPH_CORS_ORIGINS=["http://192.168.1.100:18000"]
 ~~~
 
@@ -64,7 +64,7 @@ docker run --rm \
   /opt/learngraph/install.py --host 192.168.1.100
 ~~~
 
-完成后访问 `http://192.168.1.100:18000`，立即注册首个管理员账户。预览端口为 `18001`。首次安装会拉取 Runner 并实际检查 Python、Node.js 和 Chromium；只有检查成功才会显示安装完成。安装器会在当前目录保存 `docker-compose.yml`、`VERSION` 和 `.env`，数据保存在 Docker 命名卷。
+完成后访问 `http://192.168.1.100:18000`，立即注册首个管理员账户。从其他设备预览子应用时，请在网页的沙箱设置中保存独立的 HTTPS 预览地址，覆盖安装器生成的局域网 HTTP 地址。首次安装会拉取 Runner 并实际检查 Python、Node.js 和 Chromium；只有检查成功才会显示安装完成。安装器会在当前目录保存 `docker-compose.yml`、`VERSION` 和 `.env`，数据保存在 Docker 命名卷。
 
 端口冲突时，在最后一行追加 `--port 28000 --preview-port 28001`。下载失败后可原样重试；安装器拒绝覆盖已有的不同配置。此命令用于新安装，已有站点请继续使用原部署目录和应用内更新。
 

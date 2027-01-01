@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import AppError
+from app.domain.schemas.learning_packages import ActivityScene
 from app.providers.model_options import ModelCapabilityError, resolve_model_call_options
 from app.services.model_attempt import settle_model_attempt
 
@@ -547,6 +548,38 @@ def _backoff_seconds(category: str, attempt: int) -> float:
     return min(20.0, base * (2 ** (attempt - 1))) + uniform(0, 0.4)
 
 
+def stream_activity_scene(provider, prompt: str, publish: Callable[[dict], None]) -> dict[str, str]:
+    """Publish inert drawing snapshots only. Final content still goes through the scene validator."""
+    from app.providers.ports.model import ProviderChatMessage
+    from app.services.streamed_magic_card import extract_streaming_html_snapshot
+
+    text = ''
+    last = 0.0
+    last_size = 0
+    completed = False
+    request = prompt.removesuffix('返回严格 JSON。') + '\n直接输出一个完整的 <section>...</section>，不要 JSON、代码围栏或解说。'
+    for event in provider.stream_chat([ProviderChatMessage(role='user', content=request)]):
+        if event.type == 'completed':
+            completed = (event.finish_reason or '').lower() not in {'length', 'max_tokens', 'max_output_tokens', 'content_filter', 'incomplete', 'error'}
+            continue
+        if event.type != 'text_delta' or not event.content:
+            continue
+        text += event.content
+        if len(text) > 100_000:
+            raise ValueError('activity scene exceeds output limit')
+        now = time.monotonic()
+        if len(text) - last_size < 160 or now - last < 0.75:
+            continue
+        snapshot = extract_streaming_html_snapshot(text)
+        if '<svg' in snapshot['body_html']:
+            publish({'body_html': snapshot['body_html'], 'styles': snapshot['styles']})
+        last, last_size = now, len(text)
+    if not completed:
+        raise ValueError('incomplete activity scene stream')
+    html = re.sub(r'^```(?:html)?\s*|\s*```$', '', text.strip(), flags=re.I).strip()
+    return {'html': html}
+
+
 def generate_raw(
     db: Session,
     workspace_id: str,
@@ -556,6 +589,7 @@ def generate_raw(
     *,
     drop_output_cap: bool = False,
     notes: list[str] | None = None,
+    scene_preview: Callable[[dict], None] | None = None,
 ) -> Any:
     """One provider call plus its billing rows; returns the *unvalidated* payload.
 
@@ -587,6 +621,8 @@ def generate_raw(
         estimated_output_tokens=8000, remote_capability=provider.remote_capability)
     db.commit()
     try:
+        if scene_preview is not None and schema is ActivityScene and callable(getattr(provider, 'stream_chat', None)):
+            return stream_activity_scene(provider, prompt, scene_preview)
         return provider.generate_json(prompt, schema.__name__, schema.model_json_schema())
     finally:
         settle_model_attempt(billing, provider, quote)
@@ -636,6 +672,7 @@ def generate_checked(
     attempts: int | None = None,
     label: str = "",
     notes: list[str] | None = None,
+    scene_preview: Callable[[dict], None] | None = None,
 ) -> Any:
     """Generate, repair locally, and retry only what a retry can fix.
 
@@ -651,7 +688,8 @@ def generate_checked(
     for attempt in range(1, budget + 1):
         try:
             with SessionLocal() as db:
-                raw = generate_raw(db, workspace_id, actor_id, schema, prompt, drop_output_cap=drop_output_cap, notes=notes)
+                raw = generate_raw(db, workspace_id, actor_id, schema, prompt, drop_output_cap=drop_output_cap, notes=notes,
+                                   **({'scene_preview': scene_preview} if scene_preview else {}))
             candidate = normalize(raw) if normalize is not None else raw
             value = schema.model_validate(candidate).model_dump()
             if validator is not None:

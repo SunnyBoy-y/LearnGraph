@@ -40,6 +40,10 @@ from app.services.goals import GoalService
 from app.services.graph_changes import GraphChangeSetService
 from app.services.learning_materials import LearningMaterialReader
 from app.services.study_guidance import study_route
+from app.core.errors import AppError
+from app.domain.models import DocumentRevision, GraphDraftPage, GraphRelationEvidence
+from app.domain.schemas.graphs import GraphDraftEdit
+from app.services.knowledge_discovery import KnowledgeDiscovery, ScanRequest, Findings, Reading
 
 PROPOSAL = {
     "graph_title": "确认链路回归",
@@ -101,6 +105,254 @@ def _goal_and_graph(db):
     return goal, graph
 
 
+def _textbook(db, texts, pages=None):
+    file = FileRecord(workspace_id="w", original_name="教材.pptx", object_key="test-only-" + str(len(texts)),
+                      size_bytes=10, sha256="a" * 64, parse_status="indexed")
+    db.add(file)
+    db.flush()
+    revision = DocumentRevision(workspace_id="w", file_id=file.id, revision_no=1, source_sha256=file.sha256,
+        size_bytes=10, mime_detected="test", config_hash="x", created_by="tester", status="indexed",
+        artifact_manifest={"page_count": pages or len(texts)})
+    db.add(revision)
+    db.flush()
+    file.active_revision_id = revision.id
+    chunks = [FileTextChunk(workspace_id="w", file_id=file.id, document_revision_id=revision.id,
+        ordinal=i, locator=f"slide:{page}", content=text, content_hash=str(i).zfill(64))
+        for i, (page, text) in enumerate(texts.items())]
+    db.add_all(chunks)
+    db.commit()
+    return file, chunks
+
+
+def test_ordered_scan_gaps_and_invalid_quotes(db, monkeypatch):
+    db.add(Workspace(id="w", name="课程", owner_user_id="tester"))
+    first, _ = _textbook(db, {1: "直接使用公式"})
+    second, _ = _textbook(db, {i: "定义讲解" if i == 7 else "其他内容" for i in range(1, 9)})
+    missing, _ = _textbook(db, {i: "其他内容" for i in range(1, 6)}, 8)
+    svc = KnowledgeDiscovery(db, "w", "tester")
+
+    def read(chat, prompt, data, schema):
+        return Reading(incomplete=False, occurrences=[dict(segment=i, topic="公式", quote=text,
+            role="explain" if text == "定义讲解" else "use") for i, text in enumerate(data["segments"]) if text != "其他内容"])
+
+    monkeypatch.setattr("app.services.knowledge_discovery.generate", read)
+
+    def run(*files):
+        case = svc.start(ScanRequest(file_ids=[f.id for f in files], topic="公式"))
+        return svc.advance(case["id"], 0, None)
+
+    assert run(first, second)["finding"] == "missing"
+    ok = run(second, first)
+    assert ok["finding"] == "explained" and ok["observations"][0]["source"]["locator"] == "slide:7"
+    gap = run(missing, first)
+    assert gap["finding"] == "unknown" and gap["files"][0]["missing"] == [6, 7, 8]
+    monkeypatch.setattr("app.services.knowledge_discovery.generate", lambda *_: Reading(incomplete=False,
+        occurrences=[dict(segment=0, topic="公式", quote="虚构文字", role="use")]))
+    assert run(first)["finding"] == "unknown"
+    with pytest.raises(AppError):
+        KnowledgeDiscovery(db, "w", "other").get(ok["id"])
+
+
+def test_find_review_and_use_live_evidence(db, monkeypatch):
+    db.add(Workspace(id="w", name="课程", owner_user_id="tester"))
+    goal, graph = _goal_and_graph(db)
+    graph.status = "published"
+    db.add_all([GraphNode(workspace_id="w", graph_id=graph.id, id=i, label=i, node_type="root" if i == "root" else "concept")
+                for i in ["root", "A", "B", "C"]])
+    file, chunks = _textbook(db, {1: "过平衡点时速度最大", 2: "电荷为零时电流最大", 3: "电流表读数"})
+    svc = KnowledgeDiscovery(db, "w", "tester")
+    calls = []
+
+    def model(chat, prompt, data, schema):
+        calls.append(schema)
+        if schema == Reading:
+            return Reading(incomplete=False, occurrences=[dict(segment=i, node=i, topic=t, role="uncertain" if i == 2 else "explain", quote=t)
+                for i, t in enumerate(data["segments"])])
+        assert set(data) == {0, 1}
+        return Findings(relations=[dict(source=0, target=1, relation="analogy", origin="inferred",
+            rationale="两个模型的导数都在此处达到最大幅值", conditions="理想无损系统", attach_example=True)])
+
+    monkeypatch.setattr("app.services.knowledge_discovery.generate", model)
+    scan = svc.start(ScanRequest(file_ids=[file.id], graph_id=graph.id))
+    assert not svc.advance(scan["id"], 0, None)["complete"]
+    assert svc.advance(scan["id"], 0, None)["cursor"] == 1
+    assert len(svc.advance(scan["id"], 1, None)["relations"]) == 1
+    assert calls == [Reading, Findings]
+    result = svc.propose(scan["id"])
+    assert result == svc.propose(scan["id"]) and svc.recent(graph.id, None)[0]["proposal"] == result
+    service = GraphChangeSetService(db, "w", "tester")
+    pair = (result["session_id"], result["id"])
+    assert db.scalar(select(GraphEdge)) is None
+    view = service.review(*pair)
+    assert len(view["rows"][0]["sources"]) == 2
+    assert view['overlay']['materials'] == [{'key': 'materials:0', 'node': 'B'}]
+    assert view['overlay']['edges'][0]['previous_relation'] is None
+    assert view["active"] == {"nodes": 0, "edges": 1, "materials": 1}
+    service.review(*pair, edit=GraphDraftEdit(version=1, action="edit", relation="prerequisite"))
+    service.review(*pair, edit=GraphDraftEdit(version=2, action="edit", relation="analogy"))
+    with pytest.raises(AppError, match="草案已改变"):
+        service.confirm(*pair, expected_version=2)
+    db.rollback()
+    db.add(FileReference(workspace_id="w", file_id=file.id, target_type="node", target_id="B", relation="example",
+                         locator=chunks[1].locator))
+    graph.revision += 1
+    db.commit()
+    assert service.review(*pair)["rows"][1]["issue"]
+    service.review(*pair, edit=GraphDraftEdit(version=3, action="exclude", group="materials"))
+    service.review(*pair, edit=GraphDraftEdit(version=4, action="rebase"))
+    service.confirm(*pair, expected_version=5)
+    service.confirm(*pair, expected_version=5)
+    assert [e.relation for e in db.scalars(select(GraphEdge))] == ["analogy"]
+    def inspect(actor="tester"):
+        return LearningMaterialReader(db, "w", actor).judgements(graph.id, ["B"])[0]
+    assert inspect()["conditions"] == "理想无损系统"
+    assert inspect("other")["stale"] and not inspect("other")["sources"]
+    original = file.active_revision_id
+    file.active_revision_id = "new"
+    db.commit()
+    assert inspect()["stale"] and not inspect()["rationale"]
+    file.active_revision_id = original
+    db.commit()
+    service.undo(*pair)
+    assert db.scalar(select(GraphRelationEvidence)) is None and db.scalar(select(FileReference)) is not None
+
+    old = GraphEdge(workspace_id="w", graph_id=graph.id, source_node_id="A", target_node_id="B", relation="prerequisite")
+    db.add(old)
+    db.commit()
+    db.add(GraphRelationEvidence(workspace_id="w", edge_id=old.id, judgement={"origin":"user", "rationale":"人工先修"}))
+    db.commit()
+    scan = svc.start(ScanRequest(file_ids=[file.id], graph_id=graph.id))
+    svc.advance(scan['id'], 0, None)
+    svc.advance(scan['id'], 1, None)
+    result = svc.propose(scan['id'])
+    pair = result['session_id'], result['id']
+    view = service.review(*pair)
+    assert view['rows'][0]['alternatives'] == [{'id':old.id, 'relation':'prerequisite'}]
+    assert not view['rows'][0]['change']['replace_edge_id']
+    with sessionmaker(db.get_bind())() as peer:
+        from app.services.graph_drafts import GraphDraft
+        stale = GraphDraft(peer, peer.get(GraphChangeSet, pair[1]), 'tester')
+        service.review(*pair, edit=GraphDraftEdit(version=1, action='exclude', group='materials'))
+        with pytest.raises(AppError, match='草案已改变'):
+            stale.save()
+        peer.rollback()
+    change = service.review(*pair, edit=GraphDraftEdit(version=2, action='replace', replace_edge_id=old.id))
+    assert change['overlay']['materials'] == []
+    assert change['overlay']['edges'] == [{'source': 'A', 'target': 'B', 'key': 'edges:0', 'relation': 'analogy',
+                                           'replace_edge_id': old.id, 'previous_relation': 'prerequisite'}]
+    assert old.relation == 'prerequisite'
+    assert change['can_undo'] and not change['can_redo']
+    reverted = service.review(*pair, edit=GraphDraftEdit(version=3, action='undo'))
+    assert not reverted['overlay']['edges'][0]['replace_edge_id'] and not reverted['overlay']['materials']
+    assert reverted['can_redo'] and reverted['can_undo']
+    assert service.review(*pair, edit=GraphDraftEdit(version=4, action='redo'))['overlay'] == change['overlay']
+    service.confirm(*pair, expected_version=5)
+    assert old.relation == 'analogy' and inspect()['rationale'] != '人工先修'
+    applied_revision = graph.revision
+    service.undo(*pair)
+    assert old.relation == 'prerequisite' and inspect()['rationale'] == '人工先修'
+    assert service.review(*pair)['can_redo'] and not service.review(*pair)['can_undo']
+    with pytest.raises(AppError, match='不能再次确认'):
+        service.confirm(*pair)
+    db.rollback()
+    source = db.get(GraphRelationEvidence, old.id)
+    previous = source.judgement
+    source.judgement = {**previous, 'rationale': '他人修订'}
+    db.commit()
+    with pytest.raises(AppError, match='依据已被修改'):
+        service.redo(*pair, expected_revision=graph.revision)
+    db.rollback()
+    source.judgement = previous
+    db.commit()
+    service.redo(*pair, expected_revision=graph.revision)
+    assert graph.revision == applied_revision + 2 and old.relation == 'analogy'
+    assert service.review(*pair)['can_undo'] and not service.review(*pair)['can_redo']
+    with pytest.raises(AppError):
+        service.undo(*pair, expected_revision=applied_revision)
+    db.rollback()
+    service.undo(*pair, expected_revision=graph.revision)
+    assert old.relation == 'prerequisite' and inspect()['rationale'] == '人工先修'
+    with pytest.raises(AppError, match='撤销已失效'):
+        service.redo(*pair, expected_revision=applied_revision + 1)
+    db.rollback()
+    tip = graph.revision
+    graph.revision += 1
+    db.commit()
+    assert not service.review(*pair)['can_redo']
+    with pytest.raises(AppError, match='已有其他修改'):
+        service.redo(*pair, expected_revision=tip)
+    db.rollback()
+    assert old.relation == 'prerequisite'
+
+
+def test_paged_draft_survives_reload_and_exclusion(db):
+    db.add(Workspace(id="w", name="课程", owner_user_id="tester"))
+    goal, graph = _goal_and_graph(db)
+    db.add(GraphNode(workspace_id="w", graph_id=graph.id, id="R", label="根", node_type="root"))
+    session = ChatSession(workspace_id="w", title="多批草案", goal_id=goal.id)
+    db.add(session)
+    file, chunks = _textbook(db, {1: "资料", 2: "练习"})
+    user, assistant = [Message(workspace_id="w", session_id=session.id, role=r, content="草案") for r in ("user", "assistant")]
+    db.add_all([user, assistant])
+    db.flush()
+    service = GraphChangeSetService(db, "w", "tester")
+    draft = None
+    for page in range(16):
+        refs = [f"N{page}_{j}" for j in range(12)]
+        batch = ModelConversationGraphProposal(graph_title="课程", summary="新增章节",
+            nodes=[dict(ref=r, change="add", label=r, description=r, rationale=r) for r in refs],
+            edges=[dict(source_ref="R", target_ref=r, relation=k, rationale=r) for r in refs for k in ("contains", "related")],
+            materials=[dict(node_ref=r, file_id=file.id, chunk_id=c.id) for r in refs for c in chunks])
+        if draft is None:
+            draft = service.create_proposal(session=session, goal=goal, graph=graph, source_user_message=user,
+                source_assistant_message=assistant, mode="update", base_revision=graph.revision, proposal=batch, provider_trace={})
+        else:
+            service.append_batch(draft, batch, graph)
+    assert draft is not None
+    db.commit()
+    pair = session.id, draft.id
+    assert db.get(GraphDraftPage, (draft.id, 1)) is not None
+    db.expunge_all()
+    view = service.review(*pair, edit=GraphDraftEdit(version=16, group="nodes", action="exclude", index=191), start=958)
+    assert view["total"] == dict(nodes=192, edges=384, materials=384)
+    assert view["active"] == dict(nodes=191, edges=382, materials=382)
+    assert len(view["rows"]) == 2 and all(r["key"] in view["ignored"] for r in view["rows"])
+    db.expunge_all()
+    restored = service.review(*pair, edit=GraphDraftEdit(version=17, action='undo'))
+    assert not restored['ignored'] and restored['can_redo'] and not restored['can_undo']
+    assert service.review(*pair, edit=GraphDraftEdit(version=18, action='redo'))['ignored'] == view['ignored']
+    assert not service.review(*pair, edit=GraphDraftEdit(version=19, group="nodes", action="restore", index=191))["ignored"]
+    service.review(*pair, edit=GraphDraftEdit(version=20, action='undo'))
+    new_branch = service.review(*pair, edit=GraphDraftEdit(version=21, action='restore', group='nodes', index=191))
+    assert not new_branch['can_redo'] and not new_branch['ignored']
+    with pytest.raises(AppError, match='没有可恢复'):
+        service.review(*pair, edit=GraphDraftEdit(version=22, action='redo'))
+    db.rollback()
+    service.confirm(*pair, expected_version=22)
+    assert len(list(db.scalars(select(FileReference)))) == 384
+    ref = db.scalar(select(FileReference))
+    original_metadata = ref.metadata_json
+    ref.metadata_json = {**ref.metadata_json, 'reason': '人工复核批注'}
+    db.commit()
+    with pytest.raises(AppError, match='已被修改'):
+        service.undo(*pair)
+    db.rollback()
+    assert ref.metadata_json['reason'] == '人工复核批注'
+    ref.metadata_json = original_metadata
+    db.commit()
+    service.undo(*pair)
+    db.expunge_all()
+    assert [node.id for node in db.scalars(select(GraphNode))] == ['R']
+    assert db.scalar(select(GraphEdge)) is None and db.scalar(select(FileReference)) is None
+    current = service.review(*pair)
+    assert current['can_redo'] and not current['can_undo']
+    service.redo(*pair, expected_revision=current['current_revision'])
+    db.expunge_all()
+    assert len(list(db.scalars(select(GraphNode)))) == 193
+    assert len(list(db.scalars(select(GraphEdge)))) == 384
+    assert len(list(db.scalars(select(FileReference)))) == 384
+
+
 def test_node_repository_opens_the_guard_after_the_node_row(db):
     """The guard row must land after the node it references, never with it."""
 
@@ -119,7 +371,26 @@ def test_node_repository_opens_the_guard_after_the_node_row(db):
     assert guard.first_engaged_at is None
 
 
-def test_course_batches_publish_once_and_keep_exact_source(db):
+@pytest.mark.parametrize("same_clock_tick", [False, True])
+def test_course_batches_publish_once_and_keep_exact_source(db, monkeypatch, same_clock_tick):
+    if same_clock_tick:
+        from datetime import datetime, timezone
+        from app.services import graph_changes
+
+        # Make the tie deterministic: the later chapter's UUID sorts first.
+        tick = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        monkeypatch.setattr(graph_changes, "utc_now", lambda: tick)
+        insert = GraphNodeRepository.add
+
+        def fixed_defaults(repo, node):
+            if node.label in {"PSP", "配置管理"}:
+                node.id = "00000000-0000-4000-8000-00000000000" + ("2" if node.label == "PSP" else "1")
+            if node.created_at is None:
+                node.created_at = tick
+            return insert(repo, node)
+
+        monkeypatch.setattr(GraphNodeRepository, "add", fixed_defaults)
+
     db.add(Workspace(id="w", name="课程", owner_user_id="tester"))
     goal = Goal(workspace_id="w", title="软件质量保证与测试", raw_prompt="按课程材料学习", status="confirmed")
     db.add(goal)

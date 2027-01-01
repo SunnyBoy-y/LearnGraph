@@ -106,7 +106,12 @@ class MemoryEventStore:
             scope.tenant_id, event.producer, event.idempotency_key
         )
         if previous is not None:
-            if previous.payload_hash != supplied_hash or previous.event_type != event.event_type:
+            previous_stream = self.db.get(MemoryStream, previous.stream_id)
+            if (not previous_stream or previous.workspace_id != scope.workspace_id
+                    or previous_stream.aggregate_type != aggregate_type or previous_stream.aggregate_id != aggregate_id
+                    or previous.actor_id != event.actor_id or previous.actor_type != event.actor_type
+                    or previous.subject_user_id != (scope.principal_user_id if stream_subject_user_id is _UNSET else stream_subject_user_id)
+                    or previous.payload_hash != supplied_hash or previous.event_type != event.event_type):
                 raise AppError(
                     409,
                     "memory_event_idempotency_conflict",

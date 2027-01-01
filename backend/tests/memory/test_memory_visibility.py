@@ -250,6 +250,7 @@ def test_reconcile_memory_zones_persists_layering(db: Session) -> None:
 
 
 def test_list_views_includes_event_only_memory(db: Session) -> None:
+    from app.domain.memory_event_models import MemoryEvent, MemoryStream
     provider = LocalWorkspaceMemoryProvider(
         Path(tempfile.mkdtemp(prefix="lg-mem-views-")), WORKSPACE
     )
@@ -261,6 +262,12 @@ def test_list_views_includes_event_only_memory(db: Session) -> None:
         Path(tempfile.mkdtemp(prefix="lg-mem-views-root-")),
     )
     now = datetime.now(timezone.utc)
+    db.add(MemoryStream(id="s-event-only", tenant_id=TENANT, workspace_id=WORKSPACE, subject_user_id=ACTOR,
+                        aggregate_type="memory_atom", aggregate_id="mem-event-only", current_version=3))
+    db.flush()
+    db.add(MemoryEvent(event_id="event-only", stream_id="s-event-only", stream_version=3, producer="api",
+        tenant_id=TENANT, workspace_id=WORKSPACE, subject_user_id=ACTOR, actor_type="user", actor_id=ACTOR,
+        event_type="memory.atom_corrected", idempotency_key="event-only", payload_hash="h"))
     db.add(
         MemorySearchDocument(
             id="doc-event-only",
@@ -295,6 +302,10 @@ def test_list_views_includes_event_only_memory(db: Session) -> None:
     assert event_view.content == "This memory has no v1 record yet."
     assert event_view.zone == "recent"
     assert event_view.restore_available is False
+    db.get(MemoryStream, "s-event-only").status = "forgotten"
+    db.commit()
+    assert not any(item.id == "mem-event-only" for item in service.list_views())
+    assert service.management_counts()["total"] == 0
 
 
 def test_profile_schema_requires_overview_sources_and_dimensions() -> None:

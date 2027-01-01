@@ -126,6 +126,27 @@ class AgentTests(unittest.TestCase):
         selection = json.loads(self.agent.override.read_text())
         self.assertEqual(selection["services"]["preview"]["image"], "new")
 
+    def test_sqlite_layout_cutover_cannot_fall_back_to_legacy_on_timeout(self):
+        from updater.agent import LAYOUT_LABEL, SQLITE_LAYOUT
+        original = self.agent.image_info
+        def image_info(image):
+            info = original(image)
+            if info['Id'] == 'new':
+                info['Config']['Labels'][LAYOUT_LABEL] = SQLITE_LAYOUT
+            return info
+        self.agent.break_target = True
+        with patch.object(self.agent, 'image_info', side_effect=image_info):
+            job = self.submit_sync(target='v1.1.0')
+        self.assertEqual(job['status'], 'rollback_failed')
+        self.assertNotIn(['replace', 'old'], self.agent.operations)
+        current = self.agent.containers()
+        for item in current.values():
+            item['State'] = {'Health': {'Status': 'healthy'}}
+        with patch.object(self.agent, 'containers', return_value=current):
+            self.agent.restore(job)
+        self.assertEqual(job['status'], 'succeeded')
+        self.assertNotIn(['replace', 'old'], self.agent.operations)
+
     def test_health_failure_recovers_all_services(self):
         self.agent.break_target = True
         job = self.submit_sync(target="v1.1.0")
@@ -220,6 +241,7 @@ class AgentTests(unittest.TestCase):
         with patch("updater.agent.threading.Thread"):
             job = self.agent.submit(target="v1.1.0", request_id="live-queued-recovery")
         self.agent.retry_pending_recovery()
+        self.assertEqual(self.agent.state["jobs"][-1]["id"], job["id"])
         self.assertEqual(self.agent.state["jobs"][-1]["status"], "queued")
 
     def test_historical_failed_rollback_cannot_rewind_a_later_successful_deployment(self):

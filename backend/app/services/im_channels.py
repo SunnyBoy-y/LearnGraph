@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import timedelta, timezone
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -31,6 +31,7 @@ from app.domain.im_models import (
 from app.domain.migration_models import MaintenanceLock
 from app.domain.models import ChatSession, DurableJob, FileRecord, MessageSubmission, User, Workspace, utc_now
 from app.domain.schemas.chat import MessageCreateRequest, SessionCreateRequest
+from app.repositories.domain import next_message_time
 from app.services.authorization import AuthorizationService
 from app.services.durable_queue import DurableQueue
 from app.services import im_channel_task_adapter as task_adapter
@@ -620,11 +621,21 @@ def intake(
         )
     try:
         db.flush()
+        # A question arriving on the same clock tick as /bind must not be
+        # processed first merely because its random UUID sorts earlier.
+        last_queued = db.scalar(select(func.max(IMInbound.created_at)).where(
+            IMInbound.workspace_id == binding.workspace_id,
+            IMInbound.binding_id == binding.id,
+            IMInbound.status == "queued",
+        ))
+        received_at = next_message_time(last_queued)
         row = IMInbound(
             connection=connection,
             workspace_id=binding.workspace_id,
             message_id=message_id,
             binding_id=binding.id,
+            created_at=received_at,
+            updated_at=received_at,
             text=clean_text,
             authored_text="" if is_bind else own_text,
             media_json=media_json,
@@ -1128,6 +1139,9 @@ def _answer(
         from app.services.im_quote_context import quoted_context_for_inbound
 
         service._im_quote_context = quoted_context_for_inbound(db, row=row, binding=binding)
+        from app.services.memory_governance import digest as source_digest
+        service._channel_memory_source = {"binding": binding.id, "sender": source_digest(binding.sender),
+                                          "authored": source_digest(task_adapter.authored(row).strip())}
         content = (prompt_text if prompt_text is not None else row.text) or "请解析并解答我发送的内容。"
         model_prov = getattr(service, "model_provider", None)
         search_prov = getattr(service, "search_provider", None)

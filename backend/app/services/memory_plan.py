@@ -88,7 +88,8 @@ def ensure_plan_canonical_key(
     canonical = str(structured.get("canonical_key") or "").strip()
     if not canonical:
         canonical = canonical_plan_key(title or str(structured.get("title") or ""))
-    return {**structured, "canonical_key": canonical}
+    from app.services.memory_decisions import plan_result
+    return {**structured, "canonical_key": canonical, "plan_result": plan_result(status)}
 
 
 def resolve_target_for_operation(

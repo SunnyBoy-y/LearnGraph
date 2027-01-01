@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
@@ -19,7 +19,7 @@ from app.domain.memory_event_models import (
     MemorySearchDocument,
 )
 from app.domain.memory_event_types import MemoryEventType
-from app.domain.models import MemoryEmbedding, MemoryRecord, MemoryRevision, utc_now
+from app.domain.models import MemoryEmbedding, MemoryEvidence, MemoryRecord, MemoryRevision, utc_now
 from app.services.memory_event_store import AppendEvent, MemoryEventStore
 
 
@@ -51,6 +51,7 @@ class MemoryCommandService:
         operation: str,
         actor_id: str,
         idempotency_key: str | None = None,
+        atomic_index: bool = False,
     ) -> MemoryEvent:
         event_type = {
             "ADD": MemoryEventType.MEMORY_CREATED,
@@ -83,9 +84,12 @@ class MemoryCommandService:
                 project_id=record.project_id,
                 file_id=record.file_id,
                 sensitivity=record.sensitivity,
-                metadata={"legacy_revision": record.revision, "dual_write": True},
+                metadata={"legacy_revision": record.revision, "dual_write": True,
+                          **({"index_sync": True} if atomic_index else {})},
             ),
-            outbox_kinds=("markdown", "mem0", "index"),
+            # The inline publisher applies both the document and FTS in this
+            # transaction. Its durable acknowledgement is the event itself.
+            outbox_kinds=("markdown", "mem0") if atomic_index else ("markdown", "mem0", "index"),
         )
         record.head_event_id = result.event.event_id
         record.projection_version = result.event.stream_version
@@ -101,13 +105,35 @@ class MemoryCommandService:
         payload: dict[str, Any],
         commit: bool = True,
     ) -> MemoryFeedback:
+        from app.services.memory_governance import Owner, lock_guard
         record = self._require_record(scope, memory_id)
+        guard = lock_guard(self.db, Owner.of(record))
+        self.db.refresh(record)
+        if (guard.phase == "restricted" or record.state != "active" or record.deleted_at or record.content_destroyed_at
+                or record.lifecycle_status in {"retracted", "forgotten", "superseded"}
+                or guard.id != Owner.of(record).key):
+            raise AppError(409, "memory_not_active", "Memory no longer accepts feedback")
+        guard.epoch += 1
+        if feedback_type in {"wrong", "stale", "suppress_auto_recall", "deny_child", "project_only"}:
+            guard.privacy_epoch += 1
+        if feedback_type == "project_only":
+            from app.domain.models import ChatSession, Project
+            session_id = record.conversation_id or record.session_id
+            source = self.db.get(ChatSession, session_id) if session_id else None
+            origin = source.project_id if source and source.workspace_id == scope.workspace_id else None
+            project = record.project_id or origin or scope.project_id or payload.get("project_id")
+            if (not isinstance(project, str) or not project or payload.get("project_id", project) != project
+                    or not self.db.scalar(select(Project.id).where(Project.id == project,
+                        Project.workspace_id == scope.workspace_id, Project.status == "active"))):
+                raise AppError(422, "memory_project_required", "请先选择记忆所属的有效项目")
+            record.project_id = project
+            payload = {**payload, "project_id": project}
         result = self.store.append(
             scope,
             aggregate_type="memory_atom",
             aggregate_id=memory_id,
             expected_version=None,
-            stream_subject_user_id=None if feedback_type == "project_only" else record.subject_user_id,
+            stream_subject_user_id=record.subject_user_id,
             event=AppendEvent(
                 event_type=MemoryEventType.MEMORY_FEEDBACK_RECORDED,
                 payload={"memory_id": memory_id, "feedback_type": feedback_type, "payload": payload},
@@ -133,15 +159,13 @@ class MemoryCommandService:
             record.auto_recall_suppressed = True
         elif feedback_type == "deny_child":
             record.child_agent_denied = True
-        elif feedback_type == "project_only":
-            record.audience_type = "workspace"
-            record.subject_user_id = None
-            record.memory_layer = "L4"
+        elif feedback_type == "durable":
+            record.decay_policy = "NONE"
         elif feedback_type in {"stale", "wrong"}:
             record.lifecycle_status = "disputed" if feedback_type == "wrong" else "stale"
         from app.services.memory_projector import MemoryProjector
         MemoryProjector(self.db).apply(result.event, {
-            "memory_id": memory_id, "feedback_type": feedback_type,
+            "memory_id": memory_id, "feedback_type": feedback_type, "payload": payload,
         })
         record.head_event_id = result.event.event_id
         record.projection_version = result.event.stream_version
@@ -162,6 +186,8 @@ class MemoryCommandService:
     ) -> MemoryRecord:
         record = self._require_record(scope, memory_id)
         revision = self._active_revision(scope.workspace_id, memory_id)
+        from app.services.memory_governance import invalidate
+        invalidate(self.db, record, "retract")
         result = self.store.append(
             scope,
             aggregate_type="memory_atom",
@@ -188,6 +214,25 @@ class MemoryCommandService:
             self.db.flush()
         return record
 
+    def _scrub_unshared_evidence(self, record, now):
+        from app.domain.memory_event_models import MemoryDecision, MemoryDependency
+        roots = select(MemoryDependency.source).join(MemoryDecision, MemoryDecision.id == MemoryDependency.target).where(
+            MemoryDependency.workspace_id == record.workspace_id, MemoryDependency.kind == "SUPPORTS",
+            MemoryDecision.record_id == record.id)
+        e, m = MemoryEvidence, MemoryRecord
+        if self.db.get_bind().dialect.name == "postgresql":
+            refs = func.json_array_elements_text(m.evidence_ids).table_valued("value").render_derived()
+        else:
+            refs = func.json_each(m.evidence_ids).table_valued("value")
+        shared = select(m.id).where(m.workspace_id == record.workspace_id, m.id != record.id,
+            m.state != "destroyed", select(refs.c.value).where(refs.c.value == e.id).correlate(m, e).exists()
+        ).correlate(e).exists()
+        self.db.flush()
+        for row in self.db.scalars(select(e).where(e.workspace_id == record.workspace_id,
+                (e.id.in_(record.evidence_ids or []) | e.message_id.in_(roots)), ~shared)):
+            row.excerpt, row.derived_from, row.profile_eligible = "", [], False
+            row.deleted_at, row.eligibility_reason = now, "source_forgotten"
+
     def forget(
         self,
         scope: MemoryScopeContext,
@@ -198,10 +243,22 @@ class MemoryCommandService:
         reason: str,
         commit: bool = True,
         invalidate_bulk_projections: bool = True,
+        permanent_suppression: bool = False,
+        whole_attribute: bool = True,
     ) -> ForgetReport:
         record = self._require_record(scope, memory_id)
         if confirmation.strip() not in {record.title.strip(), "永久忘记", "FORGET"}:
             raise AppError(422, "forget_confirmation_invalid", "Forget confirmation does not match")
+        from app.services.memory_governance import invalidate
+        mode = ("permanent" if permanent_suppression else "forget") if whole_attribute else "retract"
+        related = invalidate(self.db, record, mode)
+        if whole_attribute:
+            for other in sorted(related - {record.id}):
+                sibling = self._require_record(scope, other)
+                if sibling.state != "destroyed":
+                    self.forget(scope, other, actor_id=actor_id, confirmation="FORGET", reason=reason,
+                                commit=False, invalidate_bulk_projections=invalidate_bulk_projections,
+                                whole_attribute=False)
         stream = self.store.events.stream_for_aggregate(scope, "memory_atom", memory_id)
         destroyed_keys = (
             self.store.destroy_stream_payloads(
@@ -326,6 +383,7 @@ class MemoryCommandService:
                     snapshot.source_fingerprint = ""
                     snapshot.status = "stale"
                     snapshot.stale_reason = "source_forgotten"
+        self._scrub_unshared_evidence(record, now)
         record.title = "[forgotten]"
         record.content_hash = ""
         record.relative_path = ""

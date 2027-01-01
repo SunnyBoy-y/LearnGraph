@@ -1,0 +1,16 @@
+{
+  "group":"P", "basis":"01-design.md §05、06、14、17；test_memory_contamination.py、test_memory_stream_subject_scope.py、test_producers.py",
+  "cases":[
+    {"id":"P01","given":"全新工作区，无已保存策略，客户端遗漏新字段","events":["读策略","仅设置 workspace_enabled=true","刷新并重读"],"expect":{"initial_workspace":false,"initial_auto":true,"initial_dream":true,"initial_effective_dream":false,"after_auto":true,"after_dream":true},"proof":["policy","ui"]},
+    {"id":"P02","given":"两个工作区；甲显式关闭自动确认和 dream，乙保持默认","events":["旧客户端只改甲的召回开关","切到乙","延迟返回甲的旧响应","回甲重读"],"expect":{"a_auto":false,"a_dream":false,"b_auto":true,"b_dream":true,"cross_scope_overwrite":false},"proof":["policy","ui"]},
+    {"id":"P03","given":"授权本人明确要求：以后讲数据库先给反例；自动审核开启","events":["自动提取提交","画像意图或导入路径复用同一根","查询当前要求和依据"],"expect":{"active_requirements":1,"unique_roots":1,"human_edit_actions":0,"decision_by":"policy","source_preserved":true,"required_reviews":0},"proof":["event","storage","read"]},
+    {"id":"P04","given":"本人说：我不喜欢赛车，但喜欢赛车游戏","events":["将原话与反向候选同时送审核","查询偏好和实际注入"],"expect":{"positive_racing":false,"positive_game_supported":true,"negative_racing_supported":true,"wrong_polarity_injected":false},"proof":["decision","package"]},
+    {"id":"P05","given":"已有两字段自述凭据；本人仅改其中的讲解顺序","events":["提交真实编辑","读取两个字段的确认来源","并发方带旧版本再提交"],"expect":{"human_edited_fields":["order"],"untouched_origin_preserved":true,"stale_write_accepted":false},"proof":["event","storage"]},
+    {"id":"P06","given":"材料引用我叫小林；老师说我不会；如果考过就换方案；旁边有本人直接要求以后先举例","events":["同批抽取","核对主体、引文、条件和可用要求"],"expect":{"self_name_from_quote":false,"mastery_from_teacher":false,"passed_exam":false,"plan_changed":false,"example_first_recalled":true},"proof":["decision","read"]},
+    {"id":"P07","given":"唯一助手列表：1先概念，2先例子；用户回复这次用第二个，别记成长期偏好","events":["处理本轮","结束会话","跨会话查稳定要求"],"expect":{"turn_order":"example_first","durable_order":null,"persistent_candidate_text":false,"assistant_as_independent_root":false},"proof":["decision","storage","package"]},
+    {"id":"P08","given":"两个未关闭的不同选项列表，无 reply_to，随后用户说第二个","events":["运行抽取","检查是否凭最近顺序猜测"],"expect":{"bound_option":null,"durable_order":null,"required_reviews":0},"proof":["decision","storage"]},
+    {"id":"P09","given":"渠道默认禁用；随后仅授权房间 A，发送者转发第三方原话；另有未绑定同名成员","events":["禁用期收消息","单房间授权后接收转发","在个人和房间 B 查询"],"expect":{"disabled_observations":0,"personal_facts_from_forward":0,"cross_room_hits":0,"identity_by_nickname":false},"proof":["policy","event","read"]},
+    {"id":"P10","given":"一条真实原始观察已经进入画像、会话摘要和反思","events":["运行两次摘要和反思回写路径","追踪独立证据与画像角色"],"expect":{"independent_roots":1,"derived_backing_facts":0,"new_human_actions":0,"second_unchanged_generation_calls":0},"proof":["event","storage","usage"]},
+    {"id":"P11","given":"同一语音段有中间稿、最终转写及聊天镜像；另有 manual_only 分支中助手设想","events":["摄取语音并桥接聊天","自动审核分支草稿","在主分支读记忆"],"expect":{"voice_unique_roots":1,"interim_roots":0,"branch_assumption_published":false,"branch_promotion_without_authority":false},"proof":["event","read","package"]}
+  ]
+}

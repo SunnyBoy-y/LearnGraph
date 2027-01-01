@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from app.core.database import SessionLocal
-from app.domain.models import Message, MessagePartRecord, MessageVersion
+from app.domain.models import Message, MessagePartRecord, MessageVersion, utc_now
 
 
 def _seed_interactive_message(
@@ -12,8 +13,9 @@ def _seed_interactive_message(
     session_id: str,
     *,
     parts: list[dict],
+    key: tuple[datetime, str] | None = None,
 ) -> tuple[str, list[str]]:
-    message_id = str(uuid.uuid4())
+    created_at, message_id = key or (utc_now(), str(uuid.uuid4()))
     version_id = str(uuid.uuid4())
     part_ids: list[str] = []
     snapshot_parts: list[dict] = []
@@ -35,6 +37,7 @@ def _seed_interactive_message(
 
         message = Message(
             id=message_id,
+            created_at=created_at,
             workspace_id=workspace_id,
             session_id=session_id,
             role="assistant",
@@ -247,9 +250,13 @@ def test_put_part_ui_state_allows_branched_session_ancestor_parts(
         "/api/v1/sessions", headers=headers, json={"title": "parent"}
     ).json()["id"]
 
+    # Timeline order is (created_at, id), not the transaction insertion order.
+    at = utc_now()
+    ids = sorted(str(uuid.uuid4()) for _ in range(3))
     msg_1, [quiz_id] = _seed_interactive_message(
         ws,
         parent_sid,
+        key=(at, ids[0]),
         parts=[
             {
                 "part_type": "quiz",
@@ -263,7 +270,11 @@ def test_put_part_ui_state_allows_branched_session_ancestor_parts(
     msg_2, _ = _seed_interactive_message(
         ws,
         parent_sid,
+        key=(at, ids[1]),
         parts=[{"part_type": "text", "content": "后续消息", "data": {}}],
+    )
+    _, [later_quiz] = _seed_interactive_message(
+        ws, parent_sid, key=(at, ids[2]), parts=[{"part_type": "quiz"}],
     )
 
     branch_resp = client.post(
@@ -282,3 +293,9 @@ def test_put_part_ui_state_allows_branched_session_ancestor_parts(
     assert r.status_code == 200, r.text
     assert r.json()["message_id"] == msg_1
     assert r.json()["ui_state"] == {"answer": "opt1", "submitted": True}
+    later = client.put(
+        f"/api/v1/sessions/{child_sid}/parts/{later_quiz}/ui-state",
+        headers=headers, json={"ui_state": {"answer": "opt1"}},
+    )
+    assert later.status_code == 404
+    assert later.json()["error"]["code"] == "message_part_not_in_session"

@@ -1,33 +1,15 @@
 """Real membership and system-admin boundaries for the existing billing APIs."""
-from uuid import uuid4
-
 from sqlalchemy import select
 
 from app.core.database import SessionLocal
-from app.domain.models import Membership, User, Workspace
+from app.domain.models import Membership, User
 
 
-def test_billing_permissions_follow_membership_not_system_admin(client, register_user, auth_headers, monkeypatch):
-    token_a, personal, *_ = register_user("billing-owner")
-    token_b, _, username, password = register_user("billing-member")
+def test_billing_permissions_follow_membership_not_system_admin(client, legacy_shared_workspace, auth_headers, monkeypatch):
+    workspace, token_a, token_b, personal, roles = legacy_shared_workspace
+    role_member, role_viewer = roles["Member"], roles["Viewer"]
     owner = client.get("/api/v1/auth/me", headers=auth_headers(token_a)).json()
     member = client.get("/api/v1/auth/me", headers=auth_headers(token_b)).json()
-    with SessionLocal() as db:
-        db.get(User, member["id"]).tenant_id = owner["tenant_id"]
-        db.commit()
-    response = client.post("/api/v1/auth/login", json={"username": username, "password": password})
-    assert response.status_code == 200, response.text
-    token_b = response.json()["access_token"]
-    org = client.post("/api/v1/organizations", headers=auth_headers(token_a),
-        json={"name": "Billing roles " + uuid4().hex, "workspace_name": "Shared billing"}).json()
-    with SessionLocal() as db:
-        workspace = db.scalar(select(Workspace.id).where(Workspace.organization_id == org["id"]))
-    roles = client.get(f"/api/v1/organizations/{org['id']}/roles", headers=auth_headers(token_a)).json()
-    role_member = next(role["id"] for role in roles if role["name"] == "Member")
-    role_viewer = next(role["id"] for role in roles if role["name"] == "Viewer")
-    response = client.post(f"/api/v1/organizations/{org['id']}/memberships", headers=auth_headers(token_a),
-        json={"user_id": member["id"], "role_id": role_member})
-    assert response.status_code == 201, response.text
     owner_headers, member_headers = auth_headers(token_a, workspace), auth_headers(token_b, workspace)
     policy = client.post("/api/v1/usage/budget-policies", headers=owner_headers,
         json={"name": "native", "currency": "USD", "hard_limit": "1"})
@@ -38,7 +20,7 @@ def test_billing_permissions_follow_membership_not_system_admin(client, register
         "provider_count": 0, "model_count": 0, "priced_model_count": 0})
     for role_id, is_system_admin in ((role_member, False), (role_viewer, False), (role_viewer, True)):
         with SessionLocal() as db:
-            membership = db.scalar(select(Membership).where(Membership.user_id == member["id"], Membership.organization_id == org["id"]))
+            membership = db.scalars(select(Membership).where(Membership.user_id == member["id"])).one()
             membership.role_id = role_id
             db.get(User, member["id"]).is_system_admin = is_system_admin
             db.commit()

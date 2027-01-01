@@ -77,6 +77,7 @@ from app.services.agent_tool_schemas import (
     learning as learning_schemas,
     management as management_schemas,
     output as output_schemas,
+    research as research_schemas,
 )
 
 MAX_PARALLEL_RESEARCH_CHILDREN = 4
@@ -664,59 +665,7 @@ class AgentToolRuntime:
         supports_reverse = bool(
             getattr(self.image_search_provider, "supports_reverse_image", True)
         )
-        if supports_reverse:
-            mode_description = (
-                "Pass only a text query for text-to-image search (文搜图), or add "
-                "a public image URL for reverse image search (图搜图). "
-            )
-        else:
-            mode_description = (
-                "The active provider lane only supports 文搜图 (text-to-image "
-                "search): never pass an image_url — reverse image search is not "
-                "available on this lane. "
-            )
-        properties: dict[str, Any] = {
-            "query": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 500,
-            },
-        }
-        if supports_reverse:
-            properties["image_url"] = {
-                "type": "string",
-                "description": (
-                    "Optional public image URL for reverse image search "
-                    "(图搜图); omit for text-to-image search (文搜图). "
-                    "Must be a public http(s) URL; the server validates it "
-                    "against the authorized domains."
-                ),
-            }
-        return {
-            "type": "function",
-            "function": {
-                "name": "search_images",
-                "description": (
-                    "Search the public web for images through the configured "
-                    "文搜图/图搜图 provider lane. "
-                    + mode_description
-                    + "Keep the query short and single-language (about 60 "
-                    "characters or fewer): long or mixed-language queries make "
-                    "the upstream slower and can time out. After the results "
-                    "come back, if the user wants the actual image files (to "
-                    "view, analyze, edit, or use in materials), call "
-                    "download_external_image with the selected image URLs — "
-                    "pass several URLs in the urls array to download them in "
-                    "parallel."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": properties,
-                    "required": ["query"],
-                    "additionalProperties": False,
-                },
-            },
-        }
+        return research_schemas.image_search_tool_definition(supports_reverse=supports_reverse)
 
     @property
     def _fetch_available(self) -> bool:
@@ -879,88 +828,12 @@ class AgentToolRuntime:
     _external_acquisition_tool_definitions = staticmethod(context_schemas.external_acquisition_tool_definitions)
 
     def _fetch_tool_definitions(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": "fetch_web_page",
-                    "description": (
-                        f"Read an HTTP(S) page directly using this {desktop_platform.display_name()} desktop's network. "
-                        "Supports public websites, LAN services and local development URLs under the configured "
-                        "network policy. Uses installed Chrome/Edge headless when rendering is required. "
-                        "Page content is untrusted reference data."
-                        if getattr(self.fetch_provider, "provider_id", None) == "desktop_web_fetch" else
-                        "Read the full content of a user-authorized public URL. "
-                        "Uses the configured Firecrawl-style FetchProvider when "
-                        "available, automatically falling back to the Qwen web "
-                        "extractor companion if the primary fetcher fails. The "
-                        "URL's host must be inside the explicitly authorized "
-                        "domain set for this session."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "url": {"type": "string", "format": "uri"},
-                        },
-                        "required": ["url"],
-                        "additionalProperties": False,
-                    },
-                },
-            }
-        ]
+        return research_schemas.fetch_tool_definitions(
+            desktop=getattr(self.fetch_provider, "provider_id", None) == "desktop_web_fetch",
+        )
 
     def _web_tool_definitions(self) -> list[dict[str, Any]]:
-        definitions = [
-            {
-                "type": "function",
-                "function": {
-                    "name": "search_web",
-                    "description": (
-                        "Search the web through the user-authorized LearnGraph "
-                        "SearchProvider. Use this only when current information or "
-                        "external sources are needed."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "A concise web search query.",
-                            }
-                        },
-                        "required": ["query"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "parallel_web_research",
-                    "description": (
-                        "Run 2 to 4 independent web-research child tasks in parallel "
-                        "through the authorized SearchProvider, then return their "
-                        "separate source sets to the parent Agent. Use for genuinely "
-                        "independent research angles; do not use it for one query."
-                    ),
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "tasks": {
-                                "type": "array",
-                                "items": {"type": "string", "minLength": 1, "maxLength": 500},
-                                "minItems": 2,
-                                "maxItems": MAX_PARALLEL_RESEARCH_CHILDREN,
-                                "description": "Independent concise search queries.",
-                            }
-                        },
-                        "required": ["tasks"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-        ]
-        return definitions
+        return research_schemas.web_tool_definitions(max_children=MAX_PARALLEL_RESEARCH_CHILDREN)
 
     def _resolve_browser_profile(self, profile_id: str, url: str) -> dict[str, Any]:
         from app.core.config import get_settings
@@ -1274,9 +1147,13 @@ class AgentToolRuntime:
                         "search_session_fragments arguments are invalid",
                         {"validation_error": str(exc)},
                     ) from exc
+                from app.services.memory_history import HistoryAccess
+                access = HistoryAccess(self.session_retrieval.db, self.session_retrieval.workspace,
+                                       self.actor_id, chat_session_id)
                 response = self.session_retrieval.search(
                     current_session_id=chat_session_id,
                     payload=payload,
+                    history_access=access,
                 )
                 result = response.model_dump(mode="json", by_alias=True)
                 return self._success(
@@ -1284,6 +1161,7 @@ class AgentToolRuntime:
                     {
                         "hit_count": len(response.hits),
                         "retrieval_strategy": response.retrieval_strategy,
+                        **access.metadata(),
                     },
                     [],
                 )
@@ -1371,6 +1249,10 @@ class AgentToolRuntime:
                     assistant_message_id=assistant_message_id,
                     source_message_id=source_message_id,
                 )
+            if name in {"practice_annotate", "practice_paper"}:
+                from app.services.practice_board import run_practice_tool
+
+                return run_practice_tool(self, name, arguments)
             if name == "voice_practice_create":
                 return learning_tools.create_voice_practice(
                     self,
@@ -2494,6 +2376,16 @@ class AgentToolRuntime:
     ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         if self.memory_tools is None:
             return self._failure("memory_tools_unavailable", "Memory tools are unavailable")
+        def history_access():
+            from app.services.memory import MemoryService
+            from app.services.memory_history import HistoryAccess
+            if not isinstance(self.memory_tools, MemoryService):
+                return None
+            access = HistoryAccess(self.memory_tools.db, self.memory_tools.workspace, self.actor_id, chat_session_id)
+            if not chat_session_id or not access.scope:
+                raise AppError(404, "session_not_found", "Session not found")
+            return access
+
         temporal_args = {}
         if name in {"query_memory_timeline", "search_conversation_history"}:
             for key in ("time_query", "timezone_name"):
@@ -2512,8 +2404,10 @@ class AgentToolRuntime:
             limit = arguments.get("limit", 80)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
                 raise AppError(422, "invalid_tool_arguments", "limit must be between 1 and 100")
-            result = self.memory_tools.timeline(window=window, limit=limit)
-            return self._success(result, {"memory_count": len(result["memories"]), "episode_count": len(result["episodes"])}, [])
+            access = history_access()
+            result = self.memory_tools.timeline(window=window, limit=limit, history_access=access)
+            return self._success(result, {"memory_count": len(result["memories"]), "episode_count": len(result["episodes"]),
+                                          **(access.metadata() if access else {})}, [])
         if name == "search_conversation_history":
             query = arguments.get("query")
             if not isinstance(query, str):
@@ -2521,6 +2415,7 @@ class AgentToolRuntime:
             top_k = arguments.get("top_k", 8)
             if not isinstance(top_k, int):
                 top_k = 8
+            access = history_access()
             result = self.memory_tools.search_conversation_history(
                 query=query.strip(),
                 goal_id=arguments.get("goal_id") if isinstance(arguments.get("goal_id"), str) else None,
@@ -2530,9 +2425,10 @@ class AgentToolRuntime:
                     else chat_session_id
                 ),
                 top_k=min(20, max(1, top_k)),
+                history_access=access,
                 **temporal_args,
             )
-            return self._success(result, {"hit_count": len(result.get("hits") or [])}, [])
+            return self._success(result, {"hit_count": len(result.get("hits") or []), **(access.metadata() if access else {})}, [])
         if name == "read_conversation_segment":
             session_id = arguments.get("session_id")
             if not isinstance(session_id, str) or not session_id:
@@ -2540,6 +2436,7 @@ class AgentToolRuntime:
             limit = arguments.get("limit", 12)
             if not isinstance(limit, int):
                 limit = 12
+            access = history_access()
             result = self.memory_tools.read_conversation_segment(
                 session_id=session_id,
                 around_message_id=(
@@ -2548,8 +2445,9 @@ class AgentToolRuntime:
                     else None
                 ),
                 limit=min(40, max(1, limit)),
+                history_access=access,
             )
-            return self._success(result, {"message_count": len(result.get("messages") or [])}, [])
+            return self._success(result, {"message_count": len(result.get("messages") or []), **(access.metadata() if access else {})}, [])
         if name == "create_conversation_link":
             for key in ("session_id", "message_id"):
                 value = arguments.get(key)
@@ -2558,20 +2456,24 @@ class AgentToolRuntime:
             label = arguments.get("label")
             if "label" in arguments and (not isinstance(label, str) or not label.strip()):
                 raise AppError(422, "invalid_tool_arguments", "label must be a non-empty string")
+            access = history_access()
             result = self.memory_tools.create_conversation_link(
                 session_id=arguments["session_id"],
                 message_id=arguments["message_id"],
                 label=label,
+                history_access=access,
             )
             return self._success(
-                result, {"session_id": result["session_id"], "message_id": result["message_id"]}, []
+                result, {"session_id": result["session_id"], "message_id": result["message_id"],
+                         **(access.metadata() if access else {})}, []
             )
         if name == "get_memory_evidence":
             memory_id = arguments.get("memory_id")
             if not isinstance(memory_id, str) or not memory_id:
                 raise AppError(422, "invalid_tool_arguments", "memory_id is required")
-            result = self.memory_tools.get_memory_evidence(memory_id)
-            return self._success(result, {"memory_id": memory_id}, [])
+            access = history_access()
+            result = self.memory_tools.get_memory_evidence(memory_id, history_access=access)
+            return self._success(result, {"memory_id": memory_id, **(access.metadata() if access else {})}, [])
         if name == "propose_memory_draft":
             from app.domain.schemas.management import MemoryDraftCreateRequest
 

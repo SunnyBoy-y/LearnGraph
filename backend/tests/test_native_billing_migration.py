@@ -1,5 +1,7 @@
 """Execute the three real historical billing schemas, including missing columns."""
 import json
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,31 @@ from app.domain.models import utc_now, new_id
 GROUPS = json.loads((Path(__file__).parent / "fixtures/native_billing_legacy_schemas.json").read_text(encoding="utf-8"))["groups"]
 NAMES = {"ResearchJob": "research_jobs", "PriceVersion": "price_versions", "ExchangeRateVersion": "exchange_rate_versions", "BudgetPolicy": "budget_policies", "BudgetAlert": "budget_alerts", "UsageEvent": "usage_events"}
 UNIQUE = {"PriceVersion": "uq_price_version_scope", "ExchangeRateVersion": "uq_exchange_rate_version_scope", "BudgetPolicy": "uq_budget_policy_scope", "BudgetAlert": "uq_budget_alert_period"}
+
+
+@pytest.fixture(scope="module")
+def startup_process():
+    # A session-scoped TestClient may still be running checkpoints and balance
+    # jobs. Never expose a temporary startup bind to those background threads.
+    with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as worker:
+        yield worker
+
+
+def _run_startup(check, tmp_path, *args):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        check(tmp_path, monkeypatch, *args)
+
+
+def bind_migration_database(monkeypatch, engine):
+    # Layout discovery, physical connections and the routed bind must target
+    # the same temporary legacy file, including during startup recovery.
+    settings = database.settings.model_copy(update={"database_url": str(engine.url)})
+    primary = database.PrimaryDatabaseEngine(engine, settings)
+    monkeypatch.setattr(database, "settings", settings)
+    monkeypatch.setattr(database, "database_url", engine.url)
+    monkeypatch.setattr(database, "source_engine", engine)
+    monkeypatch.setattr(database, "engine", primary)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(primary))
 
 
 def historic_tables(group, engine):
@@ -38,7 +65,11 @@ def historic_tables(group, engine):
 
 @pytest.mark.parametrize("group", GROUPS, ids=lambda group: group["signature"])
 @pytest.mark.parametrize("revision_ledger", [False, True, "misrecorded_current"])
-def test_all_historical_families_upgrade_automatically(tmp_path, monkeypatch, group, revision_ledger):
+def test_all_historical_families_upgrade_automatically(tmp_path, startup_process, group, revision_ledger):
+    startup_process.submit(_run_startup, _upgrade_historical, tmp_path, group, revision_ledger).result()
+
+
+def _upgrade_historical(tmp_path, monkeypatch, group, revision_ledger):
     engine = sa.create_engine("sqlite:///" + (tmp_path / "historical.db").as_posix())
     sa.event.listen(engine, "connect", database._configure_sqlite_connection)
     # The nonbilling tables represent preserved users, roles and ownership.
@@ -84,8 +115,7 @@ def test_all_historical_families_upgrade_automatically(tmp_path, monkeypatch, gr
             research_row["billing_snapshot"] = {"schema_version": 1}
         connection.execute(historic.tables["research_jobs"].insert().values(**research_row))
         connection.exec_driver_sql("INSERT INTO research_job_events (id,workspace_id,research_job_id,sequence,event_type,payload,created_at) VALUES ('historic-event','historic-workspace','historic-research',1,'running','{}',CURRENT_TIMESTAMP)")
-    monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(engine))
+    bind_migration_database(monkeypatch, engine)
     database.init_database()
     database.init_database()
     with engine.connect() as connection:
@@ -109,13 +139,16 @@ def test_all_historical_families_upgrade_automatically(tmp_path, monkeypatch, gr
     engine.dispose()
 
 
-def test_startup_migration_rolls_back_on_failure_and_recovers(tmp_path, monkeypatch):
+def test_startup_migration_rolls_back_on_failure_and_recovers(tmp_path, startup_process):
+    startup_process.submit(_run_startup, _rollback_and_recover, tmp_path).result()
+
+
+def _rollback_and_recover(tmp_path, monkeypatch):
     from app.core import migrations
     engine = sa.create_engine("sqlite:///" + (tmp_path / "interrupted.db").as_posix())
     sa.event.listen(engine, "connect", database._configure_sqlite_connection)
     database.Base.metadata.create_all(engine)
-    monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(engine))
+    bind_migration_database(monkeypatch, engine)
     def fail_after_apply(connection):
         apply_native_billing_migration(connection)
         connection.exec_driver_sql("CREATE TABLE incomplete_native_migration (id INTEGER)")
@@ -135,13 +168,16 @@ def test_startup_migration_rolls_back_on_failure_and_recovers(tmp_path, monkeypa
     engine.dispose()
 
 
-def test_concurrent_startups_apply_native_revision_once(tmp_path, monkeypatch):
+def test_concurrent_startups_apply_native_revision_once(tmp_path, startup_process):
+    startup_process.submit(_run_startup, _concurrent_startups, tmp_path).result()
+
+
+def _concurrent_startups(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     engine = sa.create_engine("sqlite:///" + (tmp_path / "concurrent.db").as_posix(), connect_args={"timeout": 30})
     sa.event.listen(engine, "connect", database._configure_sqlite_connection)
     database.Base.metadata.create_all(engine)
-    monkeypatch.setattr(database, "engine", engine)
-    monkeypatch.setattr(database, "SessionLocal", sessionmaker(engine))
+    bind_migration_database(monkeypatch, engine)
     with ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(lambda _: database.init_database(), range(2)))
     with engine.connect() as connection:

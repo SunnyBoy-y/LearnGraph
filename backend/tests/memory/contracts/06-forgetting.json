@@ -1,0 +1,13 @@
+{
+  "group":"F", "basis":"01-design.md §08、14、16、17；test_memory_batch_deletion.py、test_session_memory_deletion.py、test_memory_schema_migration.py。",
+  "cases":[
+    {"id":"F01","given":"唯一列表和用户选择构成 AND 组，另有独立本人明确要求构成 OR 组","events":["删掉列表并查询","再删除独立要求并查询","检查引用和可用值"],"expect":{"after_list_deletion":"example_first","deleted_list_referenced":false,"after_all_support_deleted":null,"surviving_unrelated_fact":true},"proof":["storage","read","package"]},
+    {"id":"F02","given":"同一属性由两个流的不同旧根支持；用户要求忘掉属性本身","events":["提交忘记命令","回放旧流和迟到旧材料","重建全文、向量、画像和外部投影","用原问和改写问句分别查询"],"expect":{"old_root_revivals":0,"related_current_hits":0,"unrelated_fact_kept":true,"old_source_expandable_via_memory":false},"proof":["event","storage","read","package"]},
+    {"id":"F03","given":"已装包并缓存摘要；新反证不在旧依赖 ID 内；另有独立未受影响的章节","events":["新反证入库并更新集合版本","读旧包并模拟发送前检查","重建受影响段"],"expect":{"old_section_visible":false,"stale_package_sent":false,"unrelated_section_preserved":true,"rebuilt_from_summary_only":false},"proof":["storage","package","provider"]},
+    {"id":"F04","given":"恢复演练用临时副本，快照早于用户撤回；含迟到生成结果和被删根的投影作业","events":["恢复时暂不提供最新屏障","重新应用撤回账本","重放迟到 upsert 和模型结果","重新开放合法读取"],"expect":{"reads_without_current_fence":0,"revived_after_restore":0,"late_result_published":false,"legitimate_unrelated_read":true},"proof":["migration","concurrency","storage","read"]},
+    {"id":"F05","given":"三个隔离对象分别处于可恢复归档、整项遗忘、持续禁记，来源权限不同","events":["尝试恢复三项","重放旧客户端恢复请求","再次在聊天提及持续禁记属性"],"expect":{"authorized_archive_restored":true,"forgotten_restored":false,"permanent_block_bypassed":false,"blocked_text_in_diagnostics":false},"proof":["policy","ui","read"]},
+    {"id":"F06","given":"会话撤回、渠道解绑、知识文件换版、个人切换账户分别独立测试，旧缓存已命中","events":["授权或来源版本变化","通过事件读、兼容读、历史搜索、原文展开、管理导出、语音重新访问"],"expect":{"stale_scope_hits":0,"stale_history_exposure":0,"stale_export_exposure":0,"remote_calls_with_revoked_text":0,"eligible_other_scope_preserved":true},"proof":["policy","read","provider"]},
+    {"id":"F07","given":"临时旧库含真实编辑、伪人工标签但原话可核、根缺失、已撤回、纯派生及并发修改记录","events":["只读预演","中断迁移后重启","重复执行迁移并回放","对照新库、旧库和并发用户修改"],"expect":{"dry_run_writes":0,"real_edit_kept":true,"valid_auto_source_kept":true,"fake_human_labels":0,"unverified_stable_claims":0,"duplicates_after_replay":0,"concurrent_edit_lost":false},"proof":["migration","storage","concurrency"]},
+    {"id":"F08","given":"两个合法成员合并，另一个成员在事务前修订；对照组正常合并后再撤回来源","events":["带旧成员版本发起批量合并","核对原子性","合法合并、忘掉一根、再撤销合并"],"expect":{"partial_merge_on_conflict":false,"all_input_versions_checked":true,"surviving_lineage_preserved":true,"forgotten_member_resurrected":false},"proof":["event","concurrency","storage"]}
+  ]
+}

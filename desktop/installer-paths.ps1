@@ -136,20 +136,10 @@ if ($processes.Count) {
 
 if ($Action -eq 'Install') {
     $database = Join-Path $data 'learngraph.db'
-    $interpreter = Join-Path $current 'program\desktop-host\python\python.exe'
     if ([IO.File]::Exists($database)) {
         if ([IO.File]::GetAttributes($data) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked profile' }
-        $backupCode = @'
-from contextlib import closing
-from pathlib import Path
-import sqlite3,sys,time
-p=Path(sys.argv[1]); d=p/'update-backups'; d.mkdir(exist_ok=True)
-with closing(sqlite3.connect((p/'learngraph.db').as_uri()+'?mode=ro',uri=True)) as src, closing(sqlite3.connect(d/(time.strftime('%Y%m%d-%H%M%S')+'.db'))) as dst:
-    src.backup(dst)
-    assert dst.execute('PRAGMA quick_check').fetchone()==('ok',)
-'@
-        & $interpreter -I -B -c $backupCode $data
-        if ($LASTEXITCODE -ne 0) { throw 'Workspace backup failed' }
+        # The backend owns layout migration, validation and rollback retention.
+        if ([IO.File]::GetAttributes($database) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked database' }
     }
 }
 

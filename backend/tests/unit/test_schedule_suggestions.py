@@ -79,6 +79,12 @@ def memory(env, content="我喜欢Python编程", **overrides):
         "title": "Python偏好", "relative_path": "", "content_hash": "hash", "source": "user", "namespace": "workspace",
         **overrides,
     })
+    if record.source == "user" and "evidence_ids" not in overrides:
+        evidence = m.MemoryEvidence(workspace_id=record.workspace_id, source_kind="user_input", source_id=record.id,
+            authorship="user", content_hash=record.content_hash, excerpt=content, profile_eligible=True)
+        env.db.add(evidence)
+        env.db.flush()
+        record.evidence_ids = [evidence.id]
     env.db.add(record)
     env.db.flush()
     env.db.add(m.MemoryRevision(workspace_id=record.workspace_id, memory_id=record.id, revision=1, title=record.title,

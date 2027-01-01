@@ -3,10 +3,21 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.domain.models import AdminSetupClaim, User
+from app.domain.models import AdminSetupClaim, Tenant, User
 
 
 _CLAIM_ID = "initial-admin"
+LOCAL_TENANT_ID = "local-tenant"
+
+
+def lock_account_directory(db: Session) -> None:
+    """Serialize global login-name reservations and changes of administrator access."""
+    if db.get_bind().dialect.name == "sqlite":
+        connection = db.connection()
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        db.execute(select(Tenant.id).where(Tenant.id == LOCAL_TENANT_ID).with_for_update())
 
 
 def admin_setup_complete(db: Session) -> bool:

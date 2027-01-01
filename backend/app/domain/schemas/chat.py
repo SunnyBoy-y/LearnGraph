@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.domain.schemas.common import ORMModel
+from app.domain.schemas.practice_board import PracticeContext
 from app.domain.schemas.stream_ui import UIAction
 from app.services.location import LocationRequest
 
@@ -473,6 +474,8 @@ class ConversationReference(BaseModel):
 
 
 class MessageCreateRequest(BaseModel):
+    practice: PracticeContext | None = None
+    timezone_name: str | None = Field(default=None, max_length=80, pattern=r"^[A-Za-z0-9_+/-]+$")
     queued_turn_token: str | None = Field(default=None, max_length=36, exclude=True)
     response_locale: Literal["zh-CN", "en-US"] | None = None
     client_location: LocationRequest | None = Field(default=None, exclude=True)
@@ -644,6 +647,17 @@ class SSEEventEnvelope(BaseModel):
     provider_trace: dict[str, Any] | None = None
 
 
+class SessionCompactionView(BaseModel):
+    """The verified history replacement, not a background memory digest."""
+
+    id: str
+    session_id: str
+    last_message_id: str
+    turn_count: int
+    message_count: int
+    summary: str
+
+
 class SessionContextUsageView(BaseModel):
     """Display-only estimate of how full the session context is.
 
@@ -667,6 +681,7 @@ class SessionContextUsageView(BaseModel):
     compaction_ratio: float
     message_count: int
     compacted_message_count: int = 0
+    compaction: SessionCompactionView | None = None
 
 
 class CompactContextRequest(BaseModel):

@@ -100,11 +100,21 @@ def authenticate_principal(
     )
 
 
-def current_principal(
+def session_principal(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     db: Annotated[Session, Depends(get_db)],
 ) -> Principal:
     return authenticate_principal(credentials, db, update_last_seen=True)
+
+
+def current_principal(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    db: Annotated[Session, Depends(get_db)],
+) -> Principal:
+    principal = session_principal(credentials, db)
+    if principal.must_change_password:
+        raise AppError(403, "password_change_required", "Change your password before continuing")
+    return principal
 
 
 def workspace_context(
@@ -233,6 +243,8 @@ def workspace_context(
 
 
 DB = Annotated[Session, Depends(get_db)]
+# Only identity hydration, password change and logout accept temporary credentials.
+SessionPrincipal = Annotated[Principal, Depends(session_principal)]
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
 CurrentWorkspace = Annotated[WorkspaceContext, Depends(workspace_context)]
 AppSettings = Annotated[Settings, Depends(get_settings)]

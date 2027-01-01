@@ -4,7 +4,7 @@ from functools import lru_cache
 
 from fastapi import APIRouter, Query, Request, UploadFile, status
 
-from app.api.deps import AppSettings, CurrentPrincipal, CurrentWorkspace, DB
+from app.api.deps import AppSettings, CurrentPrincipal, CurrentWorkspace, DB, SessionPrincipal
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, enforce_auth_rate_limit
@@ -24,16 +24,11 @@ from app.domain.schemas.auth import (
     LoginRequest,
     LoginResponse,
     RegisterRequest,
-    MembershipCreateRequest,
-    MembershipUpdateRequest,
-    MembershipView,
-    OrganizationCreateRequest,
-    OrganizationView,
     PermissionView,
-    RoleCreateRequest,
-    RoleUpdateRequest,
-    RoleView,
+    UserAdminUpdate,
     UserCreateRequest,
+    UserDetailView,
+    UserPasswordReset,
     UserStatusUpdate,
     UserView,
     WorkspaceSelectionResponse,
@@ -113,7 +108,7 @@ def demo_login(
 
 
 @router.get("/auth/me", response_model=CurrentUserView)
-def current_user(principal: CurrentPrincipal, db: DB) -> CurrentUserView:
+def current_user(principal: SessionPrincipal, db: DB) -> CurrentUserView:
     """获取当前登录用户。无请求体，输出用户身份、状态、会话 ID 和密码变更提示。"""
     user = db.get(User, principal.user_id)
     if user is None or user.tenant_id != principal.tenant_id:
@@ -152,7 +147,7 @@ def default_avatar(principal: CurrentPrincipal, db: DB) -> ProfileView:
 
 
 @router.post("/auth/logout", response_model=ActionResponse)
-def logout(principal: CurrentPrincipal, settings: AppSettings, db: DB) -> ActionResponse:
+def logout(principal: SessionPrincipal, settings: AppSettings, db: DB) -> ActionResponse:
     """退出当前会话。无请求体，撤销当前 Bearer 会话并返回操作状态。"""
     AuthService(db, settings).logout(principal)
     return ActionResponse(status="revoked", message="Current authentication session was revoked")
@@ -183,7 +178,7 @@ def revoke_auth_session(
 @router.post("/auth/change-password", response_model=ActionResponse)
 def change_password(
     payload: ChangePasswordRequest,
-    principal: CurrentPrincipal,
+    principal: SessionPrincipal,
     settings: AppSettings,
     db: DB,
 ) -> ActionResponse:
@@ -272,6 +267,34 @@ def create_user(
     return UserView.model_validate(IdentityManagementService(db, principal).create_user(payload))
 
 
+@router.get("/users/{user_id}", response_model=UserDetailView)
+def user_detail(user_id: str, principal: CurrentPrincipal, db: DB) -> UserDetailView:
+    return IdentityManagementService(db, principal).user_detail(user_id)
+
+
+@router.post("/users/{user_id}/reset-password", response_model=UserView)
+def reset_user_password(
+    user_id: str, payload: UserPasswordReset, principal: CurrentPrincipal, db: DB,
+) -> UserView:
+    if not _auth_rate_limiter().allow(f"password-reset:{principal.user_id}"):
+        raise AppError(429, "reset_rate_limited", "Too many password reset attempts")
+    return UserView.model_validate(IdentityManagementService(db, principal).reset_user_password(user_id, payload))
+
+
+@router.post("/users/{user_id}/revoke-sessions", response_model=UserView)
+def revoke_user_sessions(user_id: str, principal: CurrentPrincipal, db: DB) -> UserView:
+    return UserView.model_validate(IdentityManagementService(db, principal).revoke_user_sessions(user_id))
+
+
+@router.patch("/users/{user_id}/admin", response_model=UserView)
+def update_user_admin(
+    user_id: str, payload: UserAdminUpdate, principal: CurrentPrincipal, db: DB,
+) -> UserView:
+    return UserView.model_validate(
+        IdentityManagementService(db, principal).update_user_admin(user_id, payload.is_system_admin)
+    )
+
+
 @router.patch("/users/{user_id}/status", response_model=UserView)
 def update_user_status(
     user_id: str,
@@ -281,101 +304,6 @@ def update_user_status(
 ) -> UserView:
     return UserView.model_validate(
         IdentityManagementService(db, principal).update_user_status(user_id, payload)
-    )
-
-
-@router.get("/organizations", response_model=list[OrganizationView])
-def list_organizations(principal: CurrentPrincipal, db: DB) -> list[OrganizationView]:
-    return [
-        OrganizationView.model_validate(item)
-        for item in IdentityManagementService(db, principal).organizations()
-    ]
-
-
-@router.post(
-    "/organizations",
-    response_model=OrganizationView,
-    status_code=status.HTTP_201_CREATED,
-)
-def create_organization(
-    payload: OrganizationCreateRequest, principal: CurrentPrincipal, db: DB
-) -> OrganizationView:
-    return OrganizationView.model_validate(
-        IdentityManagementService(db, principal).create_organization(payload)
-    )
-
-
-@router.get("/organizations/{organization_id}/roles", response_model=list[RoleView])
-def list_roles(
-    organization_id: str, principal: CurrentPrincipal, db: DB
-) -> list[RoleView]:
-    return IdentityManagementService(db, principal).roles(organization_id)
-
-
-@router.post(
-    "/organizations/{organization_id}/roles",
-    response_model=RoleView,
-    status_code=status.HTTP_201_CREATED,
-)
-def create_role(
-    organization_id: str,
-    payload: RoleCreateRequest,
-    principal: CurrentPrincipal,
-    db: DB,
-) -> RoleView:
-    return IdentityManagementService(db, principal).create_role(organization_id, payload)
-
-
-@router.patch("/organizations/{organization_id}/roles/{role_id}", response_model=RoleView)
-def update_role(
-    organization_id: str,
-    role_id: str,
-    payload: RoleUpdateRequest,
-    principal: CurrentPrincipal,
-    db: DB,
-) -> RoleView:
-    return IdentityManagementService(db, principal).update_role(
-        organization_id, role_id, payload
-    )
-
-
-@router.get(
-    "/organizations/{organization_id}/memberships",
-    response_model=list[MembershipView],
-)
-def list_memberships(
-    organization_id: str, principal: CurrentPrincipal, db: DB
-) -> list[MembershipView]:
-    return IdentityManagementService(db, principal).memberships(organization_id)
-
-
-@router.post(
-    "/organizations/{organization_id}/memberships",
-    response_model=MembershipView,
-    status_code=status.HTTP_201_CREATED,
-)
-def add_membership(
-    organization_id: str,
-    payload: MembershipCreateRequest,
-    principal: CurrentPrincipal,
-    db: DB,
-) -> MembershipView:
-    return IdentityManagementService(db, principal).add_membership(organization_id, payload)
-
-
-@router.patch(
-    "/organizations/{organization_id}/memberships/{membership_id}",
-    response_model=MembershipView,
-)
-def update_membership(
-    organization_id: str,
-    membership_id: str,
-    payload: MembershipUpdateRequest,
-    principal: CurrentPrincipal,
-    db: DB,
-) -> MembershipView:
-    return IdentityManagementService(db, principal).update_membership(
-        organization_id, membership_id, payload
     )
 
 

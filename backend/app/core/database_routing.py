@@ -337,11 +337,13 @@ class PrimaryDatabaseEngine(Engine):
         event.listen(physical.pool, "checkin", release)
         event.listen(physical.pool, "invalidate", release)
 
-    def _refresh_route(self) -> None:
+    def _refresh_route(self, leased_root: Path) -> None:
         # The preview is a separate, read-only process using the same manifest.
         if self.physical.dialect.name == "postgresql":
             return
-        active_path = state_root(self.settings) / "active.json"
+        # Read the manifest from the exact directory we leased. Resolve it
+        # once per checkout, never cache the active route across checkouts.
+        active_path = leased_root / "active.json"
         if not active_path.exists():
             self._last_manifest_check = time.monotonic()
             return
@@ -390,8 +392,9 @@ class PrimaryDatabaseEngine(Engine):
         lease = None
         try:
             if need_sqlite_lease:
-                lease = RouteLease(state_root(self.settings), exclusive=False)
-                self._refresh_route()
+                root = state_root(self.settings)
+                lease = RouteLease(root, exclusive=False)
+                self._refresh_route(root)
             physical = self.physical
             if physical.dialect.name != "sqlite" and lease is not None:
                 lease.close()
@@ -432,8 +435,9 @@ class PrimaryDatabaseEngine(Engine):
         lease = None
         try:
             if need_sqlite_lease:
-                lease = RouteLease(state_root(self.settings), exclusive=False)
-                self._refresh_route()
+                root = state_root(self.settings)
+                lease = RouteLease(root, exclusive=False)
+                self._refresh_route(root)
             physical = self.physical
             if physical.dialect.name != "sqlite" and lease is not None:
                 lease.close()

@@ -96,6 +96,27 @@ def test_full_site_roundtrip_preserves_users_keys_config_binary_and_files(site, 
     assert result["rollback_database"] and result["rollback_configuration"]
 
 
+def test_sharded_site_export_restores_without_original_shards(site, tmp_path):
+    from app.core.sqlite_layout import convert, inspect_layout, ready
+    from app.core.sqlite_shards import PayloadStore, folder
+    service, settings, database = site
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute('CREATE TABLE exercises(id TEXT PRIMARY KEY, prompt TEXT)')
+        db.execute("INSERT INTO exercises VALUES('x', 'sharded exercise')")
+    generation, _ = convert(database, lambda *_: None)
+    ready(database, days=0)
+    payload = service.export(PASSWORD)
+    result = restore_offline(payload, PASSWORD, settings, tmp_path / '.env')
+    assert result['status'] == 'restored'
+    assert not folder(database).exists() and not inspect_layout(database)
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT prompt FROM exercises').fetchone() == ('sharded exercise',)
+    new_generation, _ = convert(database, lambda *_: None)
+    assert new_generation != generation
+    with closing(PayloadStore(database, new_generation, True)) as store, closing(sqlite3.connect(database)) as db:
+        assert store.read(db.execute('SELECT prompt FROM exercises').fetchone()[0]) == 'sharded exercise'
+
+
 def test_wrong_password_and_corruption_do_not_touch_existing_data(site):
     service, settings, database = site
     payload = service.export(PASSWORD)

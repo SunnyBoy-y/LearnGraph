@@ -109,7 +109,10 @@ def test_retrieval_returns_external_session_id(benchmark_db: Session) -> None:
         timezone_name="UTC",
         turns=[{"role": "user", "content": "My graduation degree was Business Administration."}],
     )
-    result = MemoryHybridRetriever(benchmark_db).search(
+    assert not MemoryHybridRetriever(benchmark_db).search(
+        MemoryScopeContext(user.tenant_id, user.id, workspace.id), "What degree did I graduate with?",
+        min_score=0).candidates
+    result = MemoryHybridRetriever(benchmark_db, include_benchmark=True).search(
         MemoryScopeContext(
             tenant_id=user.tenant_id,
             principal_user_id=user.id,
@@ -136,7 +139,7 @@ def test_latest_historical_observation_wins_equal_score(benchmark_db: Session) -
             timezone_name="UTC",
             turns=[{"role": "user", "content": "My preferred degree is Business Administration."}],
         )
-    result = MemoryHybridRetriever(benchmark_db).search(
+    result = MemoryHybridRetriever(benchmark_db, include_benchmark=True).search(
         MemoryScopeContext(
             tenant_id=user.tenant_id,
             principal_user_id=user.id,

@@ -177,6 +177,11 @@ class ProviderStreamEvent:
     web_activity: dict[str, Any] = field(default_factory=dict)
 
 
+def supports_structured_chat(provider: object) -> bool:
+    """Legacy text adapters can implement stream_chat without supporting rich input."""
+    return bool(getattr(provider, "supports_structured_chat", False))
+
+
 class ModelProviderPort(Protocol):
     provider_id: str
     model_id: str

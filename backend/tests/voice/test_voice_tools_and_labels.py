@@ -33,8 +33,23 @@ from app.voice.embedded_delegation import (
 FACT = "用户说 Rust 的所有权规则他早就懂了，别再从零讲。"
 
 
+def test_voice_import_cannot_replace_isolated_database(tmp_path):
+    import os
+    from dotenv import load_dotenv
+    from app.core.database import source_engine
+
+    isolated = os.environ["LEARNGRAPH_DATABASE_URL"]
+    from app.voice import embedded_bot  # noqa: F401
+
+    parent = tmp_path / ".env"
+    parent.write_text("LEARNGRAPH_ENV=development\nLEARNGRAPH_DATABASE_URL=sqlite:///not-the-test.db\n", encoding="utf-8")
+    assert not load_dotenv(parent, override=True)
+    assert os.environ["LEARNGRAPH_ENV"] == "test"
+    assert os.environ["LEARNGRAPH_DATABASE_URL"] == isolated == str(source_engine.url)
+
+
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, seed_index_sources):
     """Workspace + user + chat session + one remembered fact, in memory.
 
     The telemetry write is done synchronously here: production runs it on a
@@ -43,6 +58,7 @@ def db(monkeypatch):
     is substituted, so the rows asserted below are the rows production writes.
     """
 
+    from app.domain import im_models  # noqa: F401 - register channel tables before create_all
     from app.services.context_telemetry import ContextTelemetryWriter
 
     def _sync_telemetry(self, scope, request, view, telemetry):
@@ -108,6 +124,7 @@ def db(monkeypatch):
                 content_hash="hash-voice-tools",
             )
         )
+        seed_index_sources(session)
         session.commit()
         yield session
     engine.dispose()
@@ -196,6 +213,18 @@ def test_the_memory_lookup_returns_items_the_tutor_can_speak_from(db):
     assert item["memory_id"] == "mem-voice-tools"
     assert "早就懂了" in item["content"]
     assert item["confidence"] == pytest.approx(0.9)
+
+
+def test_a_stale_voice_index_cannot_survive_source_deletion(db):
+    from app.domain.models import MemoryRecord
+
+    chat = _chat(db)
+    assert chat.voice_memory_search("cs-voice-tools", "Rust 所有权")["count"] == 1
+    db.delete(db.get(MemoryRecord, "mem-voice-tools"))
+    db.commit()
+    assert db.get(MemorySearchDocument, "doc-voice-tools") is not None
+    assert chat.voice_memory_search("cs-voice-tools", "Rust 所有权")["count"] == 0
+    assert chat.voice_memory_block("cs-voice-tools", "Rust 所有权")[0] == ""
 
 
 def test_the_memory_lookup_answers_an_empty_query_without_raising(db):

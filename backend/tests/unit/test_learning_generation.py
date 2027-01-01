@@ -24,6 +24,7 @@ from app.core.errors import AppError
 from app.domain.learning_package_models import LearningBuild, LearningEligibility
 from app.domain.models import DurableJob, Graph, GraphNode, utc_now
 from app.domain.schemas.learning_packages import Activity, Exam, Lesson
+from app.providers.ports.model import ProviderStreamEvent
 from app.providers.remote.openai import (
     ProviderHTTPError,
     ProviderInvalidUrlError,
@@ -32,6 +33,37 @@ from app.providers.remote.openai import (
 )
 from app.services import learning_generation as lg
 from app.services import learning_packages as lp
+
+
+def test_scene_stream_only_publishes_inert_partial_svg():
+    fragments = []
+
+    class Provider:
+        def stream_chat(self, messages):
+            assert '不要 JSON' in messages[0].content
+            yield ProviderStreamEvent('reasoning_delta', content='private')
+            yield ProviderStreamEvent('text_delta', content='<section><style>svg{width:100%}</style><svg viewBox="0 0 10 10">'
+                + '<rect width="4" height="4" onclick="unsafe()"/>' * 4 + '<script>pending')
+            yield ProviderStreamEvent('text_delta', content='</script></svg></section>')
+            yield ProviderStreamEvent('completed', finish_reason='stop')
+
+    final = lg.stream_activity_scene(Provider(), 'draw', fragments.append)
+    assert fragments[0]['styles'] == 'svg{width:100%}'
+    assert '<rect' in fragments[0]['body_html']
+    assert all(word not in str(fragments) for word in ('private', 'script', 'unsafe', 'pending'))
+    assert 'private' not in final['html'] and '<script>' in final['html']  # Final validation sees and rejects it.
+
+
+@pytest.mark.parametrize('terminal', [None, 'length', 'MAX_TOKENS', 'content_filter'])
+def test_scene_stream_does_not_commit_incomplete_output(terminal):
+    class Provider:
+        def stream_chat(self, _messages):
+            yield ProviderStreamEvent('text_delta', content='<section>truncated')
+            if terminal:
+                yield ProviderStreamEvent('completed', finish_reason=terminal)
+
+    with pytest.raises(ValueError, match='incomplete'):
+        lg.stream_activity_scene(Provider(), 'draw', lambda _: None)
 
 
 def exam_payload(**overrides):

@@ -1,20 +1,19 @@
-"""QwenChatProvider DashScope 原生协议通道（搜索来源 + 角标）回归测试。
-
-官方协议差异表：返回搜索来源（enable_source）与角标标注（enable_citation）
-仅 DashScope 原生协议支持，OpenAI 兼容协议不返回 search_info。此测试验证
-QwenChatProvider 在 DashScope origin 且开启原生联网搜索时切到原生
-generation 流式通道，并正确解析 output.search_info / content / usage。
-"""
+"""Native generation and compatible Chat must never swap transports mid-session."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from typing import Any, Iterable
+from uuid import uuid4
 
+import httpx
 import pytest
 
 from app.providers.model_options import ModelCallOptions
+from app.providers.qwen_catalog import qwen_model_defaults
 from app.providers.ports.model import ProviderChatMessage
-from app.providers.remote.openai import QwenChatProvider
+from app.providers.remote.dashscope import DashScopeNativeProvider
+from app.providers.remote.openai import QwenChatProvider, ProviderHTTPError
 
 DASHSCOPE_COMPAT_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DASHSCOPE_MAAS_URL = "https://ws-123.cn-beijing.maas.aliyuncs.com/api/v1"
@@ -69,11 +68,12 @@ class FakeClient:
 
 
 def _provider(
-    base_url: str, *, native_web_search: bool = True, strategy: str = "turbo"
+    base_url: str, *, native_web_search: bool = True, strategy: str = "turbo", adapter=DashScopeNativeProvider,
+    model_id: str = "qwen-plus",
 ) -> QwenChatProvider:
-    return QwenChatProvider(
+    return adapter(
         provider_id="p1",
-        model_id="qwen3.8-max",
+        model_id=model_id,
         base_url=base_url,
         api_key="k",
         call_options=ModelCallOptions(
@@ -191,6 +191,23 @@ def test_native_channel_used_on_dashscope_compat_url(monkeypatch):
     assert events[-1].finish_reason == "stop"
 
 
+def test_native_cache_diagnostics_compare_nested_messages_and_tools(monkeypatch):
+    provider = _provider(DASHSCOPE_COMPAT_URL, native_web_search=False)
+    provider.bind_prompt_cache_scope('workspace', 'user', str(uuid4()))
+    client = FakeClient(_sse(_native_chunks()))
+    monkeypatch.setattr(provider, '_client', lambda: client)
+    history = [ProviderChatMessage('system', 'private policy'), *_user('private question')]
+    list(provider.stream_chat(history))
+    assert provider.last_prompt_cache_diagnostics == {'input_items': 2, 'compared': False}
+    history.append(ProviderChatMessage('assistant', 'private answer'))
+    tools = [{'type': 'function', 'function': {'name': 'read', 'parameters': {'type': 'object', 'properties': {}}}}]
+    list(provider.stream_chat(history + _user(), tools=tools))
+    report = provider.last_prompt_cache_diagnostics
+    assert report['input_items'] == 4 and report['shared_input_items'] == 2
+    assert report['changes'] == ['tools'] and 'private' not in json.dumps(report)
+    assert provider.last_usage['cached_input_tokens'] == 30
+
+
 def test_native_channel_used_on_maas_workspace_url(monkeypatch):
     provider = _provider(DASHSCOPE_MAAS_URL)
     client = FakeClient(_sse(_native_chunks()))
@@ -204,30 +221,54 @@ def test_native_channel_used_on_maas_workspace_url(monkeypatch):
 
 
 def test_native_channel_skipped_for_relay(monkeypatch):
-    provider = _provider(RELAY_URL)
-    assert provider._use_native_dashscope(_user()) is False
+    with pytest.raises(ValueError, match='Model Studio'):
+        _provider(RELAY_URL)
+    provider = _provider(RELAY_URL, adapter=QwenChatProvider)
     # relay 走父类兼容路径：请求打到 /chat/completions
     client = FakeClient(_sse([]))
     monkeypatch.setattr(provider, "_client", lambda: client)
-    with pytest.raises(Exception):
+    with pytest.raises(ProviderHTTPError):
         list(provider.stream_chat(_user()))
     assert client.posted and client.posted[0][0].endswith("/chat/completions")
 
 
-def test_native_channel_skipped_without_search_and_with_tools(monkeypatch):
-    provider = _provider(DASHSCOPE_COMPAT_URL, native_web_search=False)
-    assert provider._use_native_dashscope(_user()) is False
-    provider = _provider(DASHSCOPE_COMPAT_URL)
-    client = FakeClient(_sse(_native_chunks()))
+@pytest.mark.parametrize('search', [True,False])
+@pytest.mark.parametrize('tools', [None, [], [{'type':'function','function':{'name':'read','parameters':{'type':'object','properties':{}}}}]])
+def test_chat_is_pinned_for_every_search_and_tool_combination(monkeypatch, search, tools):
+    provider = _provider(DASHSCOPE_COMPAT_URL, native_web_search=search, adapter=QwenChatProvider)
+    client = FakeClient(_sse([{'choices':[{'delta':{'content':'ok'},'finish_reason':'stop'}]}]))
     monkeypatch.setattr(provider, "_client", lambda: client)
-    # Agent 工具回合保持兼容模式
-    with pytest.raises(Exception):
-        list(provider.stream_chat(_user(), tools=[{"type": "function"}]))
-    assert client.posted and client.posted[0][0].endswith("/chat/completions")
+    assert list(provider.stream_chat(_user(), tools=tools))[-1].type == 'completed'
+    url, body, headers = client.posted[0]
+    assert url == DASHSCOPE_COMPAT_URL + '/chat/completions'
+    assert 'X-DashScope-SSE' not in headers and 'parameters' not in body
+    assert ('enable_search' in body) == (search and not tools)
+    assert 'enable_source' not in body.get('search_options', {})
 
 
-def test_native_channel_skipped_for_multimodal_parts():
-    provider = _provider(DASHSCOPE_COMPAT_URL)
+@pytest.mark.parametrize('model,strategy', [
+    ('qwen3.8-max', 'turbo'), ('qwen3.8-flash', 'turbo'), ('qwen3.8-omni-flash', 'agent'),
+    ('qwen4-max', 'turbo'), ('qwen4-35b-a3b', 'turbo'), ('qwen3.7-flash', 'turbo'),
+])
+def test_native_text_only_turn_uses_model_generation_endpoint(monkeypatch, model, strategy):
+    defaults = qwen_model_defaults(model)
+    assert defaults['supports_image_input'] and defaults['supports_video_input'] and defaults['hosted_web_search']
+    assert defaults['chat_search_strategy'] == strategy
+    provider = _provider(DASHSCOPE_MAAS_URL, model_id=model, strategy=defaults['chat_search_strategy'])
+    client = FakeClient(_sse(_native_chunks()))
+    monkeypatch.setattr(provider, '_client', lambda: client)
+    list(provider.stream_chat(_user('plain text')))
+    url, body, _ = client.posted[0]
+    assert url.endswith('/multimodal-generation/generation')
+    assert body['input']['messages'] == [{'role': 'user', 'content': [{'text': 'plain text'}]}]
+    assert body['parameters']['search_options']['search_strategy'] == strategy
+    assert ('enable_citation' in body['parameters']['search_options']) == (strategy == 'turbo')
+
+
+def test_native_channel_multimodal_parts(monkeypatch):
+    provider = _provider(DASHSCOPE_COMPAT_URL, model_id='qwen3.5-plus', strategy='agent')
+    client = FakeClient(_sse(_native_chunks()))
+    monkeypatch.setattr(provider, '_client', lambda: client)
     messages = [
         ProviderChatMessage(
             role="user",
@@ -235,7 +276,29 @@ def test_native_channel_skipped_for_multimodal_parts():
             content_parts=[{"type": "input_image", "image_url": "data:image/png;base64,AA=="}],
         )
     ]
-    assert provider._use_native_dashscope(messages) is False
+    list(provider.stream_chat(messages))
+    url, body, _ = client.posted[0]
+    assert url.endswith('/multimodal-generation/generation')
+    assert body['parameters']['search_options'] == {'search_strategy':'agent', 'enable_source':True}
+    assert body['input']['messages'][0]['content'][1] == {'image':messages[0].content_parts[0]['image_url']}
+
+
+@pytest.mark.parametrize('adapter', [QwenChatProvider, DashScopeNativeProvider])
+def test_hybrid_search_preserves_reasoning_and_protocol_without_changing_the_default(adapter, monkeypatch):
+    provider = _provider(DASHSCOPE_COMPAT_URL, model_id='qwen3.5-plus', strategy='agent', adapter=adapter)
+    native = adapter is DashScopeNativeProvider
+    client = FakeClient(_sse(_native_chunks() if native else [{'choices': [{'delta': {'content': 'ok'}, 'finish_reason': 'stop'}]}]))
+    monkeypatch.setattr(provider, '_client', lambda: client)
+    for thinking in (True, False):
+        provider.call_options = replace(provider.call_options, thinking_mode='medium' if thinking else 'off',
+                                        provider_options={'enable_thinking': thinking})
+        list(provider.stream_chat(_user()))
+        url, body, _ = client.posted[-1]
+        assert url.endswith('/multimodal-generation/generation' if native else '/chat/completions')
+        parameters = body['parameters'] if native else body
+        assert parameters['enable_thinking'] is thinking
+        assert parameters['search_options']['search_strategy'] == ('turbo' if thinking else 'agent')
+        assert provider.capabilities['chat_search_strategy'] == 'agent'
 
 
 def test_native_channel_stream_error(monkeypatch):
@@ -247,6 +310,48 @@ def test_native_channel_stream_error(monkeypatch):
     with pytest.raises(Exception) as excinfo:
         list(provider.stream_chat(_user()))
     assert "search_options 参数非法" in str(excinfo.value)
+
+
+def test_native_multimodal_tool_round_trip_and_json():
+    requests = []
+
+    def serve(request):
+        requests.append(request)
+        assert request.url.path == '/api/v1/services/aigc/multimodal-generation/generation'
+        if not request.headers.get('x-dashscope-sse'):
+            return httpx.Response(200, json={'output': {'choices': [{'message': {'content': [{'text': '{"ok":true}'}]}}]}})
+
+        def chunk(msg, reason='null'):
+            return {'output': {'choices': [{'message': msg, 'finish_reason': reason}]}}
+
+        events = [chunk({'tool_calls': [{'index': 0, 'id': 'fn-1', 'type': 'function', 'function': {'name': 'read', 'arguments': '{"n":'}}]}),
+                  chunk({'tool_calls': [{'index': 0, 'function': {'arguments': '1}'}}]}, 'tool_calls')] if len(requests) == 1 else [
+                      chunk({'reasoning_content': 'thinking'}), chunk({'content': [{'text': 'answer'}]}, 'stop')]
+        return httpx.Response(200, text='\n\n'.join(_sse(events)) + '\n\n')
+
+    p = DashScopeNativeProvider(provider_id='test', model_id='qwen3.5-plus', base_url=DASHSCOPE_MAAS_URL,
+        api_key='fixture', transport=httpx.MockTransport(serve), supports_image_input=True,
+        capabilities={'supports_video_input': True})
+    image = 'data:' + 'image/png;base64,QUJD'
+    video = 'data:video/mp4;base64,QUJD'
+    messages = [ProviderChatMessage('user', 'look', content_parts=[{'type': 'input_image', 'image_url': image},
+                {'type': 'input_video', 'video_url': video, 'fps': 2}])]
+    tools = [{'type': 'function', 'function': {'name': 'read', 'parameters': {'type': 'object', 'properties': {}}}}]
+    events = list(p.stream_chat(messages, tools=tools))
+    calls = next(e.tool_calls for e in events if e.type == 'tool_calls')
+    assert calls[0]['function']['arguments'] == '{"n":1}'
+    messages += [ProviderChatMessage('assistant', tool_calls=calls, reasoning_content='trace'),
+                 ProviderChatMessage('tool', 'done', tool_call_id='fn-1')]
+    events = list(p.stream_chat(messages))
+    assert [e.content for e in events if e.content] == ['thinking', 'answer']
+    assert json.loads(requests[0].content)['parameters']['tools'][0]['function']['name'] == 'read'
+    wire = json.loads(requests[1].content)['input']['messages']
+    assert wire[0]['content'] == [{'text': 'look'}, {'image': image}, {'video': video, 'fps': 2}]
+    assert wire[1]['tool_calls'] == calls and wire[1]['reasoning_content'] == 'trace' and 'content' not in wire[1]
+    assert wire[2] == {'role': 'tool', 'content': 'done', 'tool_call_id': 'fn-1'}
+    assert p.generate_json('answer', 'test', {'type': 'object', 'properties': {'ok': {'type': 'boolean'}}}) == {'ok': True}
+    assert json.loads(requests[2].content)['parameters']['response_format'] == {'type': 'json_object'}
+    assert len(requests) == 3
 
 
 def test_stream_answer_native_returns_text(monkeypatch):

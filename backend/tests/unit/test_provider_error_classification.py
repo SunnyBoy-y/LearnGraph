@@ -10,7 +10,7 @@ from app.providers.remote.openai import (
     ProviderTimeoutError,
     ProviderTransportError,
 )
-from app.services.chat import _provider_stream_error_payload, _record_retry_attempt_trace
+from app.services.chat_provider_errors import _provider_stream_error_payload, _record_retry_attempt_trace, plan_stream_retry
 
 
 def test_classify_provider_error_covers_actionable_kinds() -> None:
@@ -71,3 +71,22 @@ def test_record_retry_attempt_trace_caps_history() -> None:
     assert len(attempts) == 12
     assert attempts[0]["attempt_no"] == 5
     assert attempts[-1]["attempt_no"] == 16
+
+
+def test_retry_plan_keeps_heartbeats_bounded_and_wire_fields_out_of_history(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import chat_provider_errors
+
+    clock = iter([100.0, 100.0, 105.0, 110.0, 111.25])
+    sleeps = []
+    monkeypatch.setattr(chat_provider_errors, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=sleeps.append))
+    retry = plan_stream_retry(operation="send", attempt_no=7, max_attempts=10, retries_used=0,
+                              delays=(11.25,), jitter_ratio=0, error_category="upstream_transport")
+    assert list(retry.backoff_heartbeats()) == [": provider-retry-backoff\n\n"] * 3
+    assert sleeps == [5, 5, 1.25]
+    trace = {}
+    scheduled = retry.schedule(trace, RuntimeError("temporary\n  error"))
+    assert retry.started_payload() == {"attempt_no": 8, "max_retries": 1, "max_attempts": 10}
+    assert scheduled == {**retry.started_payload(), "error_category": "upstream_transport",
+                         "backoff_ms": 11250, "error_message": "temporary error"}
+    assert trace["retry_attempts"] == [{k: v for k, v in scheduled.items() if k != "max_attempts"}]

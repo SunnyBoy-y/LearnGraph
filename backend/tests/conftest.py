@@ -41,6 +41,9 @@ _TEST_ROOT = Path(tempfile.mkdtemp(prefix="lg-pytest-"))
 # never silently redirect pytest at the production/local-user database.
 os.environ["LEARNGRAPH_DATABASE_URL"] = f"sqlite:///{(_TEST_ROOT / 'test.db').as_posix()}"
 os.environ["LEARNGRAPH_ENV"] = "test"
+# The embedded voice worker loads dotenv with override=True at import time.
+# An isolated checkout may still have a developer .env in a parent directory.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 os.environ["LEARNGRAPH_ENABLE_DEMO_SEED"] = "false"
 os.environ["LEARNGRAPH_MODELS_DEV_REFRESH_ENABLED"] = "false"
 os.environ["LEARNGRAPH_MEMORY_EVENT_MASTER_KEY"] = "test-memory-event-master-key"
@@ -62,6 +65,28 @@ os.environ["LEARNGRAPH_SANDBOX_PREBUILT_IMAGE"] = ""
 # Pipecat sentence splitting must use the checked-in corpus in a clean checkout.
 # Do not depend on a developer's NLTK cache or download data during CI.
 os.environ["NLTK_DATA"] = str(Path(__file__).resolve().parents[2] / "docker" / "nltk_data")
+
+
+@pytest.fixture
+def seed_index_sources():
+    """Supply canonical revisions for isolated index ranking and provider fixtures."""
+    from sqlalchemy import insert, select
+    from app.domain.models import MemoryRecord, MemoryRevision
+    from app.domain.memory_event_models import MemorySearchDocument as D
+
+    def seed(db):
+        db.flush()
+        docs = db.execute(select(D.target_id, D.tenant_id, D.workspace_id, D.subject_user_id, D.subject, D.content,
+            D.content_hash, D.memory_layer).where(D.target_type == "memory",
+            ~select(MemoryRecord.id).where(MemoryRecord.id == D.target_id).exists())).all()
+        assert docs
+        db.execute(insert(MemoryRecord), [dict(id=d.target_id, workspace_id=d.workspace_id, tenant_id=d.tenant_id,
+            subject_user_id=d.subject_user_id, title=d.subject, memory_layer=d.memory_layer, relative_path=d.target_id,
+            source="user", revision=1, content_hash=d.content_hash) for d in docs])
+        db.execute(insert(MemoryRevision), [dict(memory_id=d.target_id, workspace_id=d.workspace_id, revision=1,
+            actor_id=d.subject_user_id or "fixture-owner", title=d.subject, content=d.content,
+            content_hash=d.content_hash) for d in docs])
+    return seed
 
 
 def pytest_configure(config: pytest.Config) -> None:

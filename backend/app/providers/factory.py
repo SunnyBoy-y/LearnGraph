@@ -10,7 +10,6 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
-from app.providers.request_budget import request_byte_limit
 
 from app.core.config import Settings
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
@@ -88,15 +87,17 @@ from app.providers.remote.transcription import (
 )
 from app.providers.remote.anysearch import AnySearchSearchProvider
 from app.providers.model_options import (
-    DEFAULT_MAX_OUTPUT_TOKENS,
     ModelCapabilityError,
+    chat_adapter_capabilities,
     clamp_max_output_tokens,
     model_capabilities_for_model,
     resolve_model_call_options,
+    runtime_context_limits,
 )
 from app.providers.dialects import uses_deepseek_native_adapter
 from app.providers.model_catalog import unified_model_defaults
-from app.providers.qwen_catalog import is_dashscope_api_base_url, protocol_family_for
+from app.providers.qwen_catalog import dashscope_base_url, is_dashscope_api_base_url, is_dashscope_origin, protocol_family_for
+from app.providers.remote.dashscope import DashScopeNativeProvider
 from app.providers.remote.deepseek import (
     DeepSeekChatProvider,
 )
@@ -107,6 +108,7 @@ from app.providers.remote.openai import (
     normalize_openai_api_base_url,
 )
 from app.providers.remote.anthropic import AnthropicMessagesProvider, normalize_anthropic_api_base_url
+from app.providers.remote.gemini import GeminiProvider
 from app.providers.remote.copilot import COPILOT_BASE_URL, GitHubCopilotChatProvider, GitHubCopilotResponsesProvider
 from app.providers.remote.codex import (
     CODEX_BASE_URL,
@@ -124,6 +126,8 @@ from app.providers.remote.image_search import ImageSearchProvider, ImageSearchRo
 from app.providers.remote.ollama import (
     OllamaChatProvider,
     OllamaEmbeddingProvider,
+    OllamaResponsesProvider,
+    _ollama_transport,
     is_ollama_provider_type,
     normalize_ollama_api_base_url,
     resolve_ollama_api_key,
@@ -562,7 +566,7 @@ def model_provider_for_workspace(
         # hosted search switch silently does nothing.
         is_qwen = (
             provider.provider_type == "qwen"
-            or is_dashscope_api_base_url(provider.base_url)
+            or is_dashscope_origin(provider.base_url)
         )
         if is_deepseek:
             # Provider-level defaults are protocol facts, not a hard-coded
@@ -672,13 +676,11 @@ def model_provider_for_workspace(
         effective_model_capabilities = model_capabilities_for_model(
             capabilities,
             resolved_model_id,
+            base_url=effective_base_url,
         )
-        context_window_tokens = int(
-            effective_model_capabilities.get("context_window_tokens") or 256_000
-        )
-        context_limit_tokens = min(
-            context_window_tokens,
-            max(1, int(effective_model_capabilities.get("context_limit_tokens") or context_window_tokens)),
+        snapshot = chat_adapter_capabilities(
+            effective_model_capabilities,
+            connection_revision=capabilities.get("connection_revision", ""),
         )
         common = {
             "provider_id": provider.id,
@@ -688,43 +690,12 @@ def model_provider_for_workspace(
             "model_id": resolved_model_id,
             "base_url": effective_base_url,
             "api_key": api_key,
-            # The adapter sees the user-selected cap as its usable context
-            # window. The physical vendor limit remains in the capability
-            # snapshot and is never exceeded by a per-model override.
-            "context_window_tokens": context_limit_tokens,
-            "max_output_tokens": clamp_max_output_tokens(
-                int(
-                    effective_model_capabilities.get("max_output_tokens")
-                    or DEFAULT_MAX_OUTPUT_TOKENS
-                ),
-                context_limit_tokens,
-            ),
+            "context_window_tokens": snapshot["context_limit_tokens"],
+            "max_output_tokens": snapshot["max_output_tokens"],
             "extra_headers": extra_headers,
-        }
-        common["supports_image_input"] = (
-            effective_model_capabilities.get("supports_image_input") is True
-        )
-        image_mode = effective_model_capabilities.get("image_input_mode") or "auto"
-        if image_mode not in {"native", "external_vision", "auto"}:
-            image_mode = "auto"
-        common["image_input_mode"] = image_mode
-        # Expose a shallow capability snapshot so ChatService can re-resolve
-        # image routing without another DB round-trip.
-        common["capabilities"] = {
-            **effective_model_capabilities,
-            "connection_revision": capabilities.get("connection_revision", ""),
-            "supports_image_input": common["supports_image_input"],
-            "supports_video_input": (
-                effective_model_capabilities.get("supports_video_input") is True
-            ),
-            "image_input_mode": image_mode,
-            "context_window_tokens": context_window_tokens,
-            "context_limit_tokens": context_limit_tokens,
-            # Chat sizes its output after assembling each prompt. Keep the
-            # conservative static cap for independent structured generators.
-            "chat_max_output_tokens": int(effective_model_capabilities.get("max_output_tokens") or DEFAULT_MAX_OUTPUT_TOKENS),
-            "max_request_bytes": request_byte_limit(effective_model_capabilities),
-            "max_output_tokens": common["max_output_tokens"],
+            "supports_image_input": snapshot["supports_image_input"],
+            "image_input_mode": snapshot["image_input_mode"],
+            "capabilities": snapshot,
         }
         try:
             common["call_options"] = resolve_model_call_options(
@@ -775,20 +746,34 @@ def model_provider_for_workspace(
             )
         if provider.provider_type == "anthropic_messages":
             return AnthropicMessagesProvider(**common)
-        if provider.provider_type == "ollama":
-            common["api_key"] = resolve_ollama_api_key(api_key)
+        if provider.provider_type == "gemini_native":
+            return GeminiProvider(**common)
+        if provider.provider_type in {"ollama", "ollama_cloud"}:
+            local = provider.provider_type == "ollama"
+            if local:
+                common["api_key"] = resolve_ollama_api_key(api_key)
+            protocol = capabilities.get("model_protocol")
+            if protocol in ("openai_responses", "anthropic_messages"):
+                # Keep Ollama credentials, host bridge and proxy policy independent
+                # of the format. Never negotiate OpenAI-only cache extensions here.
+                common["capabilities"]["prompt_cache_key"] = False
+                if local:
+                    common["transport"] = _ollama_transport(None)
+                if protocol == "openai_responses":
+                    return OllamaResponsesProvider(**common)
+                return AnthropicMessagesProvider(**common, authorization_scheme="bearer")
+            if not local and protocol != "openai_compatible_chat":
+                return OllamaCloudChatProvider(**common)
             return OllamaChatProvider(
                 **common,
                 structured_output_mode="json_object",
                 supports_structured_chat=True,
             )
-        if provider.provider_type == "ollama_cloud":
-            return OllamaCloudChatProvider(**common)
         if provider.provider_type == "deepseek_chat" or (
             provider.provider_type == "openai_compatible_chat" and is_deepseek
         ):
             return DeepSeekChatProvider(**common)
-        if provider.provider_type in {"openai_compatible_chat", "qwen"}:
+        if provider.provider_type in {"openai_compatible_chat", "qwen", "dashscope_native"}:
             structured_output_mode = capabilities.get("structured_output_mode") or "json_object"
             if structured_output_mode not in {None, "json_object", "json_schema"}:
                 return UnavailableModelProvider(
@@ -796,11 +781,13 @@ def model_provider_for_workspace(
                     provider_id=provider.id,
                     model_id=resolved_model_id,
                 )
-            adapter = (
-                QwenChatProvider
-                if is_qwen
-                else OpenAICompatibleChatProvider
-            )
+            adapter = QwenChatProvider if is_qwen else OpenAICompatibleChatProvider
+            if provider.provider_type == "dashscope_native":
+                try:
+                    common["base_url"] = dashscope_base_url(effective_base_url, native=True)
+                except ValueError as exc:
+                    return UnavailableModelProvider(str(exc), provider_id=provider.id, model_id=resolved_model_id)
+                adapter = DashScopeNativeProvider
             qwen_options = {}
             if is_qwen:
                 qwen_options["preserve_thinking"] = (
@@ -1078,8 +1065,7 @@ def vision_provider_for_workspace(
         effective_base_url = _resolve_provider_base_url(settings, provider.provider_type, provider.base_url)
     extra_headers = _extra_headers_from_capabilities(capabilities)
     effective = model_capabilities_for_model(capabilities, resolved_model_id)
-    window = int(effective.get("context_window_tokens") or 128_000)
-    limit = min(window, max(1, int(effective.get("context_limit_tokens") or window)))
+    window, limit = runtime_context_limits(effective, default_window=128_000)
     if effective.get("supports_image_input") is False and (
         effective.get("models_dev_known") is True or effective.get("capability_source") in {"user_declared", "provider_probe"}
     ):
@@ -1148,7 +1134,7 @@ def _qwen_vision_companion_for_workspace(
                 ProviderConfig.workspace_id == workspace_id,
                 ProviderConfig.enabled.is_(True),
                 ProviderConfig.remote_capability.is_(True),
-                ProviderConfig.provider_type == "qwen",
+                ProviderConfig.provider_type.in_(("qwen", "dashscope_native")),
             )
             .order_by(*_provider_priority_order())
         ).all()
@@ -1198,9 +1184,10 @@ def _qwen_vision_companion_for_workspace(
             )
         except ModelCapabilityError:
             continue
-        return QwenChatProvider(
+        adapter = DashScopeNativeProvider if provider.provider_type == "dashscope_native" else QwenChatProvider
+        return adapter(
             provider_id=provider.id,
-            provider_type="qwen",
+            provider_type=provider.provider_type,
             model_id=resolved_model_id,
             base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
             api_key=api_key,
@@ -1312,7 +1299,7 @@ def search_provider_for_workspace(
             capability="hosted_web_search",
             # 专用文搜图/图搜图 provider 同样通过 Responses API 提供联网搜索，
             # 在只配置了该 provider 的工作区中可作为搜索通道兜底。
-            provider_types=("qwen_image_search", "qwen"),
+            provider_types=("qwen_image_search", "qwen", "dashscope_native"),
         )
         if qwen_tool is not None:
             return qwen_tool
@@ -1385,7 +1372,7 @@ def search_provider_for_workspace(
 # DashScope 网关）没有专门的 transcription 角色，但共用同一把 DashScope key，
 # 可作为转写通道兜底，避免用户为 ASR 重复配置一个 Provider 行。
 DASHSCOPE_TRANSCRIPTION_FALLBACK_TYPES: frozenset[str] = frozenset(
-    {"qwen", "qwen_image_search", "openai_compatible_chat"}
+    {"qwen", "dashscope_native", "qwen_image_search", "openai_compatible_chat", "openai_responses"}
 )
 
 # 兜底默认模型：文件转写 / 实时 / 异步录音识别。均已在 DashScope 网关验证可用。
@@ -1512,7 +1499,8 @@ def transcription_provider_for_workspace(
         return OpenAICompatibleTranscriptionProvider(
             provider_id=provider.id,
             model_id=resolved_model,
-            base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
+            base_url=(dashscope_base_url(provider.base_url, native=False) if provider.provider_type == "dashscope_native"
+                      else _resolve_provider_base_url(settings, provider.provider_type, provider.base_url)),
             api_key=api_key,
             timeout_seconds=float(capabilities.get("transcription_timeout_seconds") or 180),
             media_cache_root=Path(settings.storage_root) / ".prepared-media" / str(workspace_id),
@@ -1956,7 +1944,7 @@ def _qwen_companion_for_workspace(
     settings: Settings,
     *,
     capability: str,
-    provider_types: tuple[str, ...] = ("qwen",),
+    provider_types: tuple[str, ...] = ("qwen", "dashscope_native", "openai_compatible_chat", "openai_responses"),
     timeout_seconds: float | None = None,
 ) -> QwenResponsesToolProvider | None:
     """Resolve an explicitly enabled Qwen model as a mixed-model tool lane.
@@ -1988,6 +1976,10 @@ def _qwen_companion_for_workspace(
         capabilities = dict(provider.capabilities or {})
         if not provider.base_url:
             continue
+        if provider.provider_type in {"openai_compatible_chat", "openai_responses"} and not is_dashscope_origin(provider.base_url):
+            continue
+        capabilities["protocol_family"] = protocol_family_for(provider.provider_type, provider.base_url)
+        capabilities["provider_family"] = provider.provider_type
         selected = next(
             (
                 candidate
@@ -2019,7 +2011,8 @@ def _qwen_companion_for_workspace(
         kwargs: dict[str, Any] = dict(
             provider_id=provider.id,
             model_id=model_id,
-            base_url=_resolve_provider_base_url(settings, provider.provider_type, provider.base_url),
+            base_url=(dashscope_base_url(provider.base_url, native=False) if provider.provider_type == "dashscope_native"
+                      else _resolve_provider_base_url(settings, provider.provider_type, provider.base_url)),
             api_key=api_key,
             extra_headers=_extra_headers_from_capabilities(capabilities),
         )

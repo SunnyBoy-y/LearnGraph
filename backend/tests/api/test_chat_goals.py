@@ -508,7 +508,7 @@ def background_goal(client, goal_session, monkeypatch):
                          status="RUNNING", claim_token="live-child", worker_lease_until=utc_now() + timedelta(minutes=5))
         db.add(job)
         db.commit()
-        calls["job_tool"] = job.id
+        child_id = calls["job_tool"] = job.id
     calls["answer"] = {"verdict": "continue", "summary": "等待现有后台任务", "evidence": "已有运行句柄",
                        "made_progress": False, "next_step": "读取同一任务的最终结果", "wait_for_background": True}
     factory = chat_goals.build_chat_service
@@ -535,7 +535,15 @@ def background_goal(client, goal_session, monkeypatch):
         return service
 
     monkeypatch.setattr(chat_goals, "build_chat_service", waiting_factory)
-    return url, headers, sid, calls, goal
+    yield url, headers, sid, calls, goal
+    # These simulated workers have no executor. Their expired leases would
+    # consume dispatch slots when another test runs the global scheduler.
+    with SessionLocal() as db:
+        child = db.get(SandboxJob, child_id)
+        if child and child.status in {"QUEUED", "STARTING", "RUNNING", "PAUSED"}:
+            child.status, child.finished_at = "CANCELLED", utc_now()
+            child.claim_token, child.worker_lease_until = None, None
+            db.commit()
 
 
 @pytest.mark.parametrize("final_status", ["SUCCEEDED", "FAILED", "PARTIAL"])

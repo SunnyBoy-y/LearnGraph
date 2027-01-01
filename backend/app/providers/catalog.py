@@ -54,6 +54,7 @@ class ProviderTypeSpec:
     # 在创建实例时默认启用（可由用户随时关闭）。
     is_free: bool = False
     supported_model_ids: tuple[str, ...] = ()
+    model_protocols: tuple[str, ...] = ()
 
     def view(self) -> dict[str, object]:
         payload = asdict(self)
@@ -138,6 +139,20 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         brand_id="qwen",
         brand_icon_url="https://models.dev/logos/alibaba.svg",
         documentation_url="https://help.aliyun.com/zh/model-studio/",
+        key_management_url="https://bailian.console.aliyun.com/?tab=model#/api-key",
+    ),
+    ProviderTypeSpec(
+        provider_type="dashscope_native",
+        role="model",
+        label="DashScope 原生协议",
+        description="阿里云百炼原生文本与多模态接口。",
+        requires_base_url=True,
+        requires_secret=True,
+        supports_model_discovery=True,
+        default_base_url="https://dashscope.aliyuncs.com/api/v1",
+        probe_notice="仅通过同一工作空间的模型目录查询模型，不调用生成接口。",
+        brand_id="qwen",
+        documentation_url="https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope",
         key_management_url="https://bailian.console.aliyun.com/?tab=model#/api-key",
     ),
     ProviderTypeSpec(
@@ -381,6 +396,7 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
     ),
     ProviderTypeSpec(
         provider_type="ollama",
+        model_protocols=("openai_compatible_chat", "openai_responses", "anthropic_messages"),
         role="model",
         label="Ollama（本地）",
         description=(
@@ -403,6 +419,21 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
         brand_id="ollama",
         brand_icon_url="https://cdn.simpleicons.org/ollama",
         documentation_url="https://docs.ollama.com/capabilities/openai-compatibility",
+    ),
+    ProviderTypeSpec(
+        provider_type="gemini_native",
+        role="model",
+        label="Gemini GenerateContent",
+        description="Google Gemini 原生协议，支持流式对话、多模态输入、结构化输出和工具调用。",
+        requires_base_url=True,
+        requires_secret=True,
+        supports_model_discovery=True,
+        default_base_url="https://generativelanguage.googleapis.com/v1beta",
+        probe_notice="仅读取 Gemini 模型列表，不生成内容。",
+        brand_id="gemini",
+        brand_icon_url="https://cdn.simpleicons.org/googlegemini",
+        documentation_url="https://ai.google.dev/api/generate-content",
+        key_management_url="https://aistudio.google.com/apikey",
     ),
     ProviderTypeSpec(
         provider_type="anthropic_messages",
@@ -682,6 +713,7 @@ PROVIDER_TYPE_SPECS: tuple[ProviderTypeSpec, ...] = (
     ),
     ProviderTypeSpec(
         provider_type="ollama_cloud",
+        model_protocols=("ollama_cloud", "openai_compatible_chat", "openai_responses", "anthropic_messages"),
         role="model",
         label="Ollama Cloud",
         description=(

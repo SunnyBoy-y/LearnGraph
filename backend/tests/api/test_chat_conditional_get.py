@@ -62,6 +62,45 @@ def test_timeline_json_matches_existing_nested_data_contract(client, register_us
         assert response.headers["content-type"] == "application/json"
 
 
+def test_sqlite_page_releases_idle_session_before_hashing_or_encoding(client, register_user, auth_headers, monkeypatch):
+    from app.api.routers import chat
+    from app.core import timeline_tokens
+    from app.services.timeline_page import TimelinePageSource
+
+    # Inherited timelines and legacy databases still use the full digest.
+    monkeypatch.setattr(timeline_tokens, 'read_token', lambda *_: None)
+
+    token, workspace, *_ = register_user("timeline_pool")
+    headers = auth_headers(token, workspace)
+    sid = _session(client, headers)
+    _messages(workspace, sid)
+    stages = []
+    release, encode, fingerprint = chat.release_idle_connection, chat._timeline_json, TimelinePageSource.fingerprint
+
+    def close_read(db):
+        release(db)
+        assert not db.in_transaction()
+        stages.append("released")
+
+    def render(payload):
+        stages.append("encode")
+        return encode(payload)
+
+    def digest(source, scope):
+        stages.append("fingerprint")
+        return fingerprint(source, scope)
+
+    monkeypatch.setattr(chat, "release_idle_connection", close_read)
+    monkeypatch.setattr(chat, "_timeline_json", render)
+    monkeypatch.setattr(TimelinePageSource, "fingerprint", digest)
+    url = f"/api/v1/sessions/{sid}/messages?limit=2&compact=false"
+    page = client.get(url, headers=headers)
+    assert page.status_code == 200 and stages == ["released", "encode"]
+    stages.clear()
+    assert client.get(url, headers={**headers, "If-None-Match": page.headers["etag"]}).status_code == 304
+    assert stages[:2] == ["released", "fingerprint"]
+
+
 def test_sqlite_revalidation_skips_decoding_but_observes_entire_page(client, register_user, auth_headers, monkeypatch):
     from collections import OrderedDict
 
@@ -120,6 +159,63 @@ def test_sqlite_revalidation_skips_decoding_but_observes_entire_page(client, reg
     assert changed.status_code == 200 and changed.json()["total_count"] == 3
     assert changed.json()["items"] == previous.json()["items"]
     assert len(chat._page_validators) == 2 and decoded == [2] * 5
+
+
+def test_warm_page_skips_body_query_and_tracks_raw_edits_and_cursor_deletion(
+    client, register_user, auth_headers, monkeypatch,
+):
+    from app.services.chat import ChatService
+
+    token, workspace, *_ = register_user('fast_page')
+    headers = auth_headers(token, workspace)
+    sid = _session(client, headers)
+    ids = _messages(workspace, sid)
+    url = f'/api/v1/sessions/{sid}/messages?limit=2&compact=false&before_id={ids[2]}'
+    first = client.get(url, headers=headers)
+    check = {**headers, 'If-None-Match': first.headers['etag']}
+    assert client.get(url, headers=check).status_code == 304
+    with monkeypatch.context() as patch:
+        def unexpected_query(*args, **kwargs):
+            raise AssertionError('A warm 304 must not load the message window')
+        patch.setattr(ChatService, 'timeline_page_source', unexpected_query)
+        with SessionLocal() as db:
+            db.connection().exec_driver_sql('UPDATE messages SET content=? WHERE id=?', ('rollback', ids[0]))
+            db.rollback()
+        assert client.get(url, headers=check).status_code == 304
+    with SessionLocal() as db:
+        db.connection().exec_driver_sql('UPDATE messages SET content=? WHERE id=?', ('new text', ids[0]))
+        db.commit()
+    changed = client.get(url, headers=check)
+    assert changed.status_code == 200 and changed.json()['items'][0]['content'] == 'new text'
+    check['If-None-Match'] = changed.headers['etag']
+    assert client.get(url, headers=check).status_code == 304
+    with SessionLocal() as db:
+        db.connection().exec_driver_sql('DELETE FROM messages WHERE id=?', (ids[2],))
+        db.commit()
+    assert client.get(url, headers=check).status_code == 404
+
+
+def test_inherited_pages_revalidate_parent_even_when_local_token_is_unchanged(client, register_user, auth_headers):
+    from app.domain.models import ChatSession
+
+    token, workspace, *_ = register_user('inherited_page')
+    headers = auth_headers(token, workspace)
+    parent, child = _session(client, headers), _session(client, headers)
+    first, anchor = _messages(workspace, parent, 2)
+    _messages(workspace, child, 1)
+    with SessionLocal() as db:
+        row = db.get(ChatSession, child)
+        row.parent_session_id, row.source_message_id = parent, anchor
+        db.commit()
+    url = f'/api/v1/sessions/{child}/messages?limit=5&compact=false'
+    initial = client.get(url, headers=headers)
+    check = {**headers, 'If-None-Match': initial.headers['etag']}
+    assert client.get(url, headers=check).status_code == 304
+    with SessionLocal() as db:
+        db.get(Message, first).content = 'parent correction'
+        db.commit()
+    changed = client.get(url, headers=check)
+    assert changed.status_code == 200 and changed.json()['items'][0]['content'] == 'parent correction'
 
 
 def test_sessions_revalidate_and_invalidate_after_rename_and_delete(

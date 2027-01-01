@@ -181,12 +181,21 @@ def test_openai_mixed_write_ttls_and_bad_totals(billing):
     ({}, 0, 'not_reported'),
 ])
 def test_dashscope_cache_usage_reaches_billing(billing, cache_fields, cached, status):
-    from app.providers.remote.openai import QwenChatProvider
+    import json
+    import httpx
+    from app.providers.remote.dashscope import DashScopeNativeProvider
 
-    origin = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    origin = 'https://dashscope.aliyuncs.com/api/v1'
     add_provider(billing, 'bailian', origin, region='cn-beijing')
-    adapter = QwenChatProvider(provider_id='bailian', model_id='qwen3.8-max', base_url=origin, api_key='fixture')
-    adapter._usage_from_native_dashscope({'input_tokens': 1400, 'output_tokens': 4, **cache_fields})
+    def generate(request):
+        assert request.url.path.endswith('/generation') and request.headers['X-DashScope-SSE'] == 'enable'
+        chunk = {'output': {'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]},
+                 'usage': {'input_tokens': 1400, 'output_tokens': 4, **cache_fields}}
+        return httpx.Response(200, text=f'data: {json.dumps(chunk)}\n\n')
+
+    adapter = DashScopeNativeProvider(provider_id='bailian', model_id='qwen3.8-max', base_url=origin,
+                                      api_key='fixture', transport=httpx.MockTransport(generate))
+    assert ''.join(adapter.stream_answer('hello')) == 'ok'
     event = settle(billing, quote(billing, 'bailian', 'qwen3.8-max', 1400), adapter.last_usage)
     assert (event.input_tokens, event.cached_input_tokens) == (1400, cached)
     assert event.usage_units['cache_status'] == status

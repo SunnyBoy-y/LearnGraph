@@ -48,6 +48,40 @@ def test_expired_final_attempt_is_not_claimed_again(sessions):
         assert not queue_module.DurableQueue(db, worker_id="one").complete(job)
 
 
+def test_prune_rechecks_eligibility_and_yields_writer_between_batches(sessions, monkeypatch):
+    from sqlalchemy import event
+    from app.core.database import WritePriority, _write_priority
+
+    monkeypatch.setattr(queue_module, 'SessionLocal', sessions)
+    engine = sessions.kw['bind']
+    now = queue_module.utc_now()
+    old = now - timedelta(days=32)
+    with sessions() as db:
+        db.add_all(DurableJobAttempt(lease_token=str(i), workspace_id='ws', job_id='job', kind='test',
+                                     attempt_number=i, started_at=old, finished_at=old if i < 1001 else None)
+                   for i in range(1002))
+        db.commit()
+    batches = []
+
+    @event.listens_for(engine, 'before_cursor_execute')
+    def before_delete(conn, cursor, sql, params, ctx, many):
+        if sql.startswith('DELETE FROM durable_job_attempts'):
+            assert _write_priority.get() == WritePriority.BACKGROUND
+            if not batches:
+                # Change one candidate after selection, before the DELETE.
+                cursor.execute('UPDATE durable_job_attempts SET finished_at=? WHERE lease_token=?',
+                               (now.isoformat(), params[-1]))
+            batches.append(len(params) - 1)
+
+    queue_module._prune_attempt_history()
+    assert batches == [500, 500, 1]
+    with sessions() as db:
+        remaining = db.scalars(select(DurableJobAttempt)).all()
+        assert len(remaining) == 2 and sum(row.finished_at is None for row in remaining) == 1
+    queue_module._prune_attempt_history()
+    assert len(batches) == 3
+
+
 def test_renewal_and_recovery_metrics(sessions):
     now = queue_module.utc_now() - timedelta(minutes=1)
     with sessions() as db:

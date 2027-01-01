@@ -45,7 +45,7 @@ from app.domain.im_models import (
 from app.domain.migration_models import MaintenanceLock
 from app.domain.models import ChatSession, DurableJob, User, Workspace
 from app.services import im_channels as im
-from app.services.im_feishu import feishu_qr_manager, parse_event
+from app.services.im_feishu import parse_event
 from app.services.im_wechat import chunk_text, parse_message as parse_wechat_message, wechat_qr_manager
 
 
@@ -111,6 +111,32 @@ class TestIMChannels(TestCase):
                 im.deliver(self.db, row_id)
                 self.assertEqual(send.call_count, 1)
         self.assertEqual(self.db.get(IMOutbound, row_id).status, 'cancelled')
+
+    def test_same_tick_inbound_messages_cannot_overtake_binding(self):
+        from sqlalchemy import event
+
+        tick = im.utc_now()
+
+        def same_tick(_mapper, _connection, row):
+            # Reverse lexical order to expose an accidental UUID tie-break.
+            row.id = '00000000-0000-4000-8000-00000000000' + ('2' if row.message_id == 'bind' else '1')
+            if row.created_at is None:
+                row.created_at = tick
+
+        event.listen(IMInbound, 'before_insert', same_tick)
+        self.addCleanup(event.remove, IMInbound, 'before_insert', same_tick)
+        code = im.issue_code(self.db, self.context('a'), self.conn)
+        with patch('app.repositories.domain.utc_now', return_value=tick), patch.object(im, 'utc_now', return_value=tick):
+            im.intake(self.db, self.conn, 'sender-a', 'bind', f'/bind {code}')
+            im.intake(self.db, self.conn, 'sender-a', 'question', 'explain')
+        with Session(self.engine, expire_on_commit=False) as worker:
+            first = worker.scalar(select(IMInbound).where(IMInbound.message_id == 'bind'))
+            second = worker.scalar(select(IMInbound).where(IMInbound.message_id == 'question'))
+            with patch.object(im, 'feishu_connection', return_value=self.conn), patch.object(im, '_answer', return_value='answer') as generate:
+                self.assertFalse(im.process(worker, None, second.id))
+                generate.assert_not_called()
+                self.assertLess(first.created_at, second.created_at)
+                self.assertTrue(im.process(worker, None, first.id))
 
     def test_send_retry_does_not_generate_again(self):
         code = im.issue_code(self.db, self.context('a'), self.conn)
@@ -429,7 +455,6 @@ class TestIMChannels(TestCase):
         import tempfile
         from pathlib import Path
         from app.api.routers.im import save_config
-        from app.domain.models import AudioTranscription, FileRecord, FileTextChunk
         from app.providers.ports.tts import TTSAudioChunk
         from app.services.im_media import detect_tts_request, extract_html_blocks, render_html_to_png
 
@@ -675,20 +700,24 @@ class TestIMChannels(TestCase):
         self.assertIn('Too many requests', err.exception.message)
 
     def test_desktop_feishu_listener_starts_from_profile(self):
-        import os
         import subprocess
         import tempfile
 
+        from pytest import MonkeyPatch
         from app.services.im_feishu_manager import FeishuListenerManager
 
         config = NS(id='cfg-desktop', app_id='cli_desktop', updated_at=None)
         with tempfile.TemporaryDirectory() as profile:
             with (
-                patch.dict(os.environ, LEARNGRAPH_DESKTOP_PACKAGE='setup', PYTHONPATH=''),
+                MonkeyPatch.context() as env,
                 patch('app.services.im_feishu_manager.SessionLocal') as session,
                 patch('app.services.im_feishu_manager.subprocess.Popen') as launch,
                 patch.object(FeishuListenerManager, '_has_sdk', return_value=True),
             ):
+                # Restoring all of os.environ drops inherited empty values from
+                # Windows child processes, including Git's config value slots.
+                env.setenv('LEARNGRAPH_DESKTOP_PACKAGE', 'setup')
+                env.setenv('PYTHONPATH', '')
                 session.return_value.__enter__.return_value.scalars.side_effect = [[config], []]
                 FeishuListenerManager().reconcile_once()
 

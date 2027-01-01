@@ -175,27 +175,55 @@ class ConversationGraphNodeChange(BaseModel):
         return self
 
 
+class GraphSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    file_id: str = Field(min_length=1, max_length=36)
+    chunk_id: str = Field(min_length=1, max_length=36)
+    document_revision_id: str | None = Field(default=None, max_length=36)
+    content_hash: str | None = Field(default=None, max_length=64)
+
+
+class RelationSource(GraphSource):
+    side: Literal["source", "target"]
+    start: int = Field(default=0, ge=0)
+    length: int = Field(default=480, ge=1, le=1200)
+
+
+GraphRelation = Literal["contains", "prerequisite", "related", "contrast", "application", "analogy"]
+
+
 class ConversationGraphEdgeChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_ref: str = Field(min_length=1, max_length=80)
     target_ref: str = Field(min_length=1, max_length=80)
-    relation: Literal["contains", "prerequisite", "related", "contrast", "application"]
+    relation: GraphRelation
     rationale: str = Field(min_length=1, max_length=1_000)
+    origin: Literal["explicit", "inferred", "model", "user"] = "model"
+    conditions: str = Field(default="", max_length=1000)
+    evidence: list[RelationSource] = Field(default_factory=list, max_length=8)
+    replace_edge_id: str | None = Field(default=None, max_length=36)
+    previous_relation: GraphRelation | None = None
 
     @model_validator(mode="after")
     def validate_distinct_endpoints(self):
         if self.source_ref == self.target_ref:
             raise ValueError("A graph edge cannot connect a node to itself")
+        if self.relation == "analogy" and not self.conditions.strip():
+            raise ValueError("An analogy needs applicability conditions")
+        if self.relation == "analogy" or self.origin in {"explicit", "inferred"}:
+            if {pin.side for pin in self.evidence} != {"source", "target"}:
+                raise ValueError("Provide evidence for both endpoints")
+        if bool(self.replace_edge_id) != bool(self.previous_relation) or (self.replace_edge_id and (
+            "contains" in (self.previous_relation, self.relation) or self.previous_relation == self.relation
+        )):
+            raise ValueError("A replacement must identify a different non-structural relation")
         return self
 
 
-class ConversationGraphMaterial(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ConversationGraphMaterial(GraphSource):
     node_ref: str = Field(min_length=1, max_length=80)
-    file_id: str = Field(min_length=1, max_length=36)
-    chunk_id: str = Field(min_length=1, max_length=36)
     relation_type: Literal["core", "supplement", "example", "exercise", "extension"] = "core"
 
 
@@ -253,11 +281,38 @@ class ModelConversationGraphProposal(BaseModel):
 
 
 class GraphChangeSetProposal(ModelConversationGraphProposal):
-    """Reviewed aggregate; individual model calls keep their smaller limits."""
+    """One storage page. The first page also carries the review manifest."""
 
     nodes: list[ConversationGraphNodeChange] = Field(min_length=0, max_length=160)
     edges: list[ConversationGraphEdgeChange] = Field(default_factory=list, max_length=360)
     materials: list[ConversationGraphMaterial] = Field(default_factory=list, max_length=320)
+    review: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProjectedGraphChanges(ModelConversationGraphProposal):
+    nodes: list[ConversationGraphNodeChange] = Field(default_factory=list)
+    edges: list[ConversationGraphEdgeChange] = Field(default_factory=list)
+    materials: list[ConversationGraphMaterial] = Field(default_factory=list)
+
+
+class GraphDraftEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    action: Literal["exclude", "restore", "edit", "rebase", "replace", "undo", "redo"]
+    replace_edge_id: str | None = Field(default=None, min_length=1, max_length=36)
+    group: Literal["nodes", "edges", "materials"] = "edges"
+    index: int = Field(default=0, ge=0)
+    relation: GraphRelation | None = None
+    rationale: str | None = Field(default=None, min_length=1, max_length=1000)
+    conditions: str | None = Field(default=None, max_length=1000)
+    label: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def check_replacement(self):
+        if (self.replace_edge_id and self.action != 'replace') or (self.action == 'replace' and self.group != 'edges'):
+            raise ValueError('Select a replacement on a relation row')
+        return self
 
 
 class GraphChangeSetView(ORMModel):

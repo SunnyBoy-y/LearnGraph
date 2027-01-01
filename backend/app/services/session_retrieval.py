@@ -52,10 +52,13 @@ class SessionRetrievalService:
         *,
         current_session_id: str,
         payload: SessionFragmentSearchRequest,
+        history_access=None,
     ) -> SessionFragmentSearchResponse:
         current = self._require_authorized_session(current_session_id)
         sessions = self._authorized_sessions()
         scoped = self._scope_sessions(current, sessions, payload)
+        if history_access is not None:
+            scoped = {key: session for key, session in scoped.items() if history_access.session(key)}
         if not scoped:
             return self._response(payload, [])
 
@@ -73,6 +76,7 @@ class SessionRetrievalService:
             rows=rows,
             terms=terms,
             payload=payload,
+            history_access=history_access,
         )
         response = self._response(payload, hits[: payload.top_k])
         query_fingerprint = hashlib.sha256(
@@ -323,6 +327,7 @@ class SessionRetrievalService:
         rows: list[dict[str, Any]],
         terms: list[str],
         payload: SessionFragmentSearchRequest,
+        history_access=None,
     ) -> list[SessionFragmentSearchHit]:
         candidate_ids = [str(row["message_id"]) for row in rows]
         if not candidate_ids:
@@ -335,7 +340,6 @@ class SessionRetrievalService:
                 )
             ).all()
         )
-        by_id = {item.id: item for item in candidates}
         parent_ids = {
             item.parent_message_id for item in candidates if item.parent_message_id
         }
@@ -351,7 +355,11 @@ class SessionRetrievalService:
                 )
             ).all()
         )
-        all_messages = {item.id: item for item in [*candidates, *extra]}
+        combined = [*candidates, *extra]
+        if history_access is not None:
+            combined = history_access.readable([m for m in combined if m.session_id in sessions])
+        all_messages = {item.id: item for item in combined}
+        by_id = {item.id: item for item in candidates if item.id in all_messages}
         children: dict[str, list[Message]] = {}
         for item in all_messages.values():
             if item.parent_message_id:
@@ -406,7 +414,7 @@ class SessionRetrievalService:
                     None,
                 )
             fragment_messages = [
-                item for item in (user_message, assistant_message) if item is not None
+                item for item in (user_message, assistant_message) if item is not None and item.session_id == message.session_id
             ] or [message]
             fragment_id = "fragment:" + ":".join(item.id for item in fragment_messages)
             if fragment_id in seen_fragments:
@@ -424,6 +432,8 @@ class SessionRetrievalService:
             if not content:
                 continue
             message_ids = [item.id for item in fragment_messages]
+            if history_access is not None:
+                history_access.remember(fragment_messages)
             node_ids = set().union(
                 *(self._message_node_ids(item) for item in fragment_messages)
             )

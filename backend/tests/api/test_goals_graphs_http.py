@@ -82,6 +82,111 @@ def test_goals_list_empty(client, register_user, auth_headers):
     assert isinstance(r.json(), list)
 
 
+def test_knowledge_review_http_and_evidence_lifetime(client, register_user, auth_headers, monkeypatch):
+    from types import SimpleNamespace
+    from app.core.database import SessionLocal
+    from app.domain.models import FileRecord, FileTextChunk, Graph, GraphEdge, GraphNode, Workspace
+    from app.services.chat import ChatService
+    from app.services.knowledge_discovery import Reading, Findings
+
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    graph_id, a = _insert_graph_via_sql(ws, _insert_goal_via_sql(ws))
+    with SessionLocal() as db:
+        owner = db.get(Workspace, ws).owner_user_id
+        db.get(Graph, graph_id).status = 'published'
+        b = str(uuid.uuid4())
+        root = str(uuid.uuid4())
+        db.get(GraphNode, a).label = '弹簧振子'
+        db.add(GraphNode(id=root, workspace_id=ws, graph_id=graph_id, label='振动', node_type='root'))
+        db.add(GraphNode(id=b, workspace_id=ws, graph_id=graph_id, label='振荡回路'))
+        db.flush()
+        db.add_all([GraphEdge(workspace_id=ws, graph_id=graph_id, source_node_id=root,
+                              target_node_id=n, relation='contains') for n in [a,b]])
+        file = FileRecord(workspace_id=ws, original_name='教材.txt', size_bytes=16, sha256='a' * 64,
+                          object_key='scan-fixture', parse_status='indexed')
+        db.add(file)
+        db.flush()
+        file_id = file.id
+        for i, content in enumerate(['平衡位置速度最大', '电荷为零时电流最大']):
+            db.add(FileTextChunk(workspace_id=ws, file_id=file_id, ordinal=i, content=content,
+                                 content_hash=str(i) * 64, locator=f'paragraph:{i+1}'))
+        db.commit()
+
+    def model(chat, instruction, data, schema):
+        if schema == Reading:
+            return Reading(incomplete=False, occurrences=[dict(segment=i, quote=t, role='explain', topic=t,
+                node=sorted([a,b]).index([a,b][i])) for i,t in enumerate(data['segments'])])
+        return Findings(relations=[dict(source=0, target=1, relation='analogy', origin='inferred',
+                        conditions='无耗散', rationale='可作速度和电流的对照')])
+
+    def context():
+        with SessionLocal() as db:
+            chat = ChatService(db, ws, owner, SimpleNamespace(available=True, provider_id='test', remote_capability=False))
+            return chat._authorized_context([b], [], '为什么电流最大？'), chat.document_source_results
+
+    monkeypatch.setattr('app.services.knowledge_discovery.generate', model)
+    prefix = '/api/v1/graphs/knowledge/scans'
+    start = client.post(prefix, headers=headers, json={'file_ids':[file_id], 'graph_id':graph_id})
+    assert start.status_code == 201, start.text
+    path = prefix + '/' + start.json()['id']
+    for cursor in range(2):
+        response = client.post(f'{path}/advance?cursor={cursor}', headers=headers)
+        assert response.status_code == 200, response.text
+    assert response.json()['complete']
+    response = client.post(path + '/proposal', headers=headers)
+    assert response.status_code == 200, response.text
+    target = response.json()
+    session = '/api/v1/sessions/' + target['session_id']
+    draft = session + '/graph-change-sets/' + target['id']
+    view = client.get(draft + '/review', headers=headers)
+    assert view.status_code == 200 and len(view.json()['rows'][0]['sources']) == 2, view.text
+    assert '无耗散' not in context()[0]
+    edit = client.patch(draft + '/review', headers=headers, json={'version':1, 'action':'edit', 'conditions':'理想无耗散'})
+    assert edit.status_code == 200 and edit.json()['version'] == 2, edit.text
+    assert edit.json()['can_undo'] and not edit.json()['can_redo']
+    before = client.patch(draft + '/review', headers=headers, json={'version':2, 'action':'undo'})
+    assert before.status_code == 200 and before.json()['rows'][0]['change']['conditions'] == '无耗散', before.text
+    assert before.json()['rows'][0]['change']['origin'] == 'inferred' and before.json()['can_redo']
+    assert client.patch(draft + '/review', headers=headers, json={'version':2, 'action':'redo'}).status_code == 409
+    after = client.patch(draft + '/review', headers=headers, json={'version':3, 'action':'redo'})
+    assert after.status_code == 200 and after.json()['rows'][0]['change']['origin'] == 'user', after.text
+    assert after.json()['rows'][0]['change']['conditions'] == '理想无耗散' and not after.json()['can_redo']
+    for suffix in ('', '?version=1'):
+        assert client.post(draft + '/confirm' + suffix, headers=headers).status_code == 409
+    confirm = client.post(draft + '/confirm?version=4', headers=headers)
+    assert confirm.status_code == 200 and confirm.json()['status'] == 'confirmed', confirm.text
+    node = f'/api/v1/graphs/{graph_id}/nodes/{b}/relations'
+    revision = confirm.json()['confirmed_revision']
+    undo = client.post(draft + f'/undo?revision={revision}', headers=headers)
+    assert undo.status_code == 200 and undo.json()['status'] == 'undone', undo.text
+    assert not client.get(node, headers=headers).json()
+    review = client.get(draft + '/review', headers=headers).json()
+    assert review['current_revision'] == revision + 1 and review['can_redo'] and not review['can_undo']
+    assert client.post(draft + '/redo', headers=headers).status_code == 422
+    assert client.post(draft + f'/redo?revision={revision}', headers=headers).status_code == 409
+    other_token, other_workspace, _, _ = register_user()
+    redo_url = draft + f'/redo?revision={revision + 1}'
+    assert client.post(redo_url, headers=auth_headers(other_token, other_workspace)).status_code == 404
+    redone = client.post(redo_url, headers=headers)
+    assert redone.status_code == 200 and redone.json()['confirmed_revision'] == revision + 2, redone.text
+    assert client.post(redo_url, headers=headers).status_code == 409
+    assert client.get(draft + '/review', headers=headers).json()['can_undo']
+    impact = client.get(session + '/delete-impact', headers=headers).json()
+    deleted = client.post(session + '/delete', headers=headers, json={'confirmation_text':impact['confirmation_text']})
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(node, headers=headers).json()[0]['conditions'] == '理想无耗散'
+    prompt, sources = context()
+    assert '理想无耗散' in prompt and len(sources) == 2
+    with SessionLocal() as db:
+        db.get(FileRecord, file_id).active_revision_id = 'replacement'
+        db.commit()
+    judgement = client.get(node, headers=headers).json()[0]
+    assert judgement['stale'] and not judgement['sources'] and not judgement['conditions']
+    prompt, sources = context()
+    assert '理想无耗散' not in prompt and not sources
+
+
 def test_goal_confirm_and_planning(client, register_user, auth_headers):
     """目标确认 + 规划 PATCH（不依赖模型）。"""
     token, ws, _, _ = register_user()

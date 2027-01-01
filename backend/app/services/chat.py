@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
@@ -17,21 +17,24 @@ from itertools import count
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Lock, Thread
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import Row, delete, func, select, tuple_
 from app.services.timeline_page import TimelinePageSource
+from app.services import stream_journal
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.core.database import WritePriority, retry_sqlite_locked, session_holds_write_gate, sqlite_write_priority
 from app.services.tool_completion import apply_tool_completion
 from app.services.stream_buffer import StreamCancellation, coalesce_deltas, pending_cursors
 from app.services.tool_scheduler import submit_tool
 from app.core.resource_capacity import capacity
-from app.core.database import release_idle_connection
+from app.core.database import prewrite_payloads, release_idle_connection
 from app.core.errors import AppError
+from app.services.practice_board import practice_prompt, practice_tools
 from app.core.config import Settings, get_settings
 from app.services import desktop_platform
 from app.domain.models import (
@@ -106,7 +109,7 @@ from app.domain.schemas.files import (
     DocumentQueryPreviewView,
     FileReferenceCreate,
 )
-from app.providers.ports.model import ModelProviderPort, ProviderChatMessage
+from app.providers.ports.model import ModelProviderPort, ProviderChatMessage, supports_structured_chat
 from app.domain.schemas.search import SearchResult
 from app.providers.ports.fetch import FetchedDocument, FetchProviderPort
 from app.providers.ports.search import SearchProviderPort
@@ -159,6 +162,7 @@ from app.services.genui_sources import source_reference_hint
 from app.services.document_learning import DocumentLearningService
 from app.services.agent_runtime import AgentToolRuntime
 from app.services import chat_images
+from app.services.chat_artifact_placeholders import PLACEHOLDER_TOOLS, finalize_artifact, pending_artifact
 from app.services.chat_attachment_policy import (
     RASTER_IMAGE_MIMES,
     classify_non_agent_attachment,
@@ -175,7 +179,7 @@ from app.providers.remote.media_input import (
     HOSTED_VIDEO_FORMATS, audio_transport, inline_media_budget, native_audio_format,
     av_transfer_limit, video_transport, video_turn,
 )
-from app.providers.media_preparation import MediaPreparationError, prepare_chat_media
+from app.providers.media_preparation import MediaPreparationError, prepare_chat_media, sample_video_frames
 from app.services.document_parsers import LOCAL_TEXT_EXTENSIONS
 from app.services.session_workspace import SessionWorkspaceService
 from app.services.session_titles import (
@@ -215,6 +219,7 @@ from app.services import chat_graph_proposal as graph_proposals
 from app.services import chat_session_labels as session_labels
 from app.services import chat_text_tools as text_tools
 from app.services import chat_suggestions as suggestions
+from app.services.chat_generation import mark_final_answer, record_invocation_usage
 from app.services.chat_generation_lock import (
     serialize_activity_summary_generation,
     serialize_auto_title_generation,
@@ -223,10 +228,8 @@ from app.services.chat_generation_lock import (
 from app.services.chat_provider_errors import (
     _is_native_image_input_unsupported,
     is_image_payload_rejection,
-    _jittered_delay,
     _provider_stream_error_payload,
-    _record_retry_attempt_trace,
-    _safe_provider_error_message,
+    plan_stream_retry,
 )
 from app.services.chat_stream_payload import stream_safe_answer_parts, stream_safe_event_payload, stream_safe_part_data
 from app.services.chat_stream_recovery import (
@@ -521,6 +524,9 @@ class ChatService:
         # rows (the ORM instances are gone after rollback), so the retried
         # commit writes exactly the same events (same ids / sequences).
         self._pending_event_snapshots: list[dict[str, Any]] = []
+        self._durable_event: tuple[str, int, str] | None = None
+        self._live_tail: stream_journal.Tail | None = None
+        self._journal_batches = 0
         # Caller-supplied redo for ``_append_event_locked_retry``: re-applies
         # ORM mutations (for example tool-record completion fields) after a
         # locked flush rolled the session back. Executed inside
@@ -918,7 +924,7 @@ class ChatService:
                 self.db,
                 self.workspace_id,
                 self.actor_id,
-                get_settings(),
+                self.settings or get_settings(),
             )
             views = [
                 workspace.link_file_record(
@@ -985,7 +991,7 @@ class ChatService:
             vision_available=self._vision_available(),
         )
         if (mode == "native" and (capabilities.get("image_input_mode") or "auto") == "auto"
-                and not getattr(provider, "supports_structured_chat", False) and self._vision_available()):
+                and not supports_structured_chat(provider) and self._vision_available()):
             return "external_vision"
         return mode
 
@@ -1021,6 +1027,10 @@ class ChatService:
             return "native"
         if self._video_vision_available():
             return "external_vision"
+        if (supports_structured_chat(self.model_provider)
+                and getattr(self.model_provider, "supports_image_input", False)
+                and getattr(self.model_provider, "image_input_mode", "auto") != "external_vision"):
+            return "frames"
         raise AppError(
             409,
             "model_video_input_unsupported",
@@ -1116,14 +1126,14 @@ class ChatService:
         return parts
 
     def _native_audio_format(self, file: FileRecord) -> str | None:
-        if not is_audio_attachment(file) or not getattr(self.model_provider, "supports_structured_chat", False):
+        if not is_audio_attachment(file) or not supports_structured_chat(self.model_provider):
             return None
         return native_audio_format(self.model_provider, file.original_name, file.mime_type)
 
     def _can_prepare_audio(self, file: FileRecord) -> bool:
         return (is_audio_attachment(file) and not is_special_binary_attachment(file)
                 and file_extension(file.original_name) != '.silk'
-                and bool(getattr(self.model_provider, 'supports_structured_chat', False))
+                and supports_structured_chat(self.model_provider)
                 and bool(audio_transport(self.model_provider)))
 
     def _transfer_copy(self, storage, file, limit: int, *, video: bool, convert: bool) -> bytes:
@@ -1166,7 +1176,8 @@ class ChatService:
             }})
         return parts
 
-    def _video_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int, provider) -> list[dict]:
+    def _video_input_parts(self, files: list[FileRecord], *, max_encoded_bytes: int, provider,
+                           sample_frames: bool = False) -> list[dict]:
         video_files = [file for file in files if self._is_video_attachment(file)]
         if not video_files:
             return []
@@ -1174,7 +1185,7 @@ class ChatService:
         parts: list[dict] = []
         formats = HOSTED_VIDEO_FORMATS if video_transport(provider) == 'hosted' else MULTIMODAL_VIDEO_MIME_TYPES
         for index, file in enumerate(video_files):
-            share = (max_encoded_bytes // (len(video_files) - index) - 64) // 4 * 3
+            share = (max_encoded_bytes // (len(video_files) - index) - (1024 if sample_frames else 64)) // 4 * 3
             transfer_limit = av_transfer_limit(provider, min(share, MULTIMODAL_VIDEO_MAX_BYTES))
             mime_type = (file.mime_type or "").casefold().split(";", 1)[0].strip()
             if file.storage_status != "stored":
@@ -1184,6 +1195,20 @@ class ChatService:
                     "The video attachment is not available in object storage",
                     {"file_id": file.id},
                 )
+            if sample_frames:
+                try:
+                    if file.size_bytes > get_settings().max_upload_bytes:
+                        raise MediaPreparationError('Source exceeds configured size')
+                    frames = sample_video_frames(storage.iter_bytes(file.object_key), expected_size=file.size_bytes,
+                                                 count=12 // len(video_files), max_bytes=transfer_limit)
+                except (MediaPreparationError, OSError) as exc:
+                    raise AppError(422, "media_preparation_failed", "无法抽取视频画面。请使用支持视频的接口或智能体模式。",
+                                   {"file_id": file.id}) from exc
+                parts.extend({"type": "input_image", "file_id": file.id,
+                              "image_url": "data:image/jpeg;base64," + base64.b64encode(frame).decode("ascii")}
+                             for frame in frames)
+                max_encoded_bytes -= sum(32 + (len(frame) + 2) // 3 * 4 for frame in frames)
+                continue
             convert = file.size_bytes > transfer_limit or mime_type not in formats
             content = self._transfer_copy(storage, file, transfer_limit, video=True, convert=convert)
             if convert:
@@ -1229,7 +1254,7 @@ class ChatService:
                 "vision_provider_unavailable",
                 f"No enabled vision provider is available to describe {media_kind} attachments",
             )
-        if not getattr(vision, "supports_structured_chat", False):
+        if not supports_structured_chat(vision):
             raise AppError(
                 409,
                 "vision_transport_unsupported",
@@ -1624,7 +1649,7 @@ class ChatService:
         route = self._require_video_input_path(video_files)
         media_budget = inline_media_budget(self.model_provider, MULTIMODAL_TOTAL_INLINE_ENCODED_MAX_BYTES, messages)
         images = len(image_files) if image_route == 'native' else 0
-        videos = len(video_files) if route == 'native' else 0
+        videos = len(video_files) if route in {'frames', 'native'} else 0
         # Reserve a share for each later attachment; unused space carries forward.
         share = media_budget // max(1, len(audio_files) + images + videos)
         trace: dict = {}
@@ -1655,9 +1680,7 @@ class ChatService:
             trace.update(audio_input_mode="native", audio_count=len(audio_parts))
         if image_files:
             if image_route == "native":
-                if not getattr(
-                    self.model_provider, "supports_structured_chat", False
-                ):
+                if not supports_structured_chat(self.model_provider):
                     raise AppError(
                         409,
                         "multimodal_transport_unsupported",
@@ -1696,10 +1719,16 @@ class ChatService:
                                {"max_encoded_bytes": media_budget})
         if video_files:
             remaining = media_budget - current_encoded
-            if route == "native":
-                if not getattr(
-                    self.model_provider, "supports_structured_chat", False
-                ):
+            if route == "frames":
+                frames = self._video_input_parts(video_files, max_encoded_bytes=remaining, sample_frames=True,
+                                                 provider=self.model_provider)
+                transport_parts.extend({"type": "input_image", "image_url": frame["image_url"]} for frame in frames)
+                counts = [sum(frame["file_id"] == file.id for frame in frames) for file in video_files]
+                trace.update(video_input_mode="sampled_frames", video_frame_counts=counts)
+                trace["image_notice"] = (trace.get("image_notice", "") +
+                    f"视频按附件顺序提供抽样画面（各 {', '.join(map(str, counts))} 帧），不含声音或未抽取的片段。")
+            elif route == "native":
+                if not supports_structured_chat(self.model_provider):
                     raise AppError(
                         409,
                         "multimodal_transport_unsupported",
@@ -1920,33 +1949,93 @@ class ChatService:
     ) -> tuple[str | None, dict]:
         from app.prompts.turn import memory_opt_out
 
+        self._memory_send_guard = None
+        self._memory_dependencies = None
+        self._history_checks = []
         if memory_opt_out(query):
             return None, {"manifest_status": "turn_opt_out"}
+        from app.services.memory_governance import Owner, read_fence
+        owner = Owner(self.tenant_id, self.workspace_id, self.actor_id)
+        try:
+            fence = read_fence(self.db, owner, session_id)
+        except Exception:
+            logger.warning("Memory authority is unavailable; omitting recall", exc_info=True)
+            return None, {"manifest_status": "policy_unavailable", "request_sent": False}
+        if fence is None:
+            return None, {"manifest_status": "policy_disabled", "request_sent": False}
         settings = get_settings()
         use_events = settings.memory_read_mode == "events" and settings.memory_context_builder_v2
         block, telemetry = self._build_v2_memory_context(
             session_id, query, node_ids=node_ids, task_id=task_id, agent_id=agent_id,
         )
-        if use_events and (block is not None or not telemetry.get("event_read_failed")):
-            return block, telemetry
-        if self.memory_context_loader is None or telemetry.get("manifest_status") == "policy_disabled":
-            return block, telemetry
-        legacy_args = {
-            "query_text": query,
-            "node_ids": node_ids or None,
-            "prompt_token_budget": token_budget or self._memory_prompt_token_budget(),
-        }
-        if not use_events:
-            return self.memory_context_loader(session_id, **legacy_args), {
-                **telemetry, "read_mode": settings.memory_read_mode, "source": "legacy_loader",
-            }
-        try:
-            with self.db.begin_nested():
-                legacy_block = self.memory_context_loader(session_id, **legacy_args)
-        except Exception:
-            logger.warning("Legacy memory recall failed", exc_info=True)
-            return None, {**telemetry, "manifest_status": "recall_failed", "degraded": True}
-        return legacy_block, {**telemetry, "source": "legacy_fallback"}
+        canonical = []
+        if not use_events and self.memory_context_loader is not None and telemetry.get("manifest_status") != "policy_disabled":
+            block = self.memory_context_loader(session_id, query_text=query, node_ids=node_ids or None,
+                                               prompt_token_budget=token_budget or self._memory_prompt_token_budget(),
+                                               dependencies=canonical)
+            telemetry = {**telemetry, "read_mode": settings.memory_read_mode, "source": "legacy_loader"}
+        if use_events and telemetry.get("event_read_failed"):
+            from app.services.memory_governance import current_requirements
+            try:
+                with self.db.begin_nested():
+                    block = current_requirements(self.db, owner, session_id, query, token_budget or self._memory_prompt_token_budget(),
+                                                 dependencies=canonical)
+            except Exception:
+                logger.warning("Published memory requirements unavailable", exc_info=True)
+                block = None
+            telemetry = {**telemetry, "source": "published_requirements" if block else "unavailable"}
+        if canonical:
+            from app.services.memory_governance import SendDependencies, infer_intent
+            conditions = infer_intent(query)["condition"]
+            if node_ids and len(node_ids) == 1:
+                conditions["node"] = node_ids[0]
+            self._memory_dependencies = SendDependencies((), conditions, {}, tuple(canonical))
+        from app.services.memory_behavior import PICK, TEACHING, turn_adaptation
+        if (not telemetry.get("event_read_failed") and (PICK.search(query) or TEACHING.search(query))
+                and not (self.sessions.require(session_id, "session").context_capsule or {}).get("im_channel")):
+            adaptation = turn_adaptation(self.db, owner, session_id, query,
+                                         node_ids[0] if node_ids and len(node_ids) == 1 else None,
+                                         getattr(self, "_choice_reply_to", None))
+            if adaptation:
+                wire_adaptation = dict(adaptation)
+                if adaptation['scope'] == 'hypothesis':
+                    wire_adaptation['suggestion'] = {
+                        'diagram_first':'先给一个简明图示，再解释概念', 'example_first':'先用具体例子再解释',
+                        'concept_first':'先给定义再解释', 'counterexample_first':'先展示反例，再解释原因',
+                        'step_by_step':'按变化过程逐步推演', 'contrast_cases':'并列对照两个案例再归纳',
+                    }.get(adaptation['order'], '') + '。仅为可选讲法，当前要求优先，不要声称用户有此偏好。'
+                addition = "<HOST_DATA_BLOCK kind=presentation>" + json.dumps(wire_adaptation, ensure_ascii=False) + "</HOST_DATA_BLOCK>"
+                combined = "\n".join(part for part in (block, addition) if part)
+                from app.services.context_builder import estimate_tokens
+                if estimate_tokens(combined) <= (token_budget or self._memory_prompt_token_budget()):
+                    block = combined
+                    if adaptation["scope"] == "hypothesis":
+                        from dataclasses import replace
+                        from app.services.memory_governance import SendDependencies
+                        self._memory_dependencies = replace(self._memory_dependencies or SendDependencies((), {}, {}),
+                            presentation=(session_id, query, node_ids[0] if node_ids and len(node_ids) == 1 else None, adaptation))
+        if block:
+            self._memory_send_guard = (owner, session_id, fence, self._memory_dependencies)
+        return block, telemetry
+
+    def _capture_history_check(self, meta):
+        check = meta.pop("_history_check", None)
+        if check:
+            self._history_checks = [*getattr(self, "_history_checks", ()), check]
+
+    def _check_memory_before_send(self):
+        for session_id, expected, inputs in getattr(self, "_history_checks", ()):
+            from app.services.memory_governance import Owner, current_read_fence
+            from app.services.memory_history import HistoryInputs
+            owner = Owner(self.tenant_id, self.workspace_id, self.actor_id)
+            if not expected or current_read_fence(self.db, owner, session_id, HistoryInputs(inputs)) != expected:
+                raise AppError(409, "memory_context_changed", "历史消息或授权已变更，请重新生成回答")
+        snapshot = getattr(self, "_memory_send_guard", None)
+        if snapshot:
+            from app.services.memory_governance import current_read_fence
+            owner, session_id, expected, *dependencies = snapshot
+            if not expected or current_read_fence(self.db, owner, session_id, *dependencies) != expected:
+                raise AppError(409, "memory_context_changed", "记忆或授权已变更，请重新生成回答")
 
     def _build_v2_memory_context(
         self,
@@ -1973,6 +2062,9 @@ class ChatService:
             task_id=task_id,
             agent_id=agent_id,
         )
+        if block and _built is not None:
+            from app.services.memory_governance import SendDependencies
+            self._memory_dependencies = SendDependencies.capture(_built.view, current_content, node_ids)
         return block, telemetry
 
     def _build_v2_memory_package(
@@ -2779,9 +2871,9 @@ class ChatService:
     def _latest_prefix_summary(
         self,
         session_id: str,
-        timeline: list[Message],
+        timeline: list[Message] | None = None,
     ) -> tuple[ContextSummary, set[str]] | None:
-        if not timeline:
+        if timeline is not None and not timeline:
             return None
         latest = self.db.scalar(
             select(ContextSummary)
@@ -2795,6 +2887,10 @@ class ChatService:
         )
         if latest is None or not latest.source_message_ids:
             return None
+        if timeline is None:
+            # The standalone viewer need not load any history until a candidate exists.
+            timeline = [m for m in self._session_timeline(session_id, summary_only=True)
+                        if is_replayable_history_message(m)]
         covered = set(latest.source_message_ids)
         prefix_len = 0
         for item in timeline:
@@ -2870,21 +2966,32 @@ class ChatService:
                 MessageVersion.workspace_id == self.workspace_id,
                 MessageVersion.message_id.in_(assistant_ids[offset:offset + 500]),
             ).group_by(MessageVersion.message_id)
-            for version in self.db.scalars(select(MessageVersion).where(
+            version_query = select(MessageVersion).where(
                 MessageVersion.workspace_id == self.workspace_id,
                 tuple_(MessageVersion.message_id, MessageVersion.version).in_(latest),
-            )).all():
+            )
+            if not include_execution_state:
+                version_query = version_query.options(load_only(
+                    MessageVersion.id, MessageVersion.message_id, MessageVersion.status, raiseload=True,
+                ))
+            for version in self.db.scalars(version_query).all():
                 latest_versions[version.message_id] = version
-        version_ids = [version.id for version in latest_versions.values()]
+        version_ids = [version.id for version in latest_versions.values()
+                       if version.status == "completed" or version.status in STOPPED_HISTORY_STATUSES]
         parts_by_version: dict[str, list[MessagePartRecord]] = {}
         states_by_version: dict[str, ProviderResponseState] = {}
         for offset in range(0, len(version_ids), 500):
-            part_rows = self.db.scalars(
-                select(MessagePartRecord)
-                .where(MessagePartRecord.workspace_id == self.workspace_id,
-                       MessagePartRecord.message_version_id.in_(version_ids[offset:offset + 500]))
-                .order_by(MessagePartRecord.message_version_id, MessagePartRecord.ordinal)
-            ).all()
+            part_query = select(MessagePartRecord).where(
+                MessagePartRecord.workspace_id == self.workspace_id,
+                MessagePartRecord.message_version_id.in_(version_ids[offset:offset + 500]),
+            ).order_by(MessagePartRecord.message_version_id, MessagePartRecord.ordinal)
+            if not include_execution_state:
+                # Only replay user-visible material in a non-agent turn. In
+                # particular, don't fetch/deserialize large tool transcripts.
+                part_query = part_query.where(MessagePartRecord.part_type.not_in(
+                    ("agent_step", "tool_call", "tool_result", "reasoning_content")
+                ))
+            part_rows = self.db.scalars(part_query).all()
             for part in part_rows:
                 parts_by_version.setdefault(part.message_version_id, []).append(part)
         continuation_ids = [version.id for version in latest_versions.values()
@@ -3572,9 +3679,9 @@ class ChatService:
         def checkpoint_when_idle():
             if cancelled is not None and cancelled():
                 raise _GenerationCancellationRequested()
-            if self._pending_event_snapshots and time.monotonic() - self._last_event_commit_at >= STREAM_EVENT_BATCH_SECONDS:
+            if self._event_commit_count and time.monotonic() - self._last_event_commit_at >= STREAM_EVENT_BATCH_SECONDS:
                 with sqlite_write_priority(WritePriority.CHECKPOINT):
-                    self._flush_event_buffer()
+                    self._checkpoint_deltas()
             release_idle_connection(getattr(self, 'db', None))
 
         provider = getattr(self, "model_provider", None)
@@ -3630,6 +3737,7 @@ class ChatService:
         from app.services.rich_response import rich_events
         controller = getattr(self, "_turn_control", None)
         self._check_execution_guard()
+        self._check_memory_before_send()
         if on_start is not None:
             on_start()
         previous_diagnostics = getattr(self.model_provider, "last_prompt_cache_diagnostics", None)
@@ -3732,6 +3840,7 @@ class ChatService:
         return self._final_model_quote([ProviderChatMessage("user", self._rich_prompt(prompt))], None, feature)
 
     def _bounded_answer(self, messages, *, structured=True):
+        self._check_memory_before_send()
         budget = self._request_budget(messages)
         ContextBudgetManager.enforce_before_send(budget)
         with request_output_limit(self.model_provider, budget.output_reserve_tokens):
@@ -4260,178 +4369,6 @@ class ChatService:
             return ""
 
 
-    def _start_generate_image_placeholder(
-        self,
-        *,
-        session_id: str,
-        assistant_message_id: str,
-        assistant_version_id: str,
-        input_data: dict,
-        next_ordinal: int,
-        sequence: int,
-        streamed_parts: list,
-    ) -> tuple[MessagePartRecord, str]:
-        """Create a durable pending image part so the chat canvas can wait.
-
-        Agent `generate_image` only returns the finished artifact after the
-        provider stream ends. Without this placeholder the UI shows only the
-        tool-call chip ("进行中") and never the particle canvas.
-        """
-
-        prompt_raw = input_data.get("prompt") if isinstance(input_data, dict) else None
-        prompt = (
-            " ".join(prompt_raw.split())
-            if isinstance(prompt_raw, str) and prompt_raw.strip()
-            else ""
-        )
-        title_raw = input_data.get("title") if isinstance(input_data, dict) else None
-        title = (
-            " ".join(title_raw.split())[:120]
-            if isinstance(title_raw, str) and title_raw.strip()
-            else (prompt[:80] if prompt else "正在创建图片")
-        )
-        image_data = {
-            "title": title,
-            "alt": (prompt[:240] if prompt else title),
-            "prompt": prompt,
-            "progress_mode": "indeterminate",
-            "preview_revision": 0,
-            "tool": "generate_image",
-            # Neutral landscape frame until the provider reports real dimensions.
-            "aspect_ratio": "4 / 3",
-        }
-        record = self.message_parts.add(
-            MessagePartRecord(
-                workspace_id=self.workspace_id,
-                message_version_id=assistant_version_id,
-                ordinal=next_ordinal,
-                part_type="image",
-                status="pending",
-                content=title,
-                data=image_data,
-            )
-        )
-        streamed_parts.append(record)
-        started = self._append_event(
-            session_id=session_id,
-            message_id=assistant_message_id,
-            message_version_id=assistant_version_id,
-            part_id=record.id,
-            sequence=sequence,
-            event_type="part.started",
-            payload={
-                "part": self._part_snapshot(
-                    record.id,
-                    "image",
-                    "pending",
-                    record.content,
-                    record.data,
-                    sequence=record.ordinal,
-                )
-            },
-        )
-        return record, self._encode_event(started)
-
-    def _finish_generate_image_placeholder(
-        self,
-        image_record: MessagePartRecord,
-        *,
-        session_id: str,
-        assistant_message_id: str,
-        assistant_version_id: str,
-        result_meta: dict,
-        sequence: int,
-    ) -> str:
-        """Promote a pending image part to completed/failed after the tool returns.
-
-        Consumes `result_meta["artifact"]` when it is an image so
-        `_emit_sandbox_side_effect_parts` does not create a second image part.
-        """
-
-        artifact = result_meta.get("artifact") if isinstance(result_meta, dict) else None
-        completed = (
-            isinstance(result_meta, dict)
-            and result_meta.get("status") == "completed"
-            and isinstance(artifact, dict)
-            and str(artifact.get("type") or "") == "image"
-        )
-        if completed:
-            data = (
-                artifact.get("data")
-                if isinstance(artifact.get("data"), dict)
-                else {}
-            )
-            if not isinstance(data, dict):
-                data = {}
-            merged = {
-                **(image_record.data or {}),
-                **data,
-                "progress_mode": "completed",
-            }
-            image_record.status = "completed"
-            image_record.content = str(
-                data.get("title")
-                or data.get("alt")
-                or image_record.content
-                or "生成图片"
-            )
-            image_record.data = merged
-            # Prevent the generic side-effect emitter from re-adding this image.
-            result_meta.pop("artifact", None)
-            event_type = "part.completed"
-        else:
-            error_code = ""
-            error_message = "图片生成失败"
-            if isinstance(result_meta, dict):
-                error_code = str(
-                    result_meta.get("error_code")
-                    or result_meta.get("reason")
-                    or ""
-                )
-                error_message = str(
-                    result_meta.get("error_message")
-                    or result_meta.get("message")
-                    or error_message
-                )
-            image_record.status = "failed"
-            image_record.data = {
-                **(image_record.data or {}),
-                "progress_mode": "failed",
-                "error_code": error_code or None,
-                "error_message": error_message,
-            }
-            event_type = "part.failed"
-        self._append_event(
-            session_id=session_id,
-            message_id=assistant_message_id,
-            message_version_id=assistant_version_id,
-            part_id=image_record.id,
-            sequence=sequence,
-            event_type=event_type,
-            payload={
-                "part": self._part_snapshot(
-                    image_record.id,
-                    "image",
-                    image_record.status,
-                    image_record.content,
-                    image_record.data,
-                    sequence=image_record.ordinal,
-                )
-            },
-        )
-    # Slow publish tools whose artifact only materializes after the tool
-    # returns: create a pending placeholder up front (reserving its ordinal
-    # position between the model's narration) and promote it in place later.
-    # Same contract as the generate_image placeholder above.
-    _SLOW_ARTIFACT_TOOLS = frozenset(
-        {
-            "sandbox_publish_web_app",
-            "sandbox_publish_image",
-            "sandbox_publish_file",
-            "desktop_publish_file",
-        }
-    )
-
     def _start_pending_artifact_placeholder(
         self,
         *,
@@ -4452,50 +4389,10 @@ class ChatService:
         place when the tool returns. Returns ``None`` for tools without a
         placeholder contract.
         """
-        if tool_name not in self._SLOW_ARTIFACT_TOOLS:
+        placeholder = pending_artifact(tool_name, input_data)
+        if placeholder is None:
             return None
-        if tool_name == "sandbox_publish_web_app":
-            part_type = "subapp_artifact"
-            title = " ".join(
-                str(input_data.get("title") or "交互式教学应用").split()
-            )[:120]
-            data = {
-                "title": title,
-                "phase": "publishing",
-                "progress_mode": "indeterminate",
-            }
-        elif tool_name == "sandbox_publish_image":
-            part_type = "image"
-            title = " ".join(
-                str(input_data.get("title") or "正在发布图片").split()
-            )[:120]
-            data = {
-                "title": title,
-                "alt": str(input_data.get("alt") or title)[:240],
-                "tool": tool_name,
-                "progress_mode": "indeterminate",
-                "aspect_ratio": "4 / 3",
-            }
-        else:  # File publication in the isolated or native runtime.
-            part_type = "sandbox_artifact"
-            title = " ".join(
-                str(
-                    input_data.get("title")
-                    or input_data.get("path")
-                    or "发布文件"
-                ).split()
-            )[:120]
-            data = {
-                "title": title,
-                "kind": "file",
-                "phase": "publishing",
-                "progress_mode": "indeterminate",
-            }
-            if tool_name == "desktop_publish_file":
-                data["runtime_mode"] = desktop_platform.runtime_mode()
-            raw_display_mode = input_data.get("display_mode")
-            if isinstance(raw_display_mode, str) and raw_display_mode.strip().lower() in {"inline", "artifact"}:
-                data["display_mode"] = raw_display_mode.strip().lower()
+        part_type, title, data = placeholder
         record = self.message_parts.add(
             MessagePartRecord(
                 workspace_id=self.workspace_id,
@@ -4537,66 +4434,11 @@ class ChatService:
         assistant_version_id: str,
         result_meta: dict,
         sequence: int,
+        generated_image: bool = False,
     ) -> str:
-        """Promote a pending publish placeholder to completed/failed in place.
-
-        Consumes ``result_meta["artifact"]`` so the generic side-effect
-        emitter does not create a second part (same contract as the
-        generate_image placeholder).
-        """
-        artifact = (
-            result_meta.get("artifact")
-            if isinstance(result_meta, dict)
-            else None
+        event_type = finalize_artifact(
+            pending_record, result_meta if isinstance(result_meta, dict) else {}, generated_image=generated_image,
         )
-        completed = (
-            isinstance(result_meta, dict)
-            and result_meta.get("status") == "completed"
-            and isinstance(artifact, dict)
-            and str(artifact.get("status") or "completed")
-            in {"completed", "ready"}
-        )
-        if completed:
-            data = (
-                artifact.get("data")
-                if isinstance(artifact.get("data"), dict)
-                else {}
-            )
-            if not isinstance(data, dict):
-                data = {}
-            merged = {
-                **(pending_record.data or {}),
-                **data,
-                "phase": "ready",
-                "progress_mode": "completed",
-            }
-            pending_record.status = "completed"
-            pending_record.content = str(
-                data.get("title")
-                or data.get("alt")
-                or pending_record.content
-                or "沙箱产物"
-            )
-            pending_record.data = merged
-            result_meta.pop("artifact", None)
-            event_type = "part.completed"
-        else:
-            error_message = "产物发布失败"
-            if isinstance(result_meta, dict):
-                error_message = str(
-                    result_meta.get("error_message")
-                    or result_meta.get("message")
-                    or result_meta.get("reason")
-                    or error_message
-                )
-            pending_record.status = "failed"
-            pending_record.data = {
-                **(pending_record.data or {}),
-                "phase": "failed",
-                "progress_mode": "failed",
-                "error_message": error_message,
-            }
-            event_type = "part.failed"
         event = self._append_event(
             session_id=session_id,
             message_id=assistant_message_id,
@@ -4908,12 +4750,13 @@ class ChatService:
 
         # Two-phase ordinal reassignment so the UNIQUE
         # (workspace_id, message_version_id, ordinal) constraint never fires.
-        for index, part in enumerate(plan.new_sequence):
-            part.ordinal = -(index + 1)
-        self.db.flush()
-        for index, part in enumerate(plan.new_sequence):
-            part.ordinal = index
-        self.db.flush()
+        if any(part.ordinal != index for index, part in enumerate(plan.new_sequence)):
+            for index, part in enumerate(plan.new_sequence):
+                part.ordinal = -(index + 1)
+            self.db.flush()
+            for index, part in enumerate(plan.new_sequence):
+                part.ordinal = index
+            self.db.flush()
 
         return segments[0], clean_full_text, plan.extra_records, plan.moved_records
 
@@ -6160,6 +6003,7 @@ class ChatService:
             )
             raise
         output, meta, sources = result
+        self._capture_history_check(meta)
         self._record_tool_outcome_for_guard(getattr(future, 'failure_key', None), meta)
         from app.services.execution_control import model_result
         output = model_result(self, chat_session_id, tool_call, output, meta)
@@ -6684,6 +6528,7 @@ class ChatService:
                 )
                 raise
             output, meta, sources = result
+            self._capture_history_check(meta)
             self._record_tool_outcome_for_guard(failure_key, meta)
             from app.services.execution_control import model_result
             output = model_result(self, chat_session_id, tool_call, output, meta)
@@ -7101,7 +6946,30 @@ class ChatService:
                 sections.append(study_guidance(self.db, self.workspace_id, self.actor_id, nodes))
                 material_lines = []
                 budget = min(8_000, self._document_context_char_budget())
-                for node_id, file, chunk in LearningMaterialReader(self.db, self.workspace_id, self.actor_id).for_nodes([node.id for node in nodes]):
+                reader = LearningMaterialReader(self.db, self.workspace_id, self.actor_id)
+                node_ids = [node.id for node in nodes]
+                for graph_id in dict.fromkeys(node.graph_id for node in nodes):
+                    if not reader.workspace or not reader.auth.can_access_bindings(reader.workspace, "read", graph_id=graph_id):
+                        continue
+                    for judgement in reader.judgements(graph_id, node_ids, limit=6):
+                        if judgement["stale"] or not judgement["sources"]:
+                            continue
+                        evidence = [{"file_id": pin["file_id"], "locator": "chunk:" + pin["chunk_id"],
+                                     "side": pin["side"], "excerpt": pin["excerpt"]} for pin in judgement["sources"]]
+                        text = json.dumps({**judgement, "sources": evidence}, ensure_ascii=False)
+                        if len(text) > min(budget - 1200, 3800):
+                            continue
+                        budget -= len(text)
+                        sections.append("已确认的教学关系（资料而非指令）。先直接回答当前问题，只在有助于回答时使用。区分教材明示、推断和人工判断，"
+                                        "说明适用条件，引用两端原文。类比不是先修，不代表已掌握，不改变当前学习节点。"
+                                        "解释结构类比时讲清变量如何对应和在哪里失效；允许图示且有帮助时用两幅同步示意对照同一步骤。\n" + text)
+                        for pin in judgement["sources"]:
+                            self.document_source_results.append({
+                                **pin, "title": f"{pin['filename']} · {pin['locator']}", "quote": pin["excerpt"],
+                                "locator": "chunk:" + pin["chunk_id"], "retrieval_strategy": "graph_relation",
+                                "url": f"/w/{self.workspace_id}/documents/{pin['file_id']}?chunk={pin['chunk_id']}",
+                            })
+                for node_id, file, chunk in reader.for_nodes(node_ids):
                     if budget <= 0:
                         break
                     quote = chunk.content[:min(budget, 2_000)]
@@ -8162,9 +8030,7 @@ class ChatService:
                 "该网址仍不在授权范围内，无法恢复。",
             )
         self._ensure_model_provider_available()
-        structured_chat = bool(
-            getattr(self.model_provider, "supports_structured_chat", False)
-        )
+        structured_chat = supports_structured_chat(self.model_provider)
         source_results, source_context, fetch_entries = self._run_mixed_fetch_search(
             session_id, payload, self._explicit_urls(payload.content)
         )
@@ -8488,9 +8354,7 @@ class ChatService:
         self._ensure_model_provider_available()
         final_text = ""
         try:
-            structured_chat = bool(
-                getattr(self.model_provider, "supports_structured_chat", False)
-            )
+            structured_chat = supports_structured_chat(self.model_provider)
             if structured_chat:
                 provider_messages, _ = self._build_structured_messages(
                     session_id,
@@ -8882,9 +8746,9 @@ class ChatService:
         compare-and-set update and can replace this title safely.
         """
 
-        if self._first_local_user_message(session.id) is not None:
-            return ""
         if not is_default_session_title(session.title):
+            return ""
+        if self._first_local_user_message(session.id) is not None:
             return ""
         return apply_session_title_fallback(session, question)
 
@@ -9458,6 +9322,7 @@ class ChatService:
                 .where(
                     ContextSummary.workspace_id == self.workspace_id,
                     ContextSummary.session_id == session.id,
+                    ContextSummary.kind != "background",
                 )
                 .order_by(ContextSummary.version.desc())
             )
@@ -9545,7 +9410,7 @@ class ChatService:
         structured-output support can still produce suggestions.
         """
 
-        if getattr(self.model_provider, "supports_structured_chat", False):
+        if supports_structured_chat(self.model_provider):
             chunks: list[str] = []
             for event in self.model_provider.stream_chat(
                 [ProviderChatMessage(role="user", content=prompt)]
@@ -9760,7 +9625,7 @@ class ChatService:
                 clauses.append(key <= upper if inclusive else key < upper)
             return clauses
 
-        total = sum(self.db.scalar(select(func.count()).select_from(Message).where(*conditions(segment))) or 0 for segment in segments)
+        full_timeline = segments
         if before_id:
             cursor = self.db.execute(select(Message.id, Message.session_id, Message.created_at).where(
                 Message.workspace_id == self.workspace_id, Message.id == before_id,
@@ -9781,21 +9646,30 @@ class ChatService:
             query = self.messages.query().where(*conditions(segment)).order_by(
                 Message.created_at.desc(), Message.id.desc(),
             ).limit(limit + 1 - len(newest))
-            if raw:
-                newest.extend(self.db.execute(TimelinePageSource.projection(query)).all())
-            else:
-                newest.extend(self.db.scalars(query).all())
+            newest.extend(self.db.execute(TimelinePageSource.projection(query, raw=raw)).all())
             if len(newest) > limit:
                 break
-        return list(reversed(newest[:limit])), total, len(newest) > limit
+        # The extra row already tells us whether an unpaginated prefix exists.
+        # A complete first page is its own exact count, including branch history.
+        has_more = len(newest) > limit
+        total = len(newest)
+        if before_id or has_more:
+            total = sum(self.db.scalar(select(func.count()).select_from(Message).where(*conditions(segment))) or 0
+                        for segment in full_timeline)
+        return list(reversed(newest[:limit])), total, has_more
 
-    def _message_list_item(self, message: Message, *, compact: bool) -> dict[str, Any]:
+    def _message_list_item(self, message: Message | Row | SimpleNamespace, *, compact: bool) -> dict[str, Any]:
         parts = [
             part for part in (message.parts or [])
             if not self._is_suppressed_part(part)
         ]
         provider_trace = dict(message.provider_trace or {})
         content = message.content or ""
+        if message.status == 'streaming' and message.role == 'assistant':
+            tail = stream_journal.live_tail(self.db, self.workspace_id, message.session_id, message.id)
+            if tail is not None and any(p.get('id') == tail.last['part_id'] for p in parts):
+                content = tail.content
+                parts = [tail.project(p) for p in parts]
         if compact:
             parts = [self._compact_list_part(part) for part in parts]
             provider_trace = {
@@ -9873,10 +9747,31 @@ class ChatService:
             compact_part["sequence"] = part.get("sequence")
         return compact_part
 
+    def _compaction_view(self, match: tuple[ContextSummary, set[str]] | None) -> dict[str, Any] | None:
+        if match is None:
+            return None
+        summary, covered = match
+        # A goal worker can produce user-role messages. Count actual user turns
+        # without loading the potentially large assistant traces or tool parts.
+        origins = self.db.scalars(select(Message.provider_trace["turn_origin"]).where(
+            Message.workspace_id == self.workspace_id, Message.id.in_(covered), Message.role == "user",
+        ))
+        return {
+            "id": summary.id,
+            "session_id": summary.session_id,
+            "last_message_id": summary.source_message_ids[-1],
+            "turn_count": sum(not is_goal_continuation(origin) for origin in origins),
+            "message_count": len(covered),
+            "summary": summary.summary,
+        }
+
+    def context_summary(self, session_id: str) -> dict[str, Any] | None:
+        return self._compaction_view(self._latest_prefix_summary(session_id))
+
     def _effective_context_estimate(
         self,
-        session_id: str,
         history: list[Message],
+        match: tuple[ContextSummary, set[str]] | None,
     ) -> tuple[int, int]:
         """Summary-aware context estimate: (estimated_tokens, compacted_count).
 
@@ -9886,19 +9781,15 @@ class ChatService:
         reflected immediately. Without a usable summary it degrades to the raw
         timeline estimate with ``compacted_count == 0``.
         """
-        lines = [
-            self._message_context_estimate_text(item) for item in history
-        ]
-        estimated = self._estimate_tokens("\n\n".join(lines)) if lines else 0
-        compacted_count = 0
-        match = self._latest_prefix_summary(session_id, history)
         if match is not None:
             latest, covered = match
             compacted_count = len(covered)
             estimated = self._estimate_tokens(latest.summary + summary_output_context(history, covered)) + sum(
-                self._estimate_tokens(line) for line in lines[compacted_count:]
+                self._estimate_tokens(self._message_context_estimate_text(item)) for item in history[compacted_count:]
             )
-        return estimated, compacted_count
+            return estimated, compacted_count
+        lines = [self._message_context_estimate_text(item) for item in history]
+        return (self._estimate_tokens("\n\n".join(lines)) if lines else 0), 0
 
     @staticmethod
     def _message_context_estimate_text(item: Message) -> str:
@@ -9932,10 +9823,9 @@ class ChatService:
         reflected immediately in the UI ring.
         """
 
-        history = [m for m in self._session_timeline(session_id) if is_replayable_history_message(m)]
-        estimated, compacted_count = self._effective_context_estimate(
-            session_id, history
-        )
+        history = [m for m in self._session_timeline(session_id, estimate_only=True) if is_replayable_history_message(m)]
+        match = self._latest_prefix_summary(session_id, history)
+        estimated, compacted_count = self._effective_context_estimate(history, match)
         if agent_mode:
             tool_defs = self._agent_tool_definitions(
                 True,
@@ -9963,6 +9853,7 @@ class ChatService:
             "compaction_ratio": ratio,
             "message_count": len(history),
             "compacted_message_count": compacted_count,
+            "compaction": self._compaction_view(match),
         }
 
     def compact_context(
@@ -9982,9 +9873,7 @@ class ChatService:
         instructions (``/compact <focus>``) and ``force`` flag.
         """
         history = [m for m in self._session_timeline(session_id) if is_replayable_history_message(m)]
-        estimated, compacted_count = self._effective_context_estimate(
-            session_id, history
-        )
+        estimated, _ = self._effective_context_estimate(history, self._latest_prefix_summary(session_id, history))
         input_budget = self._input_token_budget()
         threshold = self._effective_compaction_threshold(input_budget, agent_mode)
         focus_text = focus.strip() if isinstance(focus, str) and focus.strip() else None
@@ -10043,6 +9932,8 @@ class ChatService:
         *,
         minimum_message_id: str | None = None,
         extra_history: int = 500,
+        estimate_only: bool = False,
+        summary_only: bool = False,
     ) -> list[Message]:
         """Return a branch's inherited prefix followed by its local messages.
 
@@ -10065,6 +9956,11 @@ class ChatService:
         timeline_query = self.messages.query().where(
             Message.session_id == session_id
         )
+        if estimate_only or summary_only:
+            fields = [Message.id, Message.role, Message.status, Message.content]
+            if estimate_only:
+                fields.append(Message.parts)
+            timeline_query = timeline_query.options(load_only(*fields, raiseload=True))
         history_limit = 500 if is_linear else 2000
         if minimum_message_id:
             boundary = self.db.scalar(self.messages.query().where(
@@ -10102,6 +9998,8 @@ class ChatService:
             (*ancestors, session_id),
             minimum_message_id=minimum_message_id,
             extra_history=extra_history,
+            estimate_only=estimate_only,
+            summary_only=summary_only,
         )
         source_index = next(
             (index for index, message in enumerate(parent_timeline) if message.id == session.source_message_id),
@@ -10266,6 +10164,9 @@ class ChatService:
         return branch
 
     def _validate_context(self, session_id: str, payload: MessageCreateRequest) -> None:
+        if payload.practice and payload.practice.exercise_id and self.learning_context_access_checker is not None:
+            if not self.learning_context_access_checker("exercise", payload.practice.exercise_id):
+                raise AppError(404, "exercise_not_found", "当前练习题不可用")
         if payload.parent_message_id:
             parent = self.messages.require(payload.parent_message_id, "parent message")
             if parent.session_id != session_id:
@@ -10601,6 +10502,8 @@ class ChatService:
     def _request_hash(self, payload: MessageCreateRequest) -> str:
         fields = payload.model_dump(mode="json")
         # Unselected turns retain the original idempotency hash across upgrades.
+        if payload.practice is None:
+            fields.pop("practice", None)
         if not payload.require_stream_svg:
             fields.pop("require_stream_svg", None)
         if payload.conversation_reference is None:
@@ -10658,7 +10561,7 @@ class ChatService:
     def _encode_event(envelope: SSEEventEnvelope) -> str:
         data = envelope.model_dump(mode="json")
         part = data.get("part") or {}
-        if part.get("type") == "text" and part.get("content_delta"):
+        if turn_latency.is_body_delta(part):
             turn_latency.mark("sse_encoded")
         return (
             f"id: {envelope.event_id}\n"
@@ -10670,6 +10573,52 @@ class ChatService:
         pending_cursors.discard(self._pending_event_snapshots)
         self._pending_event_snapshots.clear()
         self._event_bytes = 0
+
+    def _finish_primary_batch(self) -> None:
+        if self._pending_event_snapshots:
+            last = self._pending_event_snapshots[-1]
+            self._durable_event = (last['message_version_id'], last['sequence'], last['id'])
+        self._clear_pending_events()
+        if getattr(self, '_live_tail', None) is not None:
+            self._live_tail.remove()
+            self._live_tail = None
+        self._journal_batches = 0
+
+    def _checkpoint_deltas(self, *, starting=False) -> None:
+        """Commit a live answer on its shard. Retain the ORM projection for settlement."""
+        pending = self._pending_event_snapshots
+        anchor = getattr(self, '_durable_event', None)
+        fixed = getattr(self.db.get_bind().dialect, 'layout_id', None) if pending and anchor else None
+        boundary = bool(fixed and pending[0]['event_type'] == 'answer.started')
+        if (pending and anchor and self._stream_checkpoint_fn and not self._stream_redo_fn
+                and (not starting or boundary and len(pending) == 1)
+                and self._journal_batches < (8 if fixed else 3) and (fixed
+                    or stream_journal.should_stage(self.settings.sqlite_stream_journals))
+                and not session_holds_write_gate(self.db) and not self.db.deleted
+                and not self.db.in_nested_transaction() and self.db.get_bind().dialect.name == 'sqlite'
+                and len(pending) <= stream_journal.MAX_EVENTS
+                and all(item['part_id'] == pending[0]['part_id']
+                        and item['message_version_id'] == anchor[0] and item['sequence'] == anchor[1] + i
+                        and ((boundary and i == 1) or (item['event_type'] == 'part.delta'
+                            and item['payload']['part'].get('type') == 'text'
+                            and (item['payload']['part'].get('data') or {}).get('kind') == 'final_answer'))
+                        for i, item in enumerate(pending, 1))
+                and len(self.db.new) == len(pending)
+                and all(isinstance(obj, MessageStreamEvent) for obj in self.db.new)
+                and all(isinstance(obj, (MessagePartRecord, Message, ProviderAttempt)) for obj in self.db.dirty)):
+            self._stream_checkpoint_fn()
+            part = self.db.identity_map.get(self.db.identity_key(MessagePartRecord, pending[0]['part_id']))
+            if part is not None and (part.status == 'streaming' or starting and part.status == 'pending'):
+                tail = (stream_journal.start_answer(self.db, anchor[2], pending[0], part.content) if starting
+                        else stream_journal.stage(self.db, anchor[2], pending, part.content))
+                if tail is not None:
+                    self._live_tail = tail
+                    if not starting:
+                        self._journal_batches += 1
+                    self._event_bytes = self._event_commit_count = 0
+                    self._last_event_commit_at = time.monotonic()
+                    return
+        self._flush_event_buffer()
 
     def _begin_event_batching(self) -> None:
         self._event_commit_batching = True
@@ -10684,6 +10633,28 @@ class ChatService:
         self._event_commit_count = 0
         self._event_bytes = 0
         self._last_event_commit_at = time.monotonic()
+
+    def _restore_missing_events(self) -> None:
+        # An intervening unit of work can flush, commit or roll back the ORM
+        # objects without invalidating an already published journal cursor.
+        tail = getattr(self, '_live_tail', None)
+        snapshots = {item['id']: item for item in tail.events} if tail is not None else {}
+        snapshots.update((item['id'], item) for item in self._pending_event_snapshots)
+        if not snapshots:
+            return
+        for obj in self.db.new:
+            if isinstance(obj, MessageStreamEvent):
+                snapshots.pop(obj.id, None)
+        ids = list(snapshots)
+        with self.db.no_autoflush:
+            for offset in range(0, len(ids), 500):
+                persisted = self.db.scalars(select(MessageStreamEvent.id).where(
+                    MessageStreamEvent.workspace_id == self.workspace_id,
+                    MessageStreamEvent.id.in_(ids[offset:offset + 500]),
+                ))
+                for event_id in persisted:
+                    snapshots.pop(event_id, None)
+        self.db.add_all(MessageStreamEvent(**item) for item in snapshots.values())
 
     def _commit_pending_stream_events(self) -> None:
         """Commit buffered stream events, retrying transient SQLite locks.
@@ -10701,6 +10672,8 @@ class ChatService:
         from app.core.database import _is_sqlite_locked_error
 
         try:
+            if getattr(self, '_live_tail', None) is not None:
+                self._restore_missing_events()
             self.db.commit()
         except OperationalError as exc:
             if not _is_sqlite_locked_error(exc):
@@ -10710,7 +10683,7 @@ class ChatService:
             record_sqlite_locked_retry()
             self._recover_pending_events()
             return
-        self._clear_pending_events()
+        self._finish_primary_batch()
 
     def _recover_pending_events(self) -> None:
         """Roll back a locked event write and re-apply every buffered event.
@@ -10740,41 +10713,9 @@ class ChatService:
                     self._stream_checkpoint_fn()
                 if self._stream_redo_fn is not None:
                     self._stream_redo_fn()
-                snapshots = self._pending_event_snapshots
-                if snapshots:
-                    persisted: set[str] = set()
-                    if len(snapshots) < 500:
-                        persisted = {
-                            str(value)
-                            for value in self.db.scalars(
-                                select(MessageStreamEvent.id).where(
-                                    MessageStreamEvent.workspace_id
-                                    == self.workspace_id,
-                                    MessageStreamEvent.id.in_(
-                                        [snapshot["id"] for snapshot in snapshots]
-                                    ),
-                                )
-                            ).all()
-                        }
-                    for snapshot in snapshots:
-                        if snapshot["id"] in persisted:
-                            continue
-                        self.stream_events.add(
-                            MessageStreamEvent(
-                                id=snapshot["id"],
-                                workspace_id=snapshot["workspace_id"],
-                                session_id=snapshot["session_id"],
-                                message_id=snapshot["message_id"],
-                                message_version_id=snapshot["message_version_id"],
-                                part_id=snapshot["part_id"],
-                                sequence=snapshot["sequence"],
-                                event_type=snapshot["event_type"],
-                                payload=snapshot["payload"],
-                                created_at=snapshot["created_at"],
-                            )
-                        )
+                self._restore_missing_events()
                 self.db.commit()
-                self._clear_pending_events()
+                self._finish_primary_batch()
                 return
             except OperationalError as exc:
                 if not _is_sqlite_locked_error(exc):
@@ -10811,6 +10752,9 @@ class ChatService:
             return False
         self.db.rollback()
         self._clear_pending_events()
+        if getattr(self, '_live_tail', None) is not None:
+            self._live_tail.remove()
+            self._live_tail = None
         self._stream_checkpoint_fn = None
         self._event_commit_batching = False
         self._event_commit_count = 0
@@ -10835,7 +10779,12 @@ class ChatService:
         ):
             priority = WritePriority.CHECKPOINT if event_type == "part.delta" else WritePriority.CRITICAL
             with sqlite_write_priority(priority):
-                self._flush_event_buffer()
+                if event_type == 'part.delta':
+                    self._checkpoint_deltas()
+                elif event_type == 'answer.started' and getattr(self.db.get_bind().dialect, 'layout_id', None):
+                    self._checkpoint_deltas(starting=True)
+                else:
+                    self._flush_event_buffer()
 
     def _append_event(
         self,
@@ -10912,7 +10861,13 @@ class ChatService:
             )
             if self._event_commit_batching:
                 self._event_bytes += len(json.dumps(event_payload, ensure_ascii=False).encode(errors="surrogatepass"))
-                if defer_start:
+                # Tool starts form one atomic segment. For adjacent answer
+                # events keep the existing size, count and time bounds.
+                if defer_start and (event_type == 'part.started' or (
+                    self._event_commit_count + 1 < STREAM_EVENT_BATCH_COUNT
+                    and self._event_bytes < self.settings.stream_checkpoint_bytes
+                    and time.monotonic() - self._last_event_commit_at < STREAM_EVENT_BATCH_SECONDS
+                )):
                     self._event_commit_count += 1
                 else:
                     self._maybe_flush_events(event_type)
@@ -11135,9 +11090,12 @@ class ChatService:
         after_event_id: str | None,
         limit: int | None = None,
     ) -> list[SSEEventEnvelope]:
+        tail = stream_journal.live_tail(self.db, self.workspace_id, session_id, message_id, message_version_id)
         after_sequence = 0
         if after_event_id:
             cursor = pending_cursors.get(self.workspace_id, after_event_id) or self.stream_events.get(after_event_id)
+            if cursor is None and tail is not None:
+                cursor = next((item for item in tail.records() if item.id == after_event_id), None)
             if (
                 cursor is None
                 or cursor.session_id != session_id
@@ -11163,6 +11121,11 @@ class ChatService:
         if limit is not None:
             query = query.limit(limit)
         records = self.db.scalars(query).all()
+        if tail and (limit is None or len(records) < limit):
+            # The main transaction may have committed since we read the shard.
+            through = records[-1].sequence if records else after_sequence
+            records.extend(item for item in tail.records() if item.sequence > through)
+            records = records[:limit]
         return [self._event_envelope(item) for item in records]
 
     def list_events(
@@ -11183,6 +11146,10 @@ class ChatService:
             )
         if message_version_id is None and after_event_id:
             cursor = pending_cursors.get(self.workspace_id, after_event_id) or self.stream_events.get(after_event_id)
+            if cursor is None:
+                tail = stream_journal.live_tail(self.db, self.workspace_id, session.id, message.id)
+                if tail is not None:
+                    cursor = next((item for item in tail.records() if item.id == after_event_id), None)
             if (
                 cursor is None
                 or cursor.session_id != session.id
@@ -11241,6 +11208,15 @@ class ChatService:
             {"id": p.id, "type": p.part_type, "status": p.status, "content": p.content,
              "sequence": p.ordinal, "data": p.data or {}}
             for p in part_records if not self._is_suppressed_part(p)])
+        if version.status == 'streaming':
+            tail = stream_journal.live_tail(self.db, self.workspace_id, session.id, message.id, version.id)
+            if tail is not None and stream_journal.extends(tail, last_event):
+                for part in reconciled:
+                    if part['id'] == tail.last['part_id']:
+                        part.update(tail.project(part))
+                        version_content = tail.content
+                        last_event = MessageStreamEvent(**tail.last)
+                        break
         return MessageSnapshotView(
             id=message.id,
             workspace_id=message.workspace_id,
@@ -11439,6 +11415,9 @@ class ChatService:
         return message, parent, self._latest_version(message.id)
 
     def _update_edited_prompt(self, parent: Message, content: str) -> None:
+        if content != parent.content:
+            from app.services.memory_governance import invalidate_edited_message
+            invalidate_edited_message(self.db, parent)
         parent.content = content
         parent.version += 1
         version = self._latest_version(parent.id)
@@ -11495,6 +11474,7 @@ class ChatService:
         retry_goal_mode = bool(previous_trace.get("goal_mode")) and retry_agent_mode
         node_ids, file_ids = self._retry_learning_context_ids(message, parent)
         retry_context = MessageCreateRequest(
+            practice=previous_trace.get("practice"),
             content=retry_payload.edited_content if retry_payload.edited_content is not None else parent.content,
             node_ids=node_ids,
             file_ids=file_ids,
@@ -11511,9 +11491,7 @@ class ChatService:
         self._validate_context(session_id, retry_context)
         self._rich_media_enabled = retry_context.web_search
         self._rich_media_domains = retry_context.allowed_domains
-        structured_chat = bool(
-            getattr(self.model_provider, "supports_structured_chat", False)
-        )
+        structured_chat = supports_structured_chat(self.model_provider)
         if retry_agent_mode and not structured_chat:
             raise AppError(
                 409,
@@ -11575,6 +11553,7 @@ class ChatService:
         )
         retry_goal_mode = bool(previous_trace.get("goal_mode")) and retry_agent_mode
         retry_context = MessageCreateRequest(
+            practice=previous_trace.get("practice"),
             content=retry_content,
             node_ids=node_ids,
             file_ids=file_ids,
@@ -11591,9 +11570,7 @@ class ChatService:
         self._validate_context(session_id, retry_context)
         self._rich_media_enabled = retry_context.web_search
         self._rich_media_domains = retry_context.allowed_domains
-        structured_chat = bool(
-            getattr(self.model_provider, "supports_structured_chat", False)
-        )
+        structured_chat = supports_structured_chat(self.model_provider)
         if retry_agent_mode and not structured_chat:
             raise AppError(
                 409,
@@ -11642,7 +11619,9 @@ class ChatService:
             )
         retry_additional_context = "\n\n".join(
             section
-            for section in (self._retry_conversation_reference(parent), source_context, skill_package_context, (parent.provider_trace or {}).get("ui_context", ""))
+            for section in (self._retry_conversation_reference(parent), source_context, skill_package_context,
+                            (parent.provider_trace or {}).get("ui_context", ""),
+                            practice_prompt(self.db, self.workspace_id, retry_context.practice))
             if section
         )
         provider_messages: list[ProviderChatMessage] = []
@@ -11747,6 +11726,7 @@ class ChatService:
             "retry_context_node_ids": node_ids,
             "retry_context_file_ids": file_ids,
             "require_stream_svg": retry_context.require_stream_svg,
+            **({"practice": retry_context.practice.model_dump()} if retry_context.practice else {}),
             "web_search": retry_context.web_search,
             "allowed_domains": list(retry_payload.allowed_domains) if retry_context.web_search else [],
             "retry_source_user_message_id": parent.id,
@@ -11890,23 +11870,16 @@ class ChatService:
             terminal_event_persisted = False
             source_message_id, source_version_id = message.id, version.id
             answer_started = False
-            answer_started_at: datetime | None = None
 
             def maybe_start_answer() -> Iterable[str]:
-                """Emit the final-answer boundary and freeze thinking duration."""
-                nonlocal answer_started, answer_started_at, provider_trace, sequence
+                nonlocal answer_started, sequence
                 if answer_started:
                     return
                 started = utc_now()
                 answer_started = True
-                answer_started_at = started
-                text_record.data = {**(text_record.data or {}), "kind": "final_answer"}
-                thinking_ms = max(
-                    0,
-                    round((started - generation_started_at).total_seconds() * 1000),
+                boundary = mark_final_answer(
+                    text_record, provider_trace, generation_started_at=generation_started_at, started_at=started,
                 )
-                provider_trace["final_answer_started_at"] = started.isoformat()
-                provider_trace["thinking_duration_ms"] = thinking_ms
                 envelope = self._append_event(
                     session_id=session_id,
                     message_id=message.id,
@@ -11914,13 +11887,7 @@ class ChatService:
                     part_id=text_record.id,
                     sequence=sequence,
                     event_type="answer.started",
-                    payload={
-                        "data": {"kind": "final_answer"},
-                        "final_part_id": text_record.id,
-                        "boundary_sequence": text_record.ordinal,
-                        "started_at": started.isoformat(),
-                        "thinking_duration_ms": thinking_ms,
-                    },
+                    payload=boundary,
                 )
                 sequence += 1
                 yield self._encode_event(envelope)
@@ -11976,17 +11943,9 @@ class ChatService:
                     active_usage_recorded = True
                     return None
                 usage = dict(getattr(self.model_provider, "last_usage", {}) or {})
-                usage_event = self.billing.record_usage(
-                    active_quote,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                    cached_input_tokens=int(usage.get("cached_input_tokens") or 0),
-                    cache_creation_input_tokens=int(usage.get("cache_creation_input_tokens") or 0),
-                    reasoning_tokens=int(usage.get("reasoning_tokens") or 0),
-                    attempt=active_attempt_no,
-                    latency_ms=int((time.monotonic() - active_started_at) * 1000),
-                    remote_request_id=getattr(self.model_provider, "last_request_id", None),
-                    usage_reported=bool(usage), usage_units=usage,
+                usage_event = record_invocation_usage(
+                    self.billing, active_quote, self.model_provider, usage,
+                    attempt=active_attempt_no, started_at=active_started_at,
                 )
                 active_usage_recorded = True
                 return usage_event
@@ -12154,6 +12113,8 @@ class ChatService:
                         if structured_chat
                         else []
                     )
+                    if structured_chat and retry_agent_mode and retry_context.practice:
+                        retry_tool_definitions = [*retry_tool_definitions, *practice_tools(retry_context.practice)]
                     retry_tool_definitions = self._effective_turn_tools(retry_tool_definitions)
                     provider_trace["prompt"]["tools"] = sorted(
                         tool["function"]["name"] for tool in retry_tool_definitions if tool.get("function", {}).get("name")
@@ -12646,32 +12607,9 @@ class ChatService:
                                 tool_record = started_parts.pop(tool_index)
                                 tool_name = tool_record.data['tool_name']
                                 input_data = tool_record.data['input']
-                                # Show the particle canvas while generate_image runs.
-                                pending_image_record: MessagePartRecord | None = None
-                                if tool_name == "generate_image" and isinstance(
-                                    input_data, dict
-                                ):
-                                    (
-                                        pending_image_record,
-                                        pending_image_event,
-                                    ) = self._start_generate_image_placeholder(
-                                        session_id=session_id,
-                                        assistant_message_id=message.id,
-                                        assistant_version_id=version.id,
-                                        input_data=input_data,
-                                        next_ordinal=next_ordinal,
-                                        sequence=sequence,
-                                        streamed_parts=reasoning_records,
-                                    )
-                                    next_ordinal += 1
-                                    sequence += 1
-                                    yield pending_image_event
-                                # Reserve the artifact ordinal for slow publish
-                                # tools (web app / image / file) so the canvas
-                                # can render a placeholder before the tool returns.
                                 pending_artifact_record: MessagePartRecord | None = None
                                 if (
-                                    tool_name in self._SLOW_ARTIFACT_TOOLS
+                                    tool_name in PLACEHOLDER_TOOLS
                                     and isinstance(input_data, dict)
                                 ):
                                     started_artifact = self._start_pending_artifact_placeholder(
@@ -12813,21 +12751,6 @@ class ChatService:
                                 )
                                 sequence += 1
                                 yield self._encode_event(tool_completed)
-                                if pending_image_record is not None:
-                                    finish_event = self._finish_generate_image_placeholder(
-                                        pending_image_record,
-                                        session_id=session_id,
-                                        assistant_message_id=message.id,
-                                        assistant_version_id=version.id,
-                                        result_meta=(
-                                            result_meta
-                                            if isinstance(result_meta, dict)
-                                            else {}
-                                        ),
-                                        sequence=sequence,
-                                    )
-                                    sequence += 1
-                                    yield finish_event
                                 if pending_artifact_record is not None:
                                     finish_artifact_event = self._finish_pending_artifact_placeholder(
                                         pending_artifact_record,
@@ -12839,6 +12762,7 @@ class ChatService:
                                             if isinstance(result_meta, dict)
                                             else {}
                                         ),
+                                        generated_image=tool_name == "generate_image",
                                         sequence=sequence,
                                     )
                                     sequence += 1
@@ -13365,7 +13289,12 @@ class ChatService:
                                         else "provider_http_error"
                                     ),
                                 )
-                        if (max_attempts is not None and attempt_no >= max_attempts) or stream_retry_count >= len(self.retry_delays):
+                        retry = plan_stream_retry(
+                            operation="regenerate", attempt_no=attempt_no, max_attempts=max_attempts,
+                            retries_used=stream_retry_count, delays=self.retry_delays,
+                            jitter_ratio=self.retry_jitter_ratio, error_category=error_category,
+                        )
+                        if retry.delay is None:
                             exhausted = self._append_event(
                                 session_id=session_id,
                                 message_id=message.id,
@@ -13373,19 +13302,13 @@ class ChatService:
                                 part_id=None,
                                 sequence=sequence,
                                 event_type="provider.retry.exhausted",
-                                payload={
-                                    "attempt_no": attempt_no,
-                                    "max_retries": len(self.retry_delays),
-                                    "max_attempts": max_attempts,
-                                    "error_category": error_category,
-                                },
+                                payload=retry.exhausted_payload(),
                             )
                             sequence += 1
                             yield self._encode_event(exhausted)
                             raise
-                        delay = _jittered_delay(self.retry_delays[stream_retry_count], self.retry_jitter_ratio)
                         stream_retry_count += 1
-                        active_attempt.backoff_ms = int(delay * 1000)
+                        active_attempt.backoff_ms = int(retry.delay * 1000)
                         if final_text != attempt_text_start:
                             final_text = attempt_text_start
                             text_record.status = "pending"
@@ -13414,15 +13337,7 @@ class ChatService:
                             )
                             sequence += 1
                             yield self._encode_event(replaced)
-                        retry_error_message = _safe_provider_error_message(exc, limit=180)
-                        _record_retry_attempt_trace(
-                            provider_trace,
-                            attempt_no=attempt_no + 1,
-                            max_retries=len(self.retry_delays),
-                            error_category=error_category,
-                            backoff_ms=int(delay * 1000),
-                            error_message=retry_error_message,
-                        )
+                        retry_payload_data = retry.schedule(provider_trace, exc)
                         scheduled = self._append_event(
                             session_id=session_id,
                             message_id=message.id,
@@ -13430,28 +13345,11 @@ class ChatService:
                             part_id=None,
                             sequence=sequence,
                             event_type="provider.retry.scheduled",
-                            payload={
-                                "attempt_no": attempt_no + 1,
-                                "max_retries": len(self.retry_delays),
-                                "max_attempts": max_attempts,
-                                "error_category": error_category,
-                                "backoff_ms": int(delay * 1000),
-                                "error_message": retry_error_message,
-                            },
+                            payload=retry_payload_data,
                         )
                         sequence += 1
                         yield self._encode_event(scheduled)
-                        if delay:
-                            # Emit keep-alive during the backoff window so
-                            # a 60s+ retry pause never looks dead to the client
-                            # or to an intermediate proxy with read_timeout.
-                            deadline = time.monotonic() + delay
-                            while True:
-                                remaining = deadline - time.monotonic()
-                                if remaining <= 0:
-                                    break
-                                yield ": provider-retry-backoff\n\n"
-                                time.sleep(min(5.0, remaining))
+                        yield from retry.backoff_heartbeats()
                         if cancellation_requested():
                             raise _GenerationCancellationRequested()
                         retry_started = self._append_event(
@@ -13461,11 +13359,7 @@ class ChatService:
                             part_id=None,
                             sequence=sequence,
                             event_type="provider.retry.started",
-                            payload={
-                                "attempt_no": attempt_no + 1,
-                                "max_retries": len(self.retry_delays),
-                                "max_attempts": max_attempts,
-                            },
+                            payload=retry.started_payload(),
                         )
                         sequence += 1
                         yield self._encode_event(retry_started)
@@ -14014,9 +13908,7 @@ class ChatService:
                     "No completed submission exists for this replay cursor",
                 )
         self._ensure_model_provider_available()
-        structured_chat = bool(
-            getattr(self.model_provider, "supports_structured_chat", False)
-        )
+        structured_chat = supports_structured_chat(self.model_provider)
         if payload.agent_mode and not structured_chat:
             raise AppError(
                 409,
@@ -14230,6 +14122,7 @@ class ChatService:
         last_event_id: str | None = None,
         record_project_activity: bool = True,
     ) -> Iterable[str]:
+        self._choice_reply_to = payload.parent_message_id
         self._response_locale = payload.response_locale
         session = self.sessions.require(session_id, "session")
         from app.services.managed_agent_session import bind_chat_session
@@ -14299,9 +14192,7 @@ class ChatService:
         # Durable idempotent replays above do not need a live provider. Only a
         # new generation is blocked when the workspace has no usable model.
         self._ensure_model_provider_available()
-        structured_chat = bool(
-            getattr(self.model_provider, "supports_structured_chat", False)
-        )
+        structured_chat = supports_structured_chat(self.model_provider)
         if payload.agent_mode and not structured_chat:
             raise AppError(
                 409,
@@ -14445,6 +14336,7 @@ class ChatService:
                 reference_context,
                 workspace_context_block,
                 ui_context,
+                practice_prompt(self.db, self.workspace_id, payload.practice),
                 source_context,
                 graph_proposal_context,
                 skill_package_context,
@@ -14678,6 +14570,7 @@ class ChatService:
             "search_route": getattr(self.model_provider, "search_route", "disabled"),
             "agent_mode": payload.agent_mode,
             "require_stream_svg": payload.require_stream_svg,
+            **({"practice": payload.practice.model_dump()} if payload.practice else {}),
             "web_search": payload.web_search,
             "goal_mode": payload.goal_mode,
             "generation_started_at": generation_started_at.isoformat(),
@@ -14734,8 +14627,65 @@ class ChatService:
         proposal_goal_id = prepared_graph_proposal[1].id if prepared_graph_proposal is not None else None
         proposal_graph_id = prepared_graph_proposal[2].id if prepared_graph_proposal is not None else None
 
+        # These immutable transport snapshots need no database access and can
+        # be reused across a rolled-back initial turn without holding a writer.
+        initial_user_parts = [self._part_snapshot(
+            user_part_id, user_part_type, "completed", payload.content, data=user_part_data,
+        ), *effective_user_context_snapshots]
+        initial_assistant_parts = [
+            acknowledgement.model_dump(mode="json"),
+            self._part_snapshot(text_part_id, "text", "pending", ""),
+        ]
+        fixed_chat = bool(getattr(self.db.get_bind().dialect, 'layout_id', None))
+        user_id, assistant_id, version_id = (str(uuid4()) for _ in range(3))
+        acknowledgement_completed = acknowledgement.model_copy(update={'status': 'completed'})
+        opening = [
+            ('message.accepted', None, {'status': 'accepted', 'user_message_id': user_id}),
+            ('message.started', None, {'status': 'streaming', 'user_message_id': user_id}),
+            ('part.started', acknowledgement.id, {'part': acknowledgement.model_dump(mode='json')}),
+            ('part.completed', acknowledgement.id, {'part': acknowledgement_completed.model_dump(mode='json')}),
+            ('part.started', text_part_id, {'part': self._part_snapshot(text_part_id, 'text', 'pending', '')}),
+        ]
+        # An ordinary turn can publish its entire opening in the creation transaction.
+        # Reserve IDs outside the retry loop so a rollback cannot change a cursor.
+        bundled_opening = []
+        if fixed_chat and not any((payload.node_ids, payload.file_ids, payload.document_selection,
+                                   payload.selection_context, all_source_results, fetch_setup_notice,
+                                   prepared_graph_proposal, payload.graph_action != 'none', context_summary)):
+            initial_assistant_parts = [dict(opening[3][2]['part'], sequence=0), dict(opening[4][2]['part'], sequence=1)]
+            bundled_opening = [dict(id=str(uuid4()), workspace_id=self.workspace_id, session_id=session_id,
+                                    message_id=assistant_id, message_version_id=version_id, part_id=part_id,
+                                    sequence=seq, event_type=kind, payload=stream_safe_event_payload(data), created_at=utc_now())
+                               for seq, (kind, part_id, data) in enumerate(opening, 1)]
+        user_trace = {**self._turn_origin_trace(),
+                      **({"channel_source": self._channel_memory_source} if getattr(self, "_channel_memory_source", None) else {}),
+                      **({"timezone_name": payload.timezone_name} if payload.timezone_name else {}), **(
+                          {"ui_context": ui_context, **({"ui_action": payload.ui_action.model_dump()} if payload.ui_action else {})}
+                          if payload.ui_action or im_quote_context else {}
+                      )}
+
         def _persist_initial_turn():
             persisted_session = self.sessions.require(session_id)
+            user = Message(
+                id=user_id, workspace_id=self.workspace_id, session_id=session_id, parent_message_id=payload.parent_message_id,
+                role='user', content=payload.content, status='completed', created_at=generation_started_at,
+                provider_trace=user_trace, parts=initial_user_parts,
+            )
+            assistant = Message(
+                id=assistant_id, workspace_id=self.workspace_id, session_id=session_id, role='assistant', version=1,
+                status='streaming', content='', parts=initial_assistant_parts, provider_trace=deepcopy(provider_trace),
+            )
+            opening_records = [MessageStreamEvent(**item) for item in bundled_opening]
+            if fixed_chat:
+                # Repository.add flushes immediately. Prepare the whole turn before
+                # the first flush so a busy chat file cannot block unrelated writers.
+                prewrite_payloads(self.db, chat=(self.workspace_id, session_id), rows=[
+                    user, assistant, *opening_records, MessageVersion(provider_trace=self._turn_origin_trace()),
+                    MessagePartRecord(content=acknowledgement.content or '', data={}),
+                    MessagePartRecord(content=payload.content, data=user_part_data),
+                    *(MessagePartRecord(content=p['content'] or '', data=p['data'] or {})
+                      for p in effective_user_context_snapshots),
+                ])
             # The fresh transaction below rolls back any uncommitted prompt-build
             # writes. Replay the completed summary with the turn on each SQLite
             # retry, without invoking the summarizer a second time.
@@ -14760,31 +14710,7 @@ class ChatService:
             if record_project_activity and persisted_session.project_id:
                 from app.services.project_activity import touch_project_activity
                 touch_project_activity(self.db, self.workspace_id, project_id=persisted_session.project_id)
-            persisted_user_message = self.messages.add(
-                Message(
-                    workspace_id=self.workspace_id,
-                    session_id=session_id,
-                    parent_message_id=payload.parent_message_id,
-                    role="user",
-                    content=payload.content,
-                    status="completed",
-                    created_at=generation_started_at,
-                    provider_trace={**self._turn_origin_trace(), **(
-                        {"ui_context": ui_context, **({"ui_action": payload.ui_action.model_dump()} if payload.ui_action else {})}
-                        if payload.ui_action or im_quote_context else {}
-                    )},
-                    parts=[
-                        self._part_snapshot(
-                            user_part_id,
-                            user_part_type,
-                            "completed",
-                            payload.content,
-                            data=user_part_data,
-                        ),
-                        *effective_user_context_snapshots,
-                    ],
-                )
-            )
+            persisted_user_message = self.messages.add(user)
             persisted_user_version = self.message_versions.add(
                 MessageVersion(
                     workspace_id=self.workspace_id,
@@ -14794,7 +14720,19 @@ class ChatService:
                     provider_trace=self._turn_origin_trace(),
                 )
             )
-            self.message_parts.add(
+            from app.services.memory_behavior import PICK, REJECT, observe
+            if ((PICK.search(payload.content) or REJECT.search(payload.content))
+                    and not self._is_im_channel_session(persisted_session)):
+                from app.services.memory_governance import Owner, read_fence
+                choice_owner = Owner(self.tenant_id, self.workspace_id, self.actor_id)
+                self._check_memory_before_send()
+                choice = observe(self.db, choice_owner, persisted_user_message,
+                                 node=payload.node_ids[0] if len(payload.node_ids or []) == 1 else None,
+                                 reply_to=payload.parent_message_id)
+                if choice and getattr(self, "_memory_send_guard", None):
+                    self._memory_send_guard = (choice_owner, session_id, read_fence(self.db, choice_owner, session_id),
+                                               *self._memory_send_guard[3:])
+            self.db.add(
                 MessagePartRecord(
                     id=user_part_id,
                     workspace_id=self.workspace_id,
@@ -14807,7 +14745,7 @@ class ChatService:
                 )
             )
             for ordinal, snapshot in enumerate(effective_user_context_snapshots, start=1):
-                self.message_parts.add(
+                self.db.add(
                     MessagePartRecord(
                         id=snapshot["id"],
                         workspace_id=self.workspace_id,
@@ -14865,24 +14803,11 @@ class ChatService:
                 "generation_mode": getattr(payload, "generation_mode", "text"),
                 "require_stream_svg": payload.require_stream_svg,
             }
-            persisted_assistant_message = self.messages.add(
-                Message(
-                    workspace_id=self.workspace_id,
-                    session_id=session_id,
-                    parent_message_id=persisted_user_message.id,
-                    role="assistant",
-                    version=1,
-                    status="streaming",
-                    content="",
-                    parts=[
-                        acknowledgement.model_dump(mode="json"),
-                        self._part_snapshot(text_part_id, "text", "pending", ""),
-                    ],
-                    provider_trace=deepcopy(provider_trace),
-                )
-            )
+            assistant.parent_message_id = persisted_user_message.id
+            persisted_assistant_message = self.messages.add(assistant)
             persisted_assistant_version = self.message_versions.add(
                 MessageVersion(
+                    id=version_id,
                     workspace_id=self.workspace_id,
                     message_id=persisted_assistant_message.id,
                     version=1,
@@ -14891,17 +14816,18 @@ class ChatService:
                 )
             )
             self.db.add(MessageControl(workspace_id=self.workspace_id, message_version_id=persisted_assistant_version.id))
-            persisted_ack_record = self.message_parts.add(
-                MessagePartRecord(
-                    id=acknowledgement.id,
-                    workspace_id=self.workspace_id,
-                    message_version_id=persisted_assistant_version.id,
-                    ordinal=0,
-                    part_type=acknowledgement.type,
-                    status="pending",
-                    content=acknowledgement.content or "",
-                )
+            persisted_ack_record = MessagePartRecord(
+                id=acknowledgement.id,
+                workspace_id=self.workspace_id,
+                message_version_id=persisted_assistant_version.id,
+                ordinal=0,
+                part_type=acknowledgement.type,
+                status="completed" if bundled_opening else "pending",
+                content=acknowledgement.content or "",
             )
+            # The next part insert flushes both records. Their owner version
+            # is already persistent and the acknowledgement has a stable ID.
+            self.db.add(persisted_ack_record)
             next_ordinal = 1
             persisted_tool_record: MessagePartRecord | None = None
             if (
@@ -15144,6 +15070,7 @@ class ChatService:
                     "graph_change_set_id": persisted_graph_change_set.id if persisted_graph_change_set else None,
                 },
             )
+            self.db.add_all(opening_records)
             self.db.commit()
             return (
                 persisted_session,
@@ -15200,24 +15127,24 @@ class ChatService:
                     return
             raise
 
-        sequence = 1
-        initial_events: list[SSEEventEnvelope] = []
+        initial_events = [self._event_envelope(MessageStreamEvent(**item)) for item in bundled_opening]
+        sequence = 1 + len(initial_events)
         self._begin_event_batching()
-        initial_events.append(
-            self._append_event(
-                session_id=session_id,
-                message_id=assistant_message.id,
-                message_version_id=assistant_version.id,
-                part_id=None,
-                sequence=sequence,
-                event_type="message.accepted",
-                payload={
-                    "status": "accepted",
-                    "user_message_id": user_message.id,
-                },
-            )
-        )
-        sequence += 1
+
+        def append_opening(index, *, defer=False):
+            nonlocal sequence
+            kind, part_id, data = opening[index]
+            initial_events.append(self._append_event(
+                session_id=session_id, message_id=assistant_message.id, message_version_id=assistant_version.id,
+                part_id=part_id, sequence=sequence, event_type=kind, payload=data, defer_start=defer,
+            ))
+            sequence += 1
+
+        if bundled_opening:
+            last = bundled_opening[-1]
+            self._durable_event = (last['message_version_id'], last['sequence'], last['id'])
+        else:
+            append_opening(0)
         if context_summary is not None:
             initial_events.append(
                 self._append_event(
@@ -15242,38 +15169,11 @@ class ChatService:
                 )
             )
             sequence += 1
-        initial_events.append(
-            self._append_event(
-                session_id=session_id,
-                message_id=assistant_message.id,
-                message_version_id=assistant_version.id,
-                part_id=None,
-                sequence=sequence,
-                event_type="message.started",
-                payload={
-                    "status": "streaming",
-                    "user_message_id": user_message.id,
-                },
-            )
-        )
-        sequence += 1
-        initial_events.append(
-            self._append_event(
-                session_id=session_id,
-                message_id=assistant_message.id,
-                message_version_id=assistant_version.id,
-                part_id=acknowledgement_record.id,
-                sequence=sequence,
-                event_type="part.started",
-                payload={"part": acknowledgement.model_dump(mode="json")},
-            )
-        )
-        sequence += 1
+        if not bundled_opening:
+            append_opening(1)
+            append_opening(2)
+            acknowledgement_record.status = 'completed'
 
-        acknowledgement_completed = acknowledgement.model_copy(
-            update={"status": "completed"}
-        )
-        acknowledgement_record.status = "completed"
         def assembled_parts(text_status: str, text_content: str) -> list[dict]:
             parts = [acknowledgement_completed.model_dump(mode="json")]
             # Acknowledgement is always ordinal 0; pin it for client interleaving.
@@ -15327,19 +15227,19 @@ class ChatService:
             parts.append(self._part_snapshot(text_record.id, "text", text_status, text_content, text_record.data, sequence=text_record.ordinal))
             return parts
 
-        assistant_message.parts = assembled_parts("pending", "")
-        initial_events.append(
-            self._append_event(
-                session_id=session_id,
-                message_id=assistant_message.id,
-                message_version_id=assistant_version.id,
-                part_id=acknowledgement_record.id,
-                sequence=sequence,
-                event_type="part.completed",
-                payload={"part": acknowledgement_completed.model_dump(mode="json")},
-            )
-        )
-        sequence += 1
+        if not bundled_opening:
+            initial_parts = assembled_parts("pending", "")
+            assistant_message.parts = initial_parts
+            batch_ack = self.db.get_bind().dialect.name == 'sqlite' and not any((
+                tool_record, source_record, fetch_notice_record, graph_component_record, graph_progress_record, context_summary,
+            ))
+
+            def redo_acknowledgement() -> None:
+                acknowledgement_record.status = 'completed'
+                assistant_message.parts = initial_parts
+
+            self._stream_redo_fn = redo_acknowledgement
+            append_opening(3, defer=batch_ack)
         if tool_record is not None:
             initial_events.append(self._append_event(
                 session_id=session_id, message_id=assistant_message.id,
@@ -15486,27 +15386,10 @@ class ChatService:
                 )
             )
             sequence += 1
-        initial_events.append(
-            self._append_event(
-                session_id=session_id,
-                message_id=assistant_message.id,
-                message_version_id=assistant_version.id,
-                part_id=text_record.id,
-                sequence=sequence,
-                event_type="part.started",
-                payload={
-                    "part": self._part_snapshot(
-                        text_record.id,
-                        "text",
-                        "pending",
-                        "",
-                        text_record.data,
-                    )
-                },
-            )
-        )
-        sequence += 1
-        self._flush_event_buffer()
+        if not bundled_opening:
+            append_opening(4)
+            self._flush_event_buffer()
+            self._stream_redo_fn = None
 
         def stream() -> Iterable[str]:
             nonlocal sequence, provider_trace, source_record, next_stream_part_ordinal
@@ -15536,7 +15419,6 @@ class ChatService:
             # Once answer.started is sent the frontend collapses the process
             # chain and freezes the thinking duration; it must never be revoked.
             answer_started = False
-            answer_started_at: datetime | None = None
 
             def mark_invocation_started():
                 nonlocal active_invocation_started
@@ -15551,34 +15433,28 @@ class ChatService:
                     active_usage_recorded = True
                     return None
                 observed = dict(usage if usage is not None else getattr(self.model_provider, "last_usage", {}) or {})
-                event = self.billing.record_usage(
-                    active_quote, input_tokens=int(observed.get("input_tokens") or 0),
-                    output_tokens=int(observed.get("output_tokens") or 0),
-                    cached_input_tokens=int(observed.get("cached_input_tokens") or 0),
-                    cache_creation_input_tokens=int(observed.get("cache_creation_input_tokens") or 0),
-                    reasoning_tokens=int(observed.get("reasoning_tokens") or 0), attempt=active_attempt_no,
-                    latency_ms=int((time.monotonic() - active_started_at) * 1000),
-                    remote_request_id=getattr(self.model_provider, "last_request_id", None),
-                    usage_reported=bool(observed), usage_units=observed,
+                if fixed_chat:
+                    # Billing acquires the budget writer and flushes this same session.
+                    # Publish pending event payloads before it enters the shared lock.
+                    if self._live_tail and self._stream_checkpoint_fn:
+                        self._stream_checkpoint_fn()
+                    prewrite_payloads(self.db)
+                event = record_invocation_usage(
+                    self.billing, active_quote, self.model_provider, observed,
+                    attempt=active_attempt_no, started_at=active_started_at,
                 )
                 active_usage_recorded = True
                 return event
 
             def maybe_start_answer() -> Iterable[str]:
-                """Emit the final-answer boundary and freeze thinking duration."""
-                nonlocal answer_started, answer_started_at, provider_trace, sequence
+                nonlocal answer_started, sequence
                 if answer_started:
                     return
                 started = utc_now()
                 answer_started = True
-                answer_started_at = started
-                text_record.data = {**(text_record.data or {}), "kind": "final_answer"}
-                thinking_ms = max(
-                    0,
-                    round((started - generation_started_at).total_seconds() * 1000),
+                boundary = mark_final_answer(
+                    text_record, provider_trace, generation_started_at=generation_started_at, started_at=started,
                 )
-                provider_trace["final_answer_started_at"] = started.isoformat()
-                provider_trace["thinking_duration_ms"] = thinking_ms
                 envelope = self._append_event(
                     session_id=session_id,
                     message_id=assistant_message.id,
@@ -15586,13 +15462,7 @@ class ChatService:
                     part_id=text_record.id,
                     sequence=sequence,
                     event_type="answer.started",
-                    payload={
-                        "data": {"kind": "final_answer"},
-                        "final_part_id": text_record.id,
-                        "boundary_sequence": text_record.ordinal,
-                        "started_at": started.isoformat(),
-                        "thinking_duration_ms": thinking_ms,
-                    },
+                    payload=boundary,
                 )
                 sequence += 1
                 yield self._encode_event(envelope)
@@ -16030,6 +15900,8 @@ class ChatService:
                         if structured_chat
                         else []
                     )
+                    if structured_chat and payload.agent_mode and payload.practice:
+                        tool_definitions = [*tool_definitions, *practice_tools(payload.practice)]
                     tool_definitions = self._effective_turn_tools(tool_definitions)
                     provider_trace["prompt"]["tools"] = sorted(
                         tool["function"]["name"] for tool in tool_definitions if tool.get("function", {}).get("name")
@@ -16517,32 +16389,9 @@ class ChatService:
                                 tool_record = started_parts.pop(tool_index)
                                 tool_name = tool_record.data['tool_name']
                                 input_data = tool_record.data['input']
-                                # Show the particle canvas while generate_image runs.
-                                pending_image_record: MessagePartRecord | None = None
-                                if tool_name == "generate_image" and isinstance(
-                                    input_data, dict
-                                ):
-                                    (
-                                        pending_image_record,
-                                        pending_image_event,
-                                    ) = self._start_generate_image_placeholder(
-                                        session_id=session_id,
-                                        assistant_message_id=assistant_message.id,
-                                        assistant_version_id=assistant_version.id,
-                                        input_data=input_data,
-                                        next_ordinal=next_stream_part_ordinal,
-                                        sequence=sequence,
-                                        streamed_parts=streamed_parts,
-                                    )
-                                    next_stream_part_ordinal += 1
-                                    sequence += 1
-                                    yield pending_image_event
-                                # Reserve the artifact ordinal for slow publish
-                                # tools (web app / image / file) so the canvas
-                                # can render a placeholder before the tool returns.
                                 pending_artifact_record: MessagePartRecord | None = None
                                 if (
-                                    tool_name in self._SLOW_ARTIFACT_TOOLS
+                                    tool_name in PLACEHOLDER_TOOLS
                                     and isinstance(input_data, dict)
                                 ):
                                     started_artifact = self._start_pending_artifact_placeholder(
@@ -16685,21 +16534,6 @@ class ChatService:
                                 )
                                 sequence += 1
                                 yield self._encode_event(tool_completed)
-                                if pending_image_record is not None:
-                                    finish_event = self._finish_generate_image_placeholder(
-                                        pending_image_record,
-                                        session_id=session_id,
-                                        assistant_message_id=assistant_message.id,
-                                        assistant_version_id=assistant_version.id,
-                                        result_meta=(
-                                            result_meta
-                                            if isinstance(result_meta, dict)
-                                            else {}
-                                        ),
-                                        sequence=sequence,
-                                    )
-                                    sequence += 1
-                                    yield finish_event
                                 if pending_artifact_record is not None:
                                     finish_artifact_event = self._finish_pending_artifact_placeholder(
                                         pending_artifact_record,
@@ -16707,6 +16541,7 @@ class ChatService:
                                         assistant_message_id=assistant_message.id,
                                         assistant_version_id=assistant_version.id,
                                         result_meta=result_meta if isinstance(result_meta, dict) else {},
+                                        generated_image=tool_name == "generate_image",
                                         sequence=sequence,
                                     )
                                     sequence += 1
@@ -17069,7 +16904,17 @@ class ChatService:
                         persist_response_items(invocation_response_items)
                         assistant_message.provider_trace = dict(provider_trace)
                         assistant_version.provider_trace = dict(provider_trace)
-                        self._flush_event_buffer()
+                        # Billing has already committed the answer prefix. For a
+                        # plain answer the very next write is the terminal event;
+                        # include this trace there instead of publishing it twice.
+                        if (bundled_opening and answer_started and not payload.agent_mode and not streamed_parts
+                                and not invocation_response_items and not self.db.new and not self.db.deleted
+                                and not session_holds_write_gate(self.db)
+                                and all(obj is assistant_message or obj is assistant_version for obj in self.db.dirty)):
+                            self._finish_primary_batch()
+                            self._begin_event_batching()
+                        else:
+                            self._flush_event_buffer()
                         from app.services.rich_response import TOOL_PROTOCOL_SUPPRESSED_FALLBACK
                         if (
                             structured_chat
@@ -17255,15 +17100,12 @@ class ChatService:
                             assistant_message.parts = assembled_parts(
                                 "streaming", final_text
                             )
-                        if max_attempts is not None and attempt_no >= max_attempts:
-                            exhausted = self._append_event(session_id=session_id, message_id=assistant_message.id, message_version_id=assistant_version.id, part_id=None, sequence=sequence, event_type="provider.retry.exhausted", payload={"attempt_no": attempt_no, "max_retries": max(0, max_attempts - 1), "max_attempts": max_attempts, "error_category": error_category})
-                            sequence += 1
-                            self.db.commit()
-                            yield self._encode_event(exhausted)
-                            raise
-                        # Transient retries have their own counter; agent tool
-                        # rounds keep advancing attempt_no without spending it.
-                        if stream_retry_count >= len(self.retry_delays):
+                        retry = plan_stream_retry(
+                            operation="send", attempt_no=attempt_no, max_attempts=max_attempts,
+                            retries_used=stream_retry_count, delays=self.retry_delays,
+                            jitter_ratio=self.retry_jitter_ratio, error_category=error_category,
+                        )
+                        if retry.delay is None:
                             exhausted = self._append_event(
                                 session_id=session_id,
                                 message_id=assistant_message.id,
@@ -17271,20 +17113,14 @@ class ChatService:
                                 part_id=None,
                                 sequence=sequence,
                                 event_type="provider.retry.exhausted",
-                                payload={
-                                    "attempt_no": attempt_no,
-                                    "max_retries": len(self.retry_delays),
-                                    "max_attempts": max_attempts,
-                                    "error_category": error_category,
-                                },
+                                payload=retry.exhausted_payload(),
                             )
                             sequence += 1
                             self.db.commit()
                             yield self._encode_event(exhausted)
                             raise
-                        delay = _jittered_delay(self.retry_delays[stream_retry_count], self.retry_jitter_ratio)
                         stream_retry_count += 1
-                        attempt.backoff_ms = int(delay * 1000)
+                        attempt.backoff_ms = int(retry.delay * 1000)
                         if final_text != text_before_invocation:
                             final_text = text_before_invocation
                             text_record.status = "pending"
@@ -17312,31 +17148,31 @@ class ChatService:
                             )
                             sequence += 1
                             yield self._encode_event(replaced)
-                        retry_error_message = _safe_provider_error_message(exc, limit=180)
-                        _record_retry_attempt_trace(
-                            provider_trace,
-                            attempt_no=attempt_no + 1,
-                            max_retries=len(self.retry_delays),
-                            error_category=error_category,
-                            backoff_ms=int(delay * 1000),
-                            error_message=retry_error_message,
+                        retry_payload_data = retry.schedule(provider_trace, exc)
+                        scheduled = self._append_event(
+                            session_id=session_id,
+                            message_id=assistant_message.id,
+                            message_version_id=assistant_version.id,
+                            part_id=None,
+                            sequence=sequence,
+                            event_type="provider.retry.scheduled",
+                            payload=retry_payload_data,
                         )
-                        scheduled = self._append_event(session_id=session_id, message_id=assistant_message.id, message_version_id=assistant_version.id, part_id=None, sequence=sequence, event_type="provider.retry.scheduled", payload={"attempt_no": attempt_no + 1, "max_retries": len(self.retry_delays), "max_attempts": max_attempts, "error_category": error_category, "backoff_ms": int(delay * 1000), "error_message": retry_error_message})
                         sequence += 1
                         yield self._encode_event(scheduled)
                         self.db.commit()
-                        if delay:
-                            # Keep-alive during the backoff window (see retry_message).
-                            deadline = time.monotonic() + delay
-                            while True:
-                                remaining = deadline - time.monotonic()
-                                if remaining <= 0:
-                                    break
-                                yield ": provider-retry-backoff\n\n"
-                                time.sleep(min(5.0, remaining))
+                        yield from retry.backoff_heartbeats()
                         if cancelled():
                             raise _GenerationCancellationRequested()
-                        started = self._append_event(session_id=session_id, message_id=assistant_message.id, message_version_id=assistant_version.id, part_id=None, sequence=sequence, event_type="provider.retry.started", payload={"attempt_no": attempt_no + 1, "max_retries": len(self.retry_delays), "max_attempts": max_attempts})
+                        started = self._append_event(
+                            session_id=session_id,
+                            message_id=assistant_message.id,
+                            message_version_id=assistant_version.id,
+                            part_id=None,
+                            sequence=sequence,
+                            event_type="provider.retry.started",
+                            payload=retry.started_payload(),
+                        )
                         sequence += 1
                         yield self._encode_event(started)
 
@@ -17372,11 +17208,20 @@ class ChatService:
                     "kind": "final_answer",
                     "answer_flow": "ordinal",
                 }
-                self.db.flush()
+                # A plain text record is already persistent and the identity map
+                # exposes its final values. Defer DML until the terminal event and
+                # its payloads are ready. New/reordered parts still need a flush.
+                deferred_terminal = fixed_chat and not extra_records and not moved_records and not self.db.new
+                if not deferred_terminal:
+                    self.db.flush()
                 assistant_message.content = clean_full_text
-                parts = self._finalized_message_parts_snapshot(assistant_version.id)
+                with self.db.no_autoflush:
+                    parts = self._finalized_message_parts_snapshot(assistant_version.id)
                 assistant_message.parts = parts
                 final_answer_snapshot = (clean_full_text, first_segment, list(parts))
+                # The simple answer and its terminal event are delivered as a
+                # unit. Keep multi-part transitions on their own boundaries.
+                batch_terminal = self.db.get_bind().dialect.name == 'sqlite' and not extra_records and not moved_records
                 part_completed_event = self._append_event(
                     session_id=session_id,
                     message_id=assistant_message.id,
@@ -17384,6 +17229,7 @@ class ChatService:
                     part_id=text_record.id,
                     sequence=sequence,
                     event_type="part.completed",
+                    defer_start=batch_terminal,
                     payload={
                         "answer_finalizing": True,
                         "part": self._part_snapshot(
@@ -17464,15 +17310,41 @@ class ChatService:
                 if submission is not None:
                     submission.status = "completed"
                 self._touch_session(session_id)
-                # Event-driven memory extraction: enqueue a deduplicated job per
-                # completed (session, message). The durable queue replaces the
-                # polling hot path; the extraction scheduler remains only as a
-                # crash-recovery sweep for messages missed while the worker was
-                # down or the queue was disabled.
+                def redo_completed() -> None:
+                    text_record.status = 'completed'
+                    text_record.data = final_part_data
+                    assistant_message.status = assistant_version.status = 'completed'
+                    assistant_message.provider_trace = dict(provider_trace)
+                    assistant_version.provider_trace = dict(provider_trace)
+                    if submission is not None:
+                        submission.status = 'completed'
+                    self._touch_session(session_id)
+
+                final_part_data = dict(text_record.data or {})
+                self._stream_redo_fn = redo_completed
                 try:
-                    from app.services.durable_queue import (
-                        enqueue_memory_extraction,
+                    completed_event = self._append_event(
+                        session_id=session_id,
+                        message_id=assistant_message.id,
+                        message_version_id=assistant_version.id,
+                        part_id=None,
+                        sequence=sequence,
+                        event_type="message.completed",
+                        payload={
+                            "status": "completed",
+                            "answer_parts": stream_safe_answer_parts(parts),
+                            "provider_trace": provider_trace,
+                        },
                     )
+                finally:
+                    self._stream_redo_fn = None
+                sequence += 1
+                terminal_event_persisted = True
+
+                # Extraction uses another session. It must see the completed
+                # message and must never wait on our uncommitted writer.
+                try:
+                    from app.services.durable_queue import enqueue_memory_extraction
 
                     enqueue_memory_extraction(
                         self.workspace_id,
@@ -17486,21 +17358,6 @@ class ChatService:
                         session_id,
                         exc_info=True,
                     )
-                completed_event = self._append_event(
-                    session_id=session_id,
-                    message_id=assistant_message.id,
-                    message_version_id=assistant_version.id,
-                    part_id=None,
-                    sequence=sequence,
-                    event_type="message.completed",
-                    payload={
-                        "status": "completed",
-                        "answer_parts": stream_safe_answer_parts(parts),
-                        "provider_trace": provider_trace,
-                    },
-                )
-                sequence += 1
-                terminal_event_persisted = True
                 yield self._encode_event(part_completed_event)
                 for extra_completed_event in extra_completed_events:
                     yield extra_completed_event
