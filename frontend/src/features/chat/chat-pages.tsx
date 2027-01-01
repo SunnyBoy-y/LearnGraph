@@ -4,7 +4,6 @@ import { ACPSessionBar } from "@/features/acp/acp-session-bar";
 import { ACPPermissionBanner } from "@/features/acp/acp-permission-banner";
 import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
 import { buildACPComposerRequest } from "@/features/acp/acp-composer-request";
-import { runtimeUnavailableNotice } from "@/lib/execution-runtime";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
   useCallback,
@@ -108,7 +107,7 @@ import {
   requeueQueuedTurn,
   updateQueuedTurn,
 } from "@/api/queued-turns";
-import { beginStreamStats, deltaTextOf, recordStreamDelta } from "@/features/chat/stream-stats";
+import { beginStreamStats, deltaTextOf, markTurn, recordStreamDelta } from "@/features/chat/stream-stats";
 import { toast } from '@/lib/notifications';
 import { adaptivePollInterval, useNetworkQuality } from '@/lib/network-quality';
 import { ComposerFeedback, useComposerFeedback } from '@/components/chat/composer-feedback';
@@ -127,7 +126,6 @@ import {
   createSession,
   discoverProviderModels,
   generateSessionSuggestedPrompts,
-  getAgentSandboxReadiness,
   getGraph,
   getMessageSnapshot,
   getSessionContextUsage,
@@ -4024,7 +4022,7 @@ export function ChatCanvasPage() {
   );
   // Opening a blank canvas never creates a server record. Commit only when
   // sending content or explicitly starting a voice interaction.
-  const ensureDraftSession = useCallback((): Promise<Session> => {
+  const ensureDraftSession = useCallback((traceId?: string): Promise<Session> => {
     const scope = `${draftSessionScope(workspaceId, draftProjectId)}:${goalMode ? "goal" : "chat"}`;
     const existing = draftSessionCreationRef.current;
     if (existing?.scope === scope) return existing.promise;
@@ -4050,7 +4048,7 @@ export function ChatCanvasPage() {
           graph_id: initialNode?.graphId ?? project?.primary_graph_id ?? null,
           current_node_id: initialNode?.nodeId ?? null,
         },
-        { headers: { "Idempotency-Key": getDraftSessionCreationKey(scope) } },
+        { headers: { "Idempotency-Key": getDraftSessionCreationKey(scope), ...(traceId ? { "X-Chat-Trace": traceId } : {}) } },
       );
       setDraftSessionId(session.id, session.project_id ?? null);
       return session;
@@ -4503,30 +4501,11 @@ export function ChatCanvasPage() {
     ],
   );
 
-  const ensureAgentSandboxReady = useCallback(async (): Promise<boolean> => {
-    // R-007: agentic chat must still run without Docker. Sandbox tools degrade
-    // server-side; only warn here so non-sandbox agent work is not blocked.
-    try {
-      const readiness = await getAgentSandboxReadiness();
-      if (readiness.available) return true;
-      const notice = runtimeUnavailableNotice(readiness);
-      toast.message(notice.title, { description: notice.description });
-      return true;
-    } catch (error) {
-      toast.message(translateUi("无法检查智能体沙箱状态", "Unable to check agent sandbox status"), {
-        description:
-          error instanceof Error
-            ? translateUi("{v0} 将继续发送；沙箱工具可能不可用。", "{v0} Sending will continue; sandbox tools may be unavailable.", { v0: String(error.message) })
-            : translateUi("将继续发送；沙箱工具可能不可用。", "Sending will continue; sandbox tools may be unavailable."),
-      });
-      return true;
-    }
-  }, [ uiLocale()]);
-
   const send = useCallback(
     async (
       contentValue: string,
       options: {
+        submittedAt?: number;
         fileIds?: string[];
         attachmentFiles?: FileRecord[];
         graphAction?: GraphAction;
@@ -4537,7 +4516,6 @@ export function ChatCanvasPage() {
         imageSize?: ImageSize;
         sourceFileIds?: string[];
         claim?: PendingSendDraft["claim"];
-        sandboxPreflighted?: boolean;
         selectionContext?: MessageSelectionContext | null;
         uiAction?: MessageCreateRequest["ui_action"];
         stickers?: Sticker[];
@@ -4582,15 +4560,6 @@ export function ChatCanvasPage() {
         return;
       }
       const requestedGenerationMode = options.generationMode ?? generationMode;
-      if (
-        requestedGenerationMode === "text" &&
-        effectiveAgentMode &&
-        !options.analysisOnly &&
-        !options.sandboxPreflighted
-      ) {
-        if (!(await ensureAgentSandboxReady())) return;
-      }
-      if (viewingComposerScopeRef.current !== conversationResetKey) return;
       // Image retries can override the composer selection with an explicit
       // provider/model so switching models does not race React state updates.
       const overrideImageProvider =
@@ -4634,6 +4603,8 @@ export function ChatCanvasPage() {
         return;
       }
       const stamp = Date.now();
+      const traceId = createUuid();
+      const start = options.submittedAt ?? performance.now();
       const operationId = latestOperationId.current + 1;
       latestOperationId.current = operationId;
       const user: Message = {
@@ -4708,6 +4679,8 @@ export function ChatCanvasPage() {
         provider_trace: {},
         created_at: new Date().toISOString(),
       };
+      beginStreamStats(assistant.id, stamp - (performance.now() - start), { traceId, start, marks: {} });
+      markTurn(assistant.id, 'validated');
       setLocalMessages((current) => [...current, user, assistant]);
       // 只在发送时定位用户消息，后续生成沿用这个锚点。
       notifyUserTurnStarted(user.id);
@@ -4718,7 +4691,9 @@ export function ChatCanvasPage() {
       let targetSession = currentSession;
       if (sessionId === "new") {
         try {
-          targetSession = await ensureDraftSession();
+          markTurn(assistant.id, 'sessionStart');
+          targetSession = await ensureDraftSession(traceId);
+          markTurn(assistant.id, 'sessionReady');
           targetSessionId = targetSession.id;
           optimisticSessionId.current = targetSessionId;
           promotingDraftSessionIdRef.current = targetSessionId;
@@ -4953,19 +4928,23 @@ export function ChatCanvasPage() {
       );
       try {
         let consecutiveFailures = 0;
+        let requestNumber = 0;
         while (!controller.signal.aborted) {
           let transientError: unknown;
           let terminalFailure = "";
           let receivedEventThisAttempt = false;
           try {
+            markTurn(assistant.id, `dispatch${++requestNumber}`);
             for await (const event of streamSessionMessage(targetSessionId, request, {
               signal: controller.signal,
               seenEventIds,
               headers: {
                 "Idempotency-Key": idempotencyKey,
+                "X-Chat-Trace": traceId,
                 ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
               },
             })) {
+              if (!receivedEventThisAttempt) markTurn(assistant.id, `event${requestNumber}`);
               receivedEventThisAttempt = true;
               consecutiveFailures = 0;
               if (event.id) lastEventId = event.id;
@@ -5353,7 +5332,6 @@ export function ChatCanvasPage() {
       responseMode,
       effectiveAgentMode,
       effectiveThinkingMode,
-      ensureAgentSandboxReady,
       ensureDraftSession,
       searchRoute,
       sessionId,
@@ -5516,6 +5494,7 @@ export function ChatCanvasPage() {
       _event?: unknown,
       draft?: PendingSendDraft,
     ) => {
+      const submittedAt = performance.now();
       if (viewingComposerScopeRef.current !== conversationResetKey) return false;
       if (closeSessionMutation.isPending || sessionIsClosed) return false;
       if (acpSession.attaching || acpSession.detaching) return false;
@@ -5842,15 +5821,6 @@ export function ChatCanvasPage() {
             return false;
           }
         }
-        if (
-          requestedGenerationMode === "text" &&
-          effectiveAgentMode &&
-          !goalMode &&
-          !requestsTeachBack(trimmedText) &&
-          !(await ensureAgentSandboxReady())
-        ) {
-          return false;
-        }
         const contentText =
           requestedGenerationMode === "image"
             ? message.text.replace(/^\s*@绘图(?=\s|$)/u, "").trim()
@@ -5990,13 +5960,13 @@ export function ChatCanvasPage() {
             // 挖掘学习需求与方向，创建/确认 Goal，再生成待审核的图谱提案，
             // 与普通对话共用同一套 provider/model/thinking 协议。
             const sending = send(content, {
+              submittedAt,
               claim: draft?.claim,
               fileIds,
               attachmentFiles,
               stickers: effectiveStickers,
               generationMode: "text",
               requireStreamSvg: effectiveRequireStreamSvg,
-              sandboxPreflighted: true,
             });
             clearSubmittedDraft();
             void sending.catch(() => undefined);
@@ -6012,6 +5982,7 @@ export function ChatCanvasPage() {
           return true;
         } else {
           const sending = send(content, {
+            submittedAt,
             claim: draft?.claim,
             fileIds,
             attachmentFiles:
@@ -6021,8 +5992,6 @@ export function ChatCanvasPage() {
             requireStreamSvg: effectiveRequireStreamSvg,
             imageSize: effectiveImageSize,
             sourceFileIds,
-            sandboxPreflighted:
-              requestedGenerationMode === "text" && effectiveAgentMode,
           });
           clearSubmittedDraft();
           void sending.catch(() => undefined);
@@ -6054,7 +6023,6 @@ export function ChatCanvasPage() {
       setPendingStickers,
       setLongPaste,
       setGenerationMode,
-      ensureAgentSandboxReady,
       generationMode,
       goalFlow,
       requireStreamSvg,
@@ -7634,7 +7602,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     { content: string; messageId: string; sourceSessionId: string }
   >({
     mutationFn: async ({ content, messageId, sourceSessionId }) => {
-      if (effectiveAgentMode && !(await ensureAgentSandboxReady())) return false;
       const answer = messages.find(
         (message) => message.role === "assistant" && message.parent_message_id === messageId,
       );
@@ -7725,6 +7692,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         provider_trace: sourceMessage ? { optimistic_target_message_id: messageId } : {},
         created_at: new Date().toISOString(),
       };
+      const traceId = createUuid();
+      beginStreamStats(tempId, Date.now(), { traceId, start: performance.now(), marks: {} });
       setLocalMessages((current) => [...current, retryMessage]);
       const controller = new AbortController();
       abortRef.current = controller;
@@ -7796,13 +7765,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       try {
         let streamError: unknown;
         try {
+          markTurn(tempId, 'dispatch1');
           for await (const event of retrySessionMessage(
             sourceSessionId,
             requestMessageId ?? messageId,
             payload,
-            { signal: controller.signal },
+            { signal: controller.signal, headers: { 'X-Chat-Trace': traceId } },
           )) {
-            consumeRetryEvent(streamData(event.data));
+            const data = streamData(event.data);
+            markTurn(tempId, 'event1');
+            recordStreamDelta(tempId, deltaTextOf(data));
+            consumeRetryEvent(data);
           }
         } catch (error) {
           if (controller.signal.aborted) throw error;
@@ -8749,6 +8722,23 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     });
   };
 
+  const cancelUserEdit = useCallback(() => {
+    setEditingMessageId(null);
+    setEditingMessageContent("");
+  }, []);
+  const startUserEdit = useCallback((message: Message) => {
+    setEditingMessageId(message.id);
+    setEditingMessageContent(message.content);
+  }, []);
+  const saveUserEdit = useLatestCallback((message: Message) => {
+    const content = editingMessageContent.trim();
+    if (content) editMessage.mutate({ content, messageId: message.id, sourceSessionId: message.session_id });
+  });
+  const retryUserVoice = useLatestCallback((message: Message) => {
+    const clientId = message.provider_trace?.client_message_id;
+    if (typeof clientId === "string") void voiceSessionController.retryText(clientId);
+  });
+
   const renderRoundTasks = (tasks:VoiceTask[], sourceText?:string) => {
     if (!tasks.length) return null;
     const interactive = tasks.some(task => liveTaskIds.current.has(task.taskId));
@@ -8985,36 +8975,18 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                             : message.content
                         }
                         message={message}
-                        onCancelEdit={() => {
-                          setEditingMessageId(null);
-                          setEditingMessageContent("");
-                        }}
+                        onCancelEdit={cancelUserEdit}
                         onEditValueChange={setEditingMessageContent}
                         onOpenSelectionExplanation={handleOpenSelectionExplanation}
                         onOpenSelectionTranslation={handleOpenSelectionTranslation}
                         onRetryVoice={
                           message.provider_trace?.retryable === true &&
                           typeof message.provider_trace?.client_message_id === "string"
-                            ? () => {
-                                void voiceSessionController.retryText(
-                                  String(message.provider_trace?.client_message_id),
-                                );
-                              }
+                            ? retryUserVoice
                             : undefined
                         }
-                        onSaveEdit={() => {
-                          const content = editingMessageContent.trim();
-                          if (!content) return;
-                          editMessage.mutate({
-                            content,
-                            messageId: message.id,
-                            sourceSessionId: message.session_id,
-                          });
-                        }}
-                        onStartEdit={() => {
-                          setEditingMessageId(message.id);
-                          setEditingMessageContent(message.content);
-                        }}
+                        onSaveEdit={saveUserEdit}
+                        onStartEdit={startUserEdit}
                         selectionMarks={selectionExplanationMarks}
                         translationMarks={selectionTranslationMarks}
                         versionNavigation={userVersionNavigation(message)}

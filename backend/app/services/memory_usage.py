@@ -6,8 +6,11 @@ invent a new requirement. Task evidence and user preferences remain distinct.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import OrderedDict
+from hashlib import sha256
 import math
 import re
+import threading
 import unicodedata
 
 
@@ -89,7 +92,33 @@ def lexical_relevance(query: str, content: str) -> float:
     return len(left & right) / math.sqrt(len(left) * len(right)) if left and right else 0.0
 
 
+_classifications = OrderedDict()
+_classification_lock = threading.Lock()
+
+
 def classify_memory(content: str, memory_type: str = "semantic_memory") -> dict[str, str | int]:
+    # Only the code-versioned text classification is stable. Never cache the
+    # text, a user's policy, evidence verification or applicability decision.
+    key = (memory_type, sha256(content.encode("utf-8")).digest())
+    with _classification_lock:
+        cached = _classifications.get(key)
+        if cached is not None:
+            _classifications.move_to_end(key)
+            return cached.copy()
+    result = _classify_memory(content, memory_type)
+    with _classification_lock:
+        _classifications[key] = result.copy()
+        if len(_classifications) > 4096:
+            _classifications.popitem(last=False)
+    return result
+
+
+def broad_recall(query: str) -> bool:
+    return bool(_SELF_RECALL.search(query) or _PERSONALIZE.search(query) or _RECALL.search(query)
+                or re.search(r"偏好|喜好|喜欢什么|喜欢啥|what.{0,12}(?:like|prefer)", query, re.I))
+
+
+def _classify_memory(content: str, memory_type: str) -> dict[str, str | int]:
     if memory_type == "external_reference":
         return {"version": 1, "role": "fact", "status": "observed", "allowed_effect": "context"}
     if memory_type in {"event_summary", "decision", "strategy_effectiveness"}:

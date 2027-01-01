@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode, useState, type ComponentProps, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -53,14 +53,23 @@ function fixture(initial: SidebarFolderState = {}, overrides: Partial<SessionPro
 }
 
 async function openMenu(trigger: string) {
-  fireEvent.keyDown(screen.getByRole('button', { name: trigger }), { key: 'Enter' })
+  const button = screen.getByLabelText(trigger, { selector: 'button' })
+  expect(button).toHaveRole('button')
+  expect(button).toHaveAccessibleName(trigger)
+  expect(button).toBeVisible()
+  fireEvent.keyDown(button, { key: 'Enter' })
   return screen.findByRole('menu')
 }
 
 async function enterBatchMode(trigger = '管理项目分组') {
   await openMenu(trigger)
   fireEvent.click(screen.getByRole('menuitem', { name: '批量管理' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: '退出批量管理' })).toBeVisible())
+  const exit = await screen.findByLabelText('退出批量管理', { selector: 'button' })
+  await waitFor(() => expect(exit).toBeVisible())
+  expect(exit).toHaveRole('button')
+  // The test list renders every row. Scope toolbar queries so each click doesn't
+  // recompute the accessible name of every session button in the full page.
+  return within(exit.closest<HTMLElement>('.sidebar-sessions__batch-bar')!)
 }
 
 describe('sidebar generation status', () => {
@@ -473,13 +482,15 @@ describe('sidebar batch management', () => {
   it('keeps the 100-session limit across evicted pages and still allows cancelling all selections', async () => {
     const sessions = Array.from({ length: 105 }, (_, index) => ({ id: `r${index}`, title: `会话 ${index}`, pinned: false, status: 'active' }))
     const { props, load, update } = fixture({}, { projects: [], ungroupedSessions: sessions })
-    await enterBatchMode()
-    fireEvent.click(screen.getByRole('button', { name: '全选已加载' }))
-    expect(screen.getAllByRole('checkbox').filter(checkbox => checkbox.getAttribute('aria-checked') === 'true')).toHaveLength(100)
-    const unchecked = screen.getAllByRole('checkbox').find(checkbox => checkbox.getAttribute('aria-checked') === 'false')!
+    const toolbar = await enterBatchMode()
+    fireEvent.click(toolbar.getByRole('button', { name: '全选已加载' }))
+    const checkboxes = screen.getAllByRole('checkbox')
+    expect(checkboxes).toHaveLength(sessions.length)
+    expect(checkboxes.filter(checkbox => checkbox.getAttribute('aria-checked') === 'true')).toHaveLength(100)
+    const unchecked = checkboxes.find(checkbox => checkbox.getAttribute('aria-checked') === 'false')!
     fireEvent.click(unchecked)
     expect(unchecked).not.toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
+    fireEvent.click(toolbar.getByRole('button', { name: '批量删除' }))
     expect(vi.mocked(props.onRequestSessionBatchDeletion).mock.lastCall?.[0]).toHaveLength(100)
     const next = { id: 'next', title: '后续会话', pinned: false, status: 'active' }
     update({ ungroupedSessions: [next] })
@@ -498,16 +509,17 @@ describe('sidebar batch management', () => {
   it('shows project-covered sessions as selected even beyond the standalone-session limit', async () => {
     const sessions = Array.from({ length: 101 }, (_, index) => ({ id: `s${String(index).padStart(3, '0')}`, title: `项目会话 ${index}`, pinned: false, status: 'active', project_id: 'p1' }))
     const { props } = fixture({ 'project:p1': true }, { projects: [{ id: 'p1', title: '大项目', status: 'active', sessions }], ungroupedSessions: [] })
-    await enterBatchMode('管理项目 大项目')
+    const toolbar = await enterBatchMode('管理项目 大项目')
     fireEvent.click(screen.getByRole('checkbox', { name: '选择项目 大项目' }))
-    expect(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' })).toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
+    const lastSession = screen.getByRole('checkbox', { name: '选择对话 项目会话 100' })
+    expect(lastSession).toBeChecked()
+    fireEvent.click(toolbar.getByRole('button', { name: '批量删除' }))
     expect(props.onRequestMixedBatchDeletion).toHaveBeenCalledExactlyOnceWith(props.projects, [])
     // Unchecking a project-covered child must remove project selection, not accidentally add that child.
-    fireEvent.click(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' }))
+    fireEvent.click(lastSession)
     expect(screen.getByRole('checkbox', { name: '选择项目 大项目' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: '选择对话 项目会话 100' })).not.toBeChecked()
-    fireEvent.click(screen.getByRole('button', { name: '批量删除' }))
+    fireEvent.click(toolbar.getByRole('button', { name: '批量删除' }))
     expect(vi.mocked(props.onRequestSessionBatchDeletion).mock.lastCall?.[0]).toHaveLength(100)
   })
 

@@ -45,6 +45,7 @@ def test_im_switch_requires_explicit_provider_for_same_name(monkeypatch):
 ])
 def test_history_requires_model_and_connection_match(change, native):
     service = object.__new__(ChatService)
+    service.workspace_id = "w"
     service.model_provider = NS(provider_id="a", provider_type="openai_responses", model_id="m")
     service._session_timeline = lambda _: [NS(id="m", status="completed", role="assistant", content="answer", parts=[])]
     trace = {**model_identity(service.model_provider), **change}
@@ -57,6 +58,7 @@ def test_history_requires_model_and_connection_match(change, native):
     message = service._structured_history_messages("s")[0]
     assert message.content == "answer"
     assert bool(message.reasoning_content) == bool(message.response_items) == native
+    assert service.db.scalars.call_count == (3 if native else 2)
 
 
 def test_checkpoint_from_different_model_loses_opaque_state():

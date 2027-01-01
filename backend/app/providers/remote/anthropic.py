@@ -4,9 +4,10 @@ import json
 import re
 from collections.abc import Iterable
 from copy import deepcopy
-from typing import Any
+from typing import Any, ContextManager
 
 import httpx
+from app.providers.remote.http_pool import lease_client
 
 from app.providers.model_options import ModelCapabilityError
 from app.providers.ports.model import ProviderChatMessage, ProviderStreamEvent, ProviderUsage, read_cache_count
@@ -107,7 +108,12 @@ class AnthropicMessagesProvider(_StreamingHTTPProvider):
         # selected via the body ``stream`` flag rather than Accept negotiation.
         self.base_url = normalize_anthropic_api_base_url(self.base_url)
 
-    def _client(self) -> httpx.Client:
+    def _client(self) -> ContextManager[httpx.Client | _ReusableHTTPClient]:
+        if self.transport is None:
+            return lease_client(self, merge_provider_request_headers(
+                api_key=self.api_key, extra_headers=self.extra_headers, accept="application/json",
+                authorization_scheme="anthropic",
+            ))
         if self._http_client is None:
             self._http_client = _ReusableHTTPClient(
                 httpx.Client(

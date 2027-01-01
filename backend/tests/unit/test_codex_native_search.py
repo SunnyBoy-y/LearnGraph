@@ -26,6 +26,57 @@ MODEL = "gpt-5.5"
 CAPABILITIES = {"provider_family": "codex_chatgpt", "capability_source": "official_catalog"}
 
 
+def test_inference_refresh_rereads_after_waiting_and_rejects_account_change(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import asdict, replace
+    from threading import Barrier
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.core.config import Settings
+    from app.domain.models import ProviderSecret
+    from app.providers import factory
+    from app.providers.remote import codex
+    from app.services.provider_secrets import decrypt_provider_secret, encrypt_provider_secret
+
+    settings = Settings(_env_file=None, secret_provider="environment", master_key="unit-test-only-" * 4)
+    engine = create_engine(f"sqlite:///{tmp_path / 'refresh.db'}")
+    ProviderSecret.__table__.create(engine)
+    old = CodexCredentials("expired", "before", account_id="test-account")
+    fresh = replace(old, access_token="valid", refresh_token="after")
+    calls = []
+
+    def refresh(credentials, **kwargs):
+        calls.append(credentials)
+        return fresh
+
+    monkeypatch.setattr(codex, "access_token_expires_at", lambda token: 10**11 if token == "valid" else 1)
+    monkeypatch.setattr(codex, "refresh_codex_credentials", refresh)
+    barrier = Barrier(4)
+
+    def load(_):
+        barrier.wait(timeout=10)
+        return factory._inference_credentials(engine, "workspace", "test-provider", settings, old)
+
+    try:
+        with Session(engine) as db:
+            db.add(ProviderSecret(workspace_id="workspace", provider_id="test-provider",
+                                  **asdict(encrypt_provider_secret(settings, old.to_secret()))))
+            db.commit()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            assert list(pool.map(load, range(4))) == [fresh] * 4
+        assert calls == [old]
+        with Session(engine) as db:
+            row = db.get(ProviderSecret, "test-provider")
+            assert codex.parse_codex_credentials(decrypt_provider_secret(settings, row)) == fresh
+        with pytest.raises(codex.CodexAuthError, match="account changed"):
+            factory._inference_credentials(engine, "workspace", "test-provider", settings,
+                                           replace(old, account_id="different-account"))
+    finally:
+        engine.dispose()
+
+
 def test_only_codex_transport_gains_hosted_search():
     assert unified_model_defaults(MODEL, provider_type="codex_chatgpt")["hosted_web_search"] is True
     assert not unified_model_defaults(MODEL, provider_type="openai_compatible_chat").get("hosted_web_search")

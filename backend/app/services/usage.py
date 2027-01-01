@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections import OrderedDict, defaultdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-
 from app.core.errors import AppError
+from app.core.money import amount_text, currency_code, decimal_amount, exact_money
 from app.domain.models import (
     AuditEvent,
     ProviderConfig,
@@ -22,61 +25,60 @@ from app.repositories.domain import (
 )
 
 
-def _usage_accounting(events: list[UsageEvent]) -> dict:
-    from app.core.money import sum_amounts
+@dataclass(slots=True)
+class _Breakdown:
+    attempts: int = 0
+    total_tokens: int = 0
+    unknown_events: int = 0
+    cost: Decimal = Decimal(0)
 
-    reads, writes, invalid = [], [], 0
-    amounts: dict[str, list[str]] = {}
-    reported = []
-    itemized = 0
-    for event in events:
-        units = event.usage_units or {}
-        if event.cost_status == "provider_reported":
-            reported.append(event.cost_amount)
-        parts = (event.pricing_snapshot or {}).get("cost_components")
-        if event.cost_status == "priced" and isinstance(parts, dict):
-            itemized += 1
-            for name, price in parts.items():
-                kind = name.split(":", 1)[0]
-                amounts.setdefault(kind, []).append(price)
-        if event.cost_status in {"non_billable", "legacy_unknown"}:
-            continue
-        read, written = event.cached_input_tokens, event.cache_creation_input_tokens
+    def add(self, count: int, tokens: int, cost: Decimal, unknown: int) -> None:
+        self.attempts += count
+        self.total_tokens += tokens
+        self.unknown_events += unknown
+        self.cost += cost
+
+    def view(self, label: str) -> dict:
+        return dict(label=label, attempts=self.attempts, total_tokens=self.total_tokens,
+                    unknown_events=self.unknown_events, cost_amount=amount_text(self.cost))
+
+
+@dataclass(slots=True)
+class _CacheCounts:
+    cache_reported_requests: int = 0
+    cache_hit_requests: int = 0
+    cache_input_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_write_reports: int = 0
+    cache_invalid_requests: int = 0
+
+    def add(self, count: int, units: dict, inputs: int, read: int, written: int) -> None:
         if (
             units.get("cache_status") == "invalid"
             or min(read, written) < 0
-            or read + written > event.input_tokens
-            or units.get("uncached_input_tokens", event.input_tokens - read - written)
-            != event.input_tokens - read - written
+            or read + written > inputs
+            or units.get("uncached_input_tokens", inputs - read - written) != inputs - read - written
         ):
-            invalid += 1
-            continue
-        if event.input_tokens <= 0:
-            continue
+            self.cache_invalid_requests += count
+            return
+        if inputs <= 0:
+            return
         if (
             units.get("cache_status") != "not_reported"
             and type(units.get("cached_input_tokens")) is int
             and units["cached_input_tokens"] == read
         ):
-            reads.append(event)
+            self.cache_reported_requests += count
+            self.cache_hit_requests += count if read > 0 else 0
+            self.cache_input_tokens += inputs * count
+            self.cache_read_tokens += read * count
         if (
             type(units.get("cache_creation_input_tokens")) is int
             and units["cache_creation_input_tokens"] == written
         ):
-            writes.append(written)
-    return dict(
-        cache_reported_requests=len(reads),
-        cache_hit_requests=sum(e.cached_input_tokens > 0 for e in reads),
-        cache_input_tokens=sum(e.input_tokens for e in reads),
-        cache_read_tokens=sum(e.cached_input_tokens for e in reads),
-        cache_write_tokens=sum(writes),
-        cache_write_reports=len(writes),
-        cache_invalid_requests=invalid,
-        cost_components={key: sum_amounts(values) for key, values in amounts.items()},
-        component_requests=itemized,
-        provider_reported_amount=sum_amounts(reported),
-        provider_reported_requests=len(reported),
-    )
+            self.cache_write_tokens += written * count
+            self.cache_write_reports += count
 
 
 class UsageService:
@@ -160,6 +162,23 @@ class UsageService:
                     names[audit.resource_id] = display_name.strip()
         return names
 
+    def _sqlite_report_snapshot(self):
+        """Cache only committed views on the same physical SQLite connection."""
+        if self.db.get_bind().dialect.name != "sqlite" or self.db.new or self.db.dirty or self.db.deleted:
+            return None
+        conn = self.db.connection()
+        driver = conn.connection.driver_connection
+        if driver.in_transaction:
+            return None
+        # data_version tracks other connections; total_changes tracks this one
+        # (also rolled-back changes). Neither alone is a valid invalidation key.
+        version = (driver.execute("PRAGMA main.data_version").fetchone()[0], driver.total_changes)
+        state = conn.info.get("lg_usage_reports")
+        if state is None or state[0] != version:
+            state = conn.info["lg_usage_reports"] = (version, OrderedDict())
+        return state
+
+    @exact_money
     def summary(
         self,
         *,
@@ -170,69 +189,78 @@ class UsageService:
         start_at: datetime | None = None,
         end_at: datetime | None = None,
     ) -> UsageSummary:
-        from app.core.money import currency_code, sum_amounts
-
         currency = currency_code(currency)
         args = dict(
             provider_id=provider_id, model_id=model_id, feature=feature, start_at=start_at, end_at=end_at
         )
-        records = list(
-            self.db.scalars(
-                self._filtered_query(currency=currency, **args).where(UsageEvent.record_stage != "released")
-            ).all()
-        )
-        events = [event for event in records if event.record_stage == "settled"]
-        tokens = {
-            name: sum(getattr(event, name) for event in events)
-            for name in (
-                "input_tokens",
-                "cached_input_tokens",
-                "cache_creation_input_tokens",
-                "output_tokens",
-                "reasoning_tokens",
-                "total_tokens",
-            )
-        }
+        from app.services.usage_aggregation import usage_aggregates
+
+        query = self._filtered_query(currency=currency, _core=True, **args)
+        key = (self.workspace_id, currency, provider_id, model_id, feature, start_at, end_at)
+        snapshot = self._sqlite_report_snapshot()
+        if snapshot is not None and key in snapshot[1]:
+            snapshot[1].move_to_end(key)
+            return UsageSummary.model_validate_json(snapshot[1][key])
+        rows, components = usage_aggregates(self.db, query, _CacheCounts)
+        groups = {name: defaultdict(_Breakdown) for name in ("provider_id", "model_id", "feature", "day")}
+        totals, cache = _Breakdown(), _CacheCounts()
+        providers = set()
+        reserved = reported = Decimal(0)
+        inputs = reads = writes = outputs = reasoning = itemized = reports = 0
+        remote = False
+        for row in rows:
+            providers.add(row["provider_id"])
+            reserved += decimal_amount(row["reserved"] or 0)
+            if row["record_stage"] != "settled":
+                continue
+            cost = decimal_amount(row["cost"] or 0)
+            totals.add(row["count"], row["total_tokens"], cost, row["missing"])
+            for dimension in groups:
+                groups[dimension][str(row[dimension])].add(
+                    row["count"], row["total_tokens"], cost, row["missing"])
+            inputs += row["input_tokens"]
+            reads += row["cached_input_tokens"]
+            writes += row["cache_creation_input_tokens"]
+            outputs += row["output_tokens"]
+            reasoning += row["reasoning_tokens"]
+            remote |= bool(row["remote"])
+            reported += decimal_amount(row["reported"] or 0)
+            reports += row["reports"]
+            itemized += row["itemized"]
+            for name in cache.__dataclass_fields__:
+                setattr(cache, name, getattr(cache, name) + row[name])
         unknown = self.db.scalar(
             self._filtered_query(currency=None, **args)
             .where(UsageEvent.record_stage == "settled", UsageEvent.cost_status != "non_billable")
             .with_only_columns(func.count(UsageEvent.id))
         )
-        breakdown = {}
-        for dimension in ("provider_id", "model_id", "feature", "day"):
-            groups = {}
-            for event in events:
-                label = (
-                    event.created_at.date().isoformat() if dimension == "day" else getattr(event, dimension)
-                )
-                groups.setdefault(label, []).append(event)
-            breakdown[dimension] = [
-                dict(
-                    label=label,
-                    cost_amount=sum_amounts(event.cost_amount for event in members),
-                    attempts=len(members),
-                    total_tokens=sum(event.total_tokens for event in members),
-                    unknown_events=sum(event.cost_amount is None for event in members),
-                )
-                for label, members in sorted(groups.items())
-            ]
-        provider_names = self.resolve_provider_names(
-            {event.provider_id for event in records if event.provider_id}
-        )
-        return UsageSummary(
+        report = UsageSummary(
             workspace_id=self.workspace_id,
             currency=currency,
-            **tokens,
-            **_usage_accounting(events),
-            attempts=len(events),
-            cost_amount=sum_amounts(event.cost_amount for event in events),
-            reserved_amount=sum_amounts(event.reserved_amount for event in records),
-            unpriced_events=sum(event.cost_amount is None for event in events),
+            input_tokens=inputs, cached_input_tokens=reads, cache_creation_input_tokens=writes,
+            output_tokens=outputs, reasoning_tokens=reasoning, total_tokens=totals.total_tokens,
+            **asdict(cache),
+            cost_components={key: amount_text(value) for key, value in components.items()},
+            component_requests=itemized, provider_reported_amount=amount_text(reported),
+            provider_reported_requests=reports,
+            attempts=totals.attempts,
+            cost_amount=amount_text(totals.cost),
+            reserved_amount=amount_text(reserved),
+            unpriced_events=totals.unknown_events,
             unknown_currency_events=unknown,
-            remote_usage_recorded=any(event.cost_status != "non_billable" for event in events),
-            breakdown=breakdown,
-            provider_names=provider_names,
+            remote_usage_recorded=remote,
+            breakdown={name: [group.view(label) for label, group in sorted(values.items())]
+                       for name, values in groups.items()},
+            provider_names=self.resolve_provider_names(providers),
         )
+        if snapshot is not None and self._sqlite_report_snapshot() is snapshot:
+            encoded = report.model_dump_json().encode()
+            if len(encoded) <= 128 * 1024:
+                reports = snapshot[1]
+                reports[key] = encoded
+                while len(reports) > 8:
+                    reports.popitem(last=False)
+        return report
 
     def clear_events(
         self,
@@ -272,25 +300,27 @@ class UsageService:
         self,
         *,
         currency: str | None,
+        _core: bool = False,
         provider_id: str | None = None,
         model_id: str | None = None,
         feature: str | None = None,
         start_at: datetime | None = None,
         end_at: datetime | None = None,
     ):
-        from app.core.money import currency_code
         from app.services.billing import BillingService
 
         if start_at and end_at and BillingService._as_utc(start_at) >= BillingService._as_utc(end_at):
             raise AppError(422, "invalid_usage_period", "Period start must precede its exclusive end")
-        statement = self.usage.query().where(
-            UsageEvent.currency == currency_code(currency) if currency else UsageEvent.currency.is_(None)
+        columns = UsageEvent.__table__.c if _core else UsageEvent
+        statement = (select(UsageEvent.__table__).where(columns.workspace_id == self.workspace_id)
+                     if _core else self.usage.query()).where(
+            columns.currency == currency_code(currency) if currency else columns.currency.is_(None)
         )
         for name, value in (("provider_id", provider_id), ("model_id", model_id), ("feature", feature)):
             if value:
-                statement = statement.where(getattr(UsageEvent, name) == value)
+                statement = statement.where(getattr(columns, name) == value)
         if start_at:
-            statement = statement.where(UsageEvent.created_at >= BillingService._as_utc(start_at))
+            statement = statement.where(columns.created_at >= BillingService._as_utc(start_at))
         if end_at:
-            statement = statement.where(UsageEvent.created_at < BillingService._as_utc(end_at))
+            statement = statement.where(columns.created_at < BillingService._as_utc(end_at))
         return statement

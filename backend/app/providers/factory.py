@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 from app.providers.request_budget import request_byte_limit
 
@@ -13,6 +16,7 @@ from app.core.config import Settings
 from app.core.secret_store import SecretStoreUnavailable, secret_store_from_settings
 from app.domain.models import (
     ProviderConfig,
+    ProviderSecret,
     Workspace,
 )
 from app.domain.settings import FUNCTIONAL_MODEL_DEFAULTS_SETTING_KEY
@@ -108,6 +112,7 @@ from app.providers.remote.codex import (
     CODEX_BASE_URL,
     CodexAuthError,
     ensure_fresh_codex_credentials,
+    needs_codex_refresh,
     parse_codex_credentials,
 )
 from app.providers.remote.codex_provider import CodexResponsesProvider
@@ -412,6 +417,49 @@ def _pinned_model_rejection(capabilities: dict, model_id: str) -> str | None:
     return None
 
 
+_codex_refresh_locks = tuple(threading.Lock() for _ in range(64))
+
+
+def _inference_credentials(engine, workspace_id, provider_id, settings, credentials):
+    now = time.time()
+    if not needs_codex_refresh(credentials, now):
+        return ensure_fresh_codex_credentials(credentials, now=now)[0]
+    from app.providers.provider_plan_cache import invalidate_provider_plan_cache
+    from app.services.provider_secrets import decrypt_provider_secret, encrypt_provider_secret
+    from app.core.database_routing import bind_workspace_writer_scope
+
+    # Rotating tokens must be re-read after joining a concurrent refresh. No
+    # transaction or DB connection is held by this helper across the HTTP call.
+    lock = _codex_refresh_locks[hash((workspace_id, provider_id)) % len(_codex_refresh_locks)]
+    with lock:
+        filters = (ProviderSecret.workspace_id == workspace_id, ProviderSecret.provider_id == provider_id,
+                   ProviderSecret.revoked_at.is_(None))
+        with Session(engine) as read:
+            record = read.scalar(select(ProviderSecret).where(*filters))
+            if record is None:
+                raise CodexAuthError("Codex credentials are no longer active")
+            previous = record.ciphertext
+            current = parse_codex_credentials(decrypt_provider_secret(settings, record))
+        if credentials.account_id and current.account_id != credentials.account_id:
+            raise CodexAuthError("Codex account changed before inference")
+        fresh, changed = ensure_fresh_codex_credentials(current)
+        if current.account_id and fresh.account_id != current.account_id:
+            raise CodexAuthError("Codex account changed during refresh")
+        if changed:
+            encrypted = encrypt_provider_secret(settings, fresh.to_secret())
+            with Session(engine) as write:
+                bind_workspace_writer_scope(write, workspace_id)
+                result = write.execute(update(ProviderSecret).where(*filters, ProviderSecret.ciphertext == previous).values(
+                    ciphertext=encrypted.ciphertext, algorithm=encrypted.algorithm,
+                    key_provider=encrypted.key_provider, key_version=encrypted.key_version,
+                ))
+                if result.rowcount != 1:
+                    raise CodexAuthError("Codex credentials changed during refresh")
+                write.commit()
+            invalidate_provider_plan_cache(workspace_id, provider_id)
+        return fresh
+
+
 def model_provider_for_workspace(
     db: Session,
     workspace_id: str,
@@ -695,9 +743,7 @@ def model_provider_for_workspace(
             )
         if provider.provider_type == "codex_chatgpt":
             try:
-                credentials, _ = ensure_fresh_codex_credentials(
-                    parse_codex_credentials(api_key)
-                )
+                credentials = parse_codex_credentials(api_key)
             except CodexAuthError as exc:
                 return UnavailableModelProvider(
                     str(exc),
@@ -705,7 +751,9 @@ def model_provider_for_workspace(
                     model_id=resolved_model_id,
                 )
             common["capabilities"]["codex_plan_type"] = credentials.plan_type
-            return CodexResponsesProvider(**common, credentials=credentials)
+            return CodexResponsesProvider(**common, credentials=credentials, credential_loader=partial(
+                _inference_credentials, db.get_bind().engine, workspace_id, provider.id, settings,
+            ))
         if provider.provider_type == "openai_responses":
             return OpenAIResponsesProvider(**common)
         if provider.provider_type == "github_copilot":

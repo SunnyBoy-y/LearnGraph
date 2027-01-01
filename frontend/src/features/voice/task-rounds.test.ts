@@ -15,6 +15,29 @@ const task=(patch:Record<string,unknown>={}):VoiceTask=>mergeVoiceTaskSnapshots(
 const conversation=[message("u1","user",0,"turn-1"),message("a1","assistant",2,"turn-1"),message("u2","user",5,"turn-2"),message("a2","assistant",6,"turn-2")];
 
 describe("task output ownership in the conversation",()=>{
+ it("indexes identities once rather than scanning all messages for each task",()=>{
+  let reads=0;
+  const history=Array.from({length:1000},(_,i)=>{
+   const row=message("m"+i,i%2?"assistant":"user",i%50);
+   Object.defineProperty(row,"provider_trace",{get:()=>{reads++;return {};}});
+   return row;
+  });
+  const work=Array.from({length:500},(_,i)=>({...task(),taskId:"task"+i,parentMessageId:"m"+(998-i*2)}));
+  const rows=conversationTaskRows(history,work);
+  expect(rows.reduce((sum,row)=>sum+row.tasks.length,0)).toBe(500);
+  expect(reads).toBeLessThan(10_000);
+ });
+ it("keeps original first-identity and last-array-user semantics for out-of-order dates",()=>{
+  const history=[message("first","user",20,"same"),message("answer","assistant",21),message("last","user",5,"same")];
+  const rows=conversationTaskRows(history,[
+   {...task(),taskId:"identity",triggerTurnId:"same"},
+   {...task(),taskId:"legacy",triggerTurnId:undefined,createdAt:at(30),triggerCreatedAt:at(30)},
+   {...task(),taskId:"missing",triggerTurnId:"unloaded",triggerCreatedAt:at(10)},
+  ]);
+  expect(rows[0]).toMatchObject({kind:"task-round"});
+  expect(rows.find(row=>row.key==="answer")?.tasks[0].taskId).toBe("identity");
+  expect(rows.find(row=>row.key==="last")?.tasks[0].taskId).toBe("legacy");
+ });
  it("keeps a late result inside its initiating round when new questions arrive",()=>{
   const tasks=[task()];
   const rows=conversationTaskRows([...conversation,message("u3","user",40)],tasks);

@@ -36,8 +36,10 @@ export function SandboxReadinessNotice({ workspaceId }: { workspaceId: string })
   const readiness = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "agent-sandbox-readiness"),
     queryFn: getAgentSandboxReadiness,
+    staleTime: 15_000,
+    retry: false,
     refetchInterval: (query) =>
-      adaptivePollInterval(query.state.data?.available === false ? 5_000 : false),
+      adaptivePollInterval(query.state.data?.available === false ? 5_000 : 60_000),
   });
   const bootstrap = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "sandbox-bootstrap-status"),

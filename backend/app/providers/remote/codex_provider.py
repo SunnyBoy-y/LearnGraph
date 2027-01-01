@@ -14,14 +14,16 @@ instructions on the request.
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, ContextManager
 
 import httpx
 
 from app.providers.remote.codex import (
+    CodexAuthError,
     CodexCredentials,
     codex_request_headers,
 )
+from app.providers.remote.http_pool import lease_client
 from app.providers.remote.openai import (
     OpenAIResponsesProvider, _ReusableHTTPClient, ProviderHTTPError,
     ProviderResponseError, ProviderTimeoutError,
@@ -43,12 +45,14 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
         self,
         *args: Any,
         credentials: CodexCredentials,
+        credential_loader=None,
         instructions: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.provider_type = "codex_chatgpt"
         self.credentials = credentials
+        self.credential_loader = credential_loader
         self.instructions = instructions or CODEX_BASE_INSTRUCTIONS
         # Fallback for standalone calls with no durable conversation scope.
         self.session_id = str(uuid.uuid4())
@@ -91,10 +95,19 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
             raise ProviderTimeoutError("Codex structured generation timed out") from exc
         raise ProviderHTTPError("Codex stream ended without response.completed")
 
-    def _client(self) -> httpx.Client:
+    def _client(self) -> ContextManager[httpx.Client | _ReusableHTTPClient]:
         # The Codex transport uses session-id for cache affinity, separately
         # from the prompt_cache_key in the Responses body.
         session_id = getattr(self, "prompt_cache_key", None) or self.session_id
+        if self.credential_loader is not None:
+            try:
+                fresh = self.credential_loader(self.credentials)
+            except CodexAuthError as exc:
+                raise ProviderHTTPError(str(exc), status_code=401) from exc
+            if fresh != self.credentials:
+                self.reset_transport()
+                self.credentials = fresh
+                self.api_key = fresh.to_secret()
         if self._http_client is None:
             headers = codex_request_headers(
                 self.credentials,
@@ -104,6 +117,8 @@ class CodexResponsesProvider(OpenAIResponsesProvider):
             # Station-style custom headers may still be declared, but they can
             # never override the Codex credential headers.
             merged = {**self.extra_headers, **headers, "x-client-request-id": self.session_id}
+            if self.transport is None:
+                return lease_client(self, merged)
             self._http_client = _ReusableHTTPClient(
                 httpx.Client(
                     headers=merged,

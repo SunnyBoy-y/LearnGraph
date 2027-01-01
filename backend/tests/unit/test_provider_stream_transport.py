@@ -1,4 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import threading
 
 import httpx
 import pytest
@@ -6,6 +9,8 @@ import pytest
 from app.providers.error_policy import provider_stream_retry_category
 from app.providers.ports.model import ProviderChatMessage
 from app.providers.remote.deepseek import DeepSeekChatProvider
+from app.providers.remote.http_pool import close_idle_clients
+from app.core import turn_latency
 from app.providers.remote.openai import (
     OpenAICompatibleChatProvider,
     ProviderHTTPError, ProviderInvalidUrlError, ProviderResponseError,
@@ -54,6 +59,83 @@ def test_deepseek_discards_failed_pool_and_accepts_next_request():
     events = list(provider.stream_chat(messages))
     assert ''.join(e.content or '' for e in events if e.type == 'text_delta') == 'OK'
     provider.reset_transport()
+
+
+def test_finite_streams_reuse_connections_without_leaking_request_state(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    accepted, requests = [], []
+    simultaneous = threading.Barrier(2, timeout=10)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def setup(self):
+            super().setup()
+            accepted.append(self.client_address)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            requests.append((self.headers.get("Authorization"), self.headers.get("Cookie")))
+            if len(requests) > 3:
+                simultaneous.wait()
+            data = (b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+                    b'data: {"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":1}}\n\ndata: [DONE]\n\n')
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Set-Cookie", "test=private")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def send(key):
+        provider = OpenAICompatibleChatProvider(provider_id="scope", model_id="test", api_key=key,
+            base_url=f"http://127.0.0.1:{server.server_port}/v1", timeout_seconds=10)
+        events = list(provider.stream_chat([ProviderChatMessage(role="user", content="test")]))
+        assert events[-1].type == "completed" and provider.last_usage["input_tokens"] == 8
+        provider.reset_transport()
+
+    trace = turn_latency.TurnLatency("test")
+    token = turn_latency.current.set(trace)
+    try:
+        send("one")
+        send("one")
+        assert len(accepted) == 1
+        assert "connect_tcp.complete" in trace.requests[0] and "connect_tcp.complete" not in trace.requests[1]
+        for attempt in trace.requests:
+            assert attempt["receive_response_headers.complete"] <= attempt["first_body_chunk"] <= attempt["first_line"]
+        send("two")
+        assert len(accepted) == 2
+        assert requests == [("Bearer one", None), ("Bearer one", None), ("Bearer two", None)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(send, ("one", "one")))
+        assert len(accepted) == 3 and requests[-2:] == [("Bearer one", None)] * 2
+    finally:
+        turn_latency.current.reset(token)
+        close_idle_clients()
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+@pytest.mark.parametrize("version,headers", [(b"HTTP/2", {}), (b"HTTP/1.1", {"transfer-encoding": "chunked"}),
+                                            (b"HTTP/1.1", {"content-length": "999"})])
+def test_terminal_marker_does_not_wait_for_eof(version, headers):
+    class NoEOF(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b'data: [DONE]\n\n'
+            raise AssertionError("Unbounded read after terminal event")
+
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(
+            200, headers=headers, extensions={"http_version": version}, stream=NoEOF()))) as client:
+        with client.stream("POST", "https://example.invalid") as response:
+            assert list(OpenAICompatibleChatProvider._sse_events(response)) == [None]
 
 
 def test_truncated_stream_does_not_execute_partial_tool_calls():

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import bindparam, delete, func, inspect, select, text, update
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
@@ -24,7 +24,6 @@ from app.core.process_lock import acquire_advisory_lock, release_advisory_lock
 from app.domain.models import (
     MemoryProfileSnapshot,
     Message,
-    MessageStreamEvent,
     SandboxAgentCommand,
     SandboxInstance,
     SandboxSession,
@@ -1405,13 +1404,40 @@ async def wal_checkpoint_scheduler(
             continue
 
 
+def _purge_replay_batch(db, table, cutoff, batch):
+    # The legacy archive is CREATE TABLE AS SELECT: no primary key/index. Use
+    # physical row identities instead of re-scanning the archive for each UUID.
+    if table not in ('message_stream_events', 'message_stream_events_archive'):
+        raise ValueError('Unexpected replay table')
+    pg = db.get_bind().dialect.name == 'postgresql'
+    identity = 'ctid' if pg else 'rowid'
+    order = 'ORDER BY e.created_at' if table == 'message_stream_events' else ''
+    expired = '''e.created_at < :cutoff AND (EXISTS (
+            SELECT 1 FROM messages m WHERE m.id=e.message_id AND m.workspace_id=e.workspace_id
+            AND m.status IN ('completed','failed','cancelled') AND m.updated_at < :cutoff
+        ) OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=e.message_id))'''
+    candidates = f'SELECT e.{identity} FROM {table} e WHERE {expired} {order} LIMIT :batch'
+    params = {'cutoff': cutoff, 'batch': batch}
+    if pg:
+        return db.execute(text(f'DELETE FROM {table} WHERE ctid IN ({candidates} FOR UPDATE SKIP LOCKED)'), params).rowcount
+    # SQLite has one writer. Scan without a write lock, then recheck eligibility
+    # for just these rowids in case the message resumed or a rowid was reused.
+    from app.core.database import active_stream_count
+    rowids = list(db.scalars(text(candidates), params))
+    if not rowids or active_stream_count():
+        return 0
+    sql = text(f'DELETE FROM {table} AS e WHERE e.rowid IN :ids AND {expired}').bindparams(bindparam('ids', expanding=True))
+    return db.execute(sql, {'ids': rowids, 'cutoff': cutoff}).rowcount
+
+
 def run_stream_events_retention(*, now: datetime | None = None) -> int:
     """Purge stream events of long-terminal messages (P4-L1).
 
     ``message_stream_events`` is an append-only transport/replay projection;
     the authoritative rows are ``messages``/``message_parts``. Events belonging
     to messages that reached a terminal status (completed/failed/cancelled)
-    older than ``stream_event_retention_days`` are deleted so the table cannot
+    older than ``stream_event_retention_days`` and expired replays of deleted
+    messages are deleted so the table cannot
     grow without bound. In-flight streams (pending/streaming/interrupted) are
     never touched. Deferred while agent streams are generating, and fenced by
     the advisory lock so multiple processes cannot purge concurrently. Returns
@@ -1439,38 +1465,18 @@ def run_stream_events_retention(*, now: datetime | None = None) -> int:
         batch_size = 2_000
         deleted = 0
         with SessionLocal() as db:
-            terminal_message_ids = select(Message.id).where(
-                Message.status.in_(("completed", "failed", "cancelled")),
-                Message.updated_at < cutoff,
-            )
-            while True:
-                if deleted > 0 and active_stream_count() > 0:
-                    # Yield the single SQLite writer between batches if an
-                    # interactive stream started while purging a backlog.
-                    break
-                batch_ids = list(
-                    db.scalars(
-                        select(MessageStreamEvent.id)
-                        .where(
-                            MessageStreamEvent.message_id.in_(terminal_message_ids),
-                            MessageStreamEvent.created_at < cutoff,
-                        )
-                        .order_by(MessageStreamEvent.id)
-                        .limit(batch_size)
-                    ).all()
-                )
-                if not batch_ids:
-                    break
-                result = db.execute(
-                    delete(MessageStreamEvent).where(
-                        MessageStreamEvent.id.in_(batch_ids)
-                    )
-                )
-                batch_deleted = int(result.rowcount or 0)
-                commit_with_locked_retry(db)
-                deleted += batch_deleted
-                if len(batch_ids) < batch_size:
-                    break
+            tables = ['message_stream_events']
+            if inspect(db.connection()).has_table('message_stream_events_archive'):
+                tables.append('message_stream_events_archive')
+            for table in tables:
+                for _ in range(16):
+                    if active_stream_count() > 0:
+                        break
+                    n = _purge_replay_batch(db, table, cutoff, batch_size)
+                    commit_with_locked_retry(db)
+                    deleted += n
+                    if n < batch_size:
+                        break
         if deleted:
             logger.info(
                 "Stream-event retention purged %s rows (older than %s days)",
@@ -1557,6 +1563,17 @@ def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
         batch = max(100, min(int(settings.hot_table_archive_batch_size), 20_000))
         with SessionLocal() as db:
             for source, archive in _HOT_ARCHIVE_TABLES:
+                replay = source == 'message_stream_events'
+                if (replay and settings.stream_event_retention_enabled
+                        and 0 < settings.stream_event_retention_days <= days):
+                    # Expired events will be purged directly. Do not race the
+                    # retention job by copying them into the same DB first.
+                    moved[source] = 0
+                    continue
+                eligible = 'created_at < :cutoff'
+                if replay:
+                    eligible += (" AND message_id IN (SELECT id FROM messages WHERE "
+                                 "status IN ('completed','failed','cancelled') AND updated_at < :cutoff)")
                 db.execute(
                     text(
                         f"CREATE TABLE IF NOT EXISTS {archive} AS "
@@ -1568,12 +1585,12 @@ def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
                 from app.core.database import active_stream_count
 
                 while True:
-                    if table_total > 0 and active_stream_count() > 0:
+                    if active_stream_count() > 0:
                         break
                     if db.connection().dialect.name == "postgresql":
                         inserted = int(db.execute(text(
                             f"WITH removed AS (DELETE FROM {source} WHERE id IN ("
-                            f"SELECT id FROM {source} WHERE created_at < :cutoff ORDER BY id LIMIT :batch) RETURNING *) "
+                            f"SELECT id FROM {source} WHERE {eligible} ORDER BY created_at, id LIMIT :batch) RETURNING *) "
                             f"INSERT INTO {archive} SELECT * FROM removed"
                         ), {"cutoff": cutoff, "batch": batch}).rowcount or 0)
                         db.commit()
@@ -1586,7 +1603,7 @@ def run_hot_table_archive(*, now: datetime | None = None) -> dict[str, int]:
                     # never archives one row set and deletes a different one.
                     batch_selector = (
                         f"SELECT rowid FROM {source} "
-                        f"WHERE created_at < :cutoff "
+                        f"WHERE {eligible} "
                         f"ORDER BY created_at, rowid LIMIT :batch"
                     )
                     inserted = int(

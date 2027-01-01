@@ -106,7 +106,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function readResponseBody(response: Response): Promise<unknown> {
   if (response.status === 204 || response.status === 205) return undefined
-  const text = await response.text()
+  return parseResponseText(await response.text())
+}
+
+function parseResponseText(text: string): unknown {
   if (!text) return undefined
 
   try {
@@ -374,12 +377,14 @@ export class ApiClient {
   }
 
   /** A 304 is useful only with the caller's same-scope cached body. */
-  async getConditional<TResponse>(path: string, etag?: string | null, options: ApiRequestOptions = {}): Promise<{ notModified: boolean; etag: string | null; data?: TResponse }> {
+  async getConditional<TResponse>(path: string, etag?: string | null, options: ApiRequestOptions = {}): Promise<{ notModified: boolean; etag: string | null; data?: TResponse; bodyChars?: number }> {
     const headers = new Headers(options.headers)
     if (etag) headers.set('If-None-Match', etag)
     const response = await this.fetchResponse('GET', path, { ...options, headers }, undefined, true)
-    return { notModified: response.status === 304, etag: response.headers.get('ETag'),
-      ...(response.status === 304 ? {} : { data: await readResponseBody(response) as TResponse }) }
+    const validator = response.headers.get('ETag')
+    if (response.status === 304) return { notModified: true, etag: validator }
+    const text = await response.text()
+    return { notModified: false, etag: validator, data: parseResponseText(text) as TResponse, bodyChars: text.length }
   }
 
   async getBlob(path: string, options: ApiRequestOptions = {}, maxBytes?: number): Promise<Blob> {

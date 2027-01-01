@@ -415,6 +415,7 @@ class Settings(BaseSettings):
     memory_read_mode: str = "events"
     memory_shadow_sample_rate: float = 0.05
     memory_context_builder_v2: bool = True
+    memory_query_embedding_budget_ms: int = Field(default=350, ge=0, le=10_000)
     memory_task_episode_enabled: bool = True
     memory_file_revision_invalidation_enabled: bool = True
     memory_agent_run_enabled: bool = True

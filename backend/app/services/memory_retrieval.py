@@ -6,25 +6,24 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from app.domain.models import MemoryRecord
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core import turn_latency
 from app.domain.memory_event_models import MemoryScopeContext, MemorySearchDocument
 from app.services.memory_enhancement import (
     load_enhancement_config,
-    semantic_boosts_for_documents,
-    vector_recall_candidates,
+    cached_semantic_candidates,
 )
 from app.services.memory_occurrence import OccurrenceWindow, temporal_metadata, utc_datetime
 from app.services.memory_projector import (
-    ensure_memory_search_fts,
     normalize_bm25_score,
     probe_memory_search_fts_capability,
 )
 from app.services.memory_safety import MemorySourceBatch, record_source_reason, unsafe_memory_reason, record_preference_verified
-from app.services.memory_usage import memory_usage, lexical_relevance, classify_memory
+from app.services.memory_usage import memory_usage, lexical_relevance, classify_memory, broad_recall, terms
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +76,7 @@ class MemoryHybridRetriever:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    @turn_latency.timed("memory_search")
     def search(
         self,
         scope: MemoryScopeContext,
@@ -146,12 +146,11 @@ class MemoryHybridRetriever:
             .where(*hard_filters, or_(R.id.is_(None), canonical_ok),
                    or_(D.valid_until.is_(None), D.valid_until >= now) if window is None else True,
                    D.confidence >= min_confidence)
-            .order_by(D.id).execution_options(yield_per=128))
-        # Bound memory/embedding cost AFTER every eligible document can compete.
+            .order_by(D.id))
         pool_limit = max(top_k, min(200, max(24, top_k * 8)))
         pool = {}
-        overflow_by_target: dict[str, tuple[tuple[str, str], tuple[Any, ...]]] = {}
-        lexical_overflowed = False
+        semantic_boosts = {}
+        embedding_status = "disabled"
         semantic_weight = 0.8
         try:
             embedding_cfg = load_enhancement_config(self.db, scope.workspace_id).get("embedding", {})
@@ -163,9 +162,17 @@ class MemoryHybridRetriever:
             raw_sw = embedding_cfg.get("semantic_weight")
             if isinstance(raw_sw, (int, float)) and not isinstance(raw_sw, bool) and raw_sw > 0:
                 semantic_weight = float(raw_sw)
+            if embedding_enabled:
+                eligible = statement.order_by(None).with_only_columns(
+                    D.target_id.label("target"), D.content_hash.label("projection_hash"),
+                    R.content_hash.label("canonical_hash"),
+                ).where(D.target_type == "memory", D.workspace_id == scope.workspace_id).subquery()
+                semantic_boosts, embedding_status = cached_semantic_candidates(
+                    self.db, scope.workspace_id, get_settings(), query, eligible, embedding_cfg, limit=pool_limit * 2,
+                )
         except Exception:
-            embedding_enabled = False
-        stream = self.db.execute(statement)
+            embedding_status = "unavailable"
+        turn_latency.mark("embedding_" + embedding_status)
 
         def preliminary_rows(rows):
             for document, record in rows:
@@ -200,7 +207,7 @@ class MemoryHybridRetriever:
                     query, document.content, memory_type=usage_type, policy=policy,
                     same_task=bool(scope.task_id and document.task_id == scope.task_id),
                     same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
-                    semantic=1.0 if embedding_enabled else 0.0, lexical_override=title_relevance,
+                    semantic=semantic_boosts.get(document.target_id, 0.0) / max(0.25, semantic_weight), lexical_override=title_relevance,
                     temporal_match=temporal_match,
                 )
                 if not preliminary.allowed:
@@ -209,94 +216,61 @@ class MemoryHybridRetriever:
                 yield document, record, policy, usage_type, temporal_match
 
         def bounded_rows():
-            for rows in stream.partitions(128):
+            for rows in self._candidate_batches(statement, scope, query, fts_scores, semantic_boosts,
+                                                pool_limit, window, lambda: len(pool) >= top_k):
                 eligible = list(preliminary_rows(rows))
                 records = {record.id: record for _, record, *_ in eligible if record is not None}
                 batch = MemorySourceBatch(self.db, list(records.values()))
                 for document, record, policy, usage_type, temporal_match in eligible:
                     yield document, record, policy, usage_type, temporal_match, batch
 
-        try:
-            for document, record, policy, usage_type, temporal_match, batch in bounded_rows():
-                if document.target_type == "memory" and record is not None:
-                    revision = batch.revisions.get(record.id)
-                    if revision is None or not revision.content or revision.content != document.content or record_source_reason(self.db, record, revision.content, batch=batch):
-                        excluded["unsafe_source"] += 1
-                        continue
-                is_preference = classify_memory(document.content, usage_type)["role"] == "preference"
-                verified = (record_preference_verified(self.db, record, document.content, batch=batch) if record else False) if is_preference else True
-                applicability = memory_usage(
-                    query, document.content, memory_type=usage_type, policy=policy,
-                    same_task=bool(scope.task_id and document.task_id == scope.task_id),
-                    same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
-                    semantic=1.0, preference_verified=verified, temporal_match=temporal_match,
-                )
-                if not applicability.allowed:
-                    excluded["usage_policy"] += 1
+        semantic_entries = {}
+        for document, record, policy, usage_type, temporal_match, batch in bounded_rows():
+            if document.target_type == "memory" and record is not None:
+                revision = batch.revisions.get(record.id)
+                if revision is None or not revision.content or revision.content != document.content or record_source_reason(self.db, record, revision.content, batch=batch):
+                    excluded["unsafe_source"] += 1
                     continue
-                tokens = _tokens(f"{document.subject} {document.content}")
-                lexical = len(query_tokens & tokens) / math.sqrt(len(query_tokens) * len(tokens)) if query_tokens and tokens else 0.0
-                lexical = max(lexical, fts_scores.get(document.id, 0.0), lexical_relevance(query, document.content))
-                entity = float(bool(query_tokens & _tokens(document.entity_aliases_text)))
-                scope_score = 1.0 if document.task_id and document.task_id == scope.task_id else 0.85 if document.workspace_id == scope.workspace_id else 0.70 if document.workspace_id is None else 0.45
-                score = 2.0 * lexical + 0.15 * scope_score + 0.15 * entity + 0.05 * document.importance + 0.05 * document.confidence
-                external = (document.metadata_json or {}).get("external_source") or {}
-                try:
-                    observed = datetime.fromisoformat(str(external.get("observed_at") or "").replace("Z", "+00:00")).timestamp()
-                except (ValueError, TypeError, OverflowError):
-                    observed = 0.0
-                rank = (-score, -observed, document.target_id, document.id)
-                key = (document.target_type, " ".join(document.content.casefold().split()))
-                entry = (rank, document, policy, verified, record)
-                previous = pool.get(key)
-                if previous is not None:
-                    excluded["duplicate"] += 1
-                if previous is None or rank < previous[0]:
-                    pool[key] = entry
-                if embedding_enabled and len(overflow_by_target) < 5000:
-                    prev_target = overflow_by_target.get(document.target_id)
-                    if prev_target is None or rank < prev_target[1][0]:
-                        overflow_by_target[document.target_id] = (key, entry)
-                if len(pool) > pool_limit:
-                    lexical_overflowed = True
-                    del pool[max(pool, key=lambda value: pool[value][0])]
-        finally:
-            stream.close()
-        if embedding_enabled and lexical_overflowed and overflow_by_target:
+            is_preference = classify_memory(document.content, usage_type)["role"] == "preference"
+            verified = (record_preference_verified(self.db, record, document.content, batch=batch) if record else False) if is_preference else True
+            applicability = memory_usage(
+                query, document.content, memory_type=usage_type, policy=policy,
+                same_task=bool(scope.task_id and document.task_id == scope.task_id),
+                same_conversation=bool(scope.conversation_id and document.conversation_id == scope.conversation_id),
+                semantic=1.0, preference_verified=verified, temporal_match=temporal_match,
+            )
+            if not applicability.allowed:
+                excluded["usage_policy"] += 1
+                continue
+            tokens = _tokens(f"{document.subject} {document.content}")
+            lexical = len(query_tokens & tokens) / math.sqrt(len(query_tokens) * len(tokens)) if query_tokens and tokens else 0.0
+            lexical = max(lexical, fts_scores.get(document.id, 0.0), lexical_relevance(query, document.content))
+            entity = float(bool(query_tokens & _tokens(document.entity_aliases_text)))
+            scope_score = 1.0 if document.task_id and document.task_id == scope.task_id else 0.85 if document.workspace_id == scope.workspace_id else 0.70 if document.workspace_id is None else 0.45
+            score = 2.0 * lexical + 0.15 * scope_score + 0.15 * entity + 0.05 * document.importance + 0.05 * document.confidence
+            external = (document.metadata_json or {}).get("external_source") or {}
             try:
-                vector_ids = vector_recall_candidates(
-                    self.db,
-                    scope.workspace_id,
-                    get_settings(),
-                    query,
-                    list(overflow_by_target),
-                    limit=pool_limit,
-                )
-                for target_id in vector_ids:
-                    item = overflow_by_target.get(target_id)
-                    if item is None:
-                        continue
-                    key, entry = item
-                    if key not in pool:
-                        pool[key] = entry
-            except Exception:
-                pass
+                observed = datetime.fromisoformat(str(external.get("observed_at") or "").replace("Z", "+00:00")).timestamp()
+            except (ValueError, TypeError, OverflowError):
+                observed = 0.0
+            rank = (-score, -observed, document.target_id, document.id)
+            key = (document.target_type, " ".join(document.content.casefold().split()))
+            entry = (rank, document, policy, verified, record)
+            previous = pool.get(key)
+            if previous is not None:
+                excluded["duplicate"] += 1
+            if previous is None or rank < previous[0]:
+                pool[key] = entry
+            if document.target_id in semantic_boosts:
+                semantic_entries.setdefault(key, entry)
+            if len(pool) > pool_limit:
+                del pool[max(pool, key=lambda value: pool[value][0])]
+        for key, entry in semantic_entries.items():
+            pool.setdefault(key, entry)
         documents = [item[1] for item in sorted(pool.values(), key=lambda item: item[0])]
         policies = {item[1].id: item[2] for item in pool.values()}
         preference_checks = {item[1].id: item[3] for item in pool.values()}
         canonical_records = {item[1].id: item[4] for item in pool.values()}
-        semantic_boosts: dict[str, float] = {}
-        try:
-            if embedding_enabled and documents:
-                semantic_boosts = semantic_boosts_for_documents(
-                    self.db,
-                    scope.workspace_id,
-                    get_settings(),
-                    query,
-                    list(documents),
-                )
-        except Exception:
-            semantic_boosts = {}
         candidates: list[RetrievalCandidate] = []
         for document in documents:
             # ── Lifecycle: expired documents ────────────────────────────────
@@ -435,10 +409,85 @@ class MemoryHybridRetriever:
             if len(deduped) >= top_k:
                 break
         degraded: tuple[str, ...] = ()
-        if embedding_enabled and not semantic_boosts:
-            degraded = ("embedding_unavailable",)
+        if embedding_status not in {"disabled", "ok", "cache_hit", "no_match", "no_candidates"}:
+            degraded = ("embedding_" + embedding_status,)
         return RetrievalResult(tuple(deduped), excluded, degraded)
 
+    def _candidate_batches(self, statement, scope, query, fts, vectors, limit, window, enough):
+        """Keep separate lanes for scope, preferences, FTS and semantic hits.
+
+        Do not assume FTS coverage: legacy projections can lack FTS rows and
+        SQLite trigram cannot match two-character Chinese words. Rank the
+        scoped fallback by overlap *before* limiting ORM materialization.
+        """
+        d, r = MemorySearchDocument, MemoryRecord
+        ids = statement.order_by(None).with_only_columns(d.id)
+        page_size = max(64, min(limit * 2, 256))
+        keywords = sorted(terms(query), key=lambda value: (-len(value), value))
+        if window is not None or broad_recall(query):
+            with self.db.execute(statement.execution_options(yield_per=128)) as stream:
+                yield from stream.partitions(128)
+            return
+        # Small workspaces need neither multiple queries nor approximate ranking.
+        small = list(self.db.scalars(ids.limit(page_size + 1)))
+        if len(small) <= page_size:
+            if small:
+                yield self.db.execute(statement.where(d.id.in_(small))).all()
+            return
+        preferred = set(fts)
+        if vectors:
+            preferred.update(self.db.scalars(ids.where(d.target_type == "memory", d.target_id.in_(vectors.keys()))))
+        lanes = [or_(d.memory_type == "learning_preference", d.metadata_json["usage_role"].as_string() == "preference",
+                     r.structured_payload["usage_policy"]["role"].as_string() == "preference")]
+        if scope.task_id:
+            lanes.append(d.task_id == scope.task_id)
+        if scope.conversation_id:
+            lanes.append(d.conversation_id == scope.conversation_id)
+        for lane in lanes:
+            preferred.update(self.db.scalars(ids.where(lane).order_by(d.importance.desc(), d.updated_at.desc(), d.id).limit(limit)))
+        if len(keywords) > 32:
+            # A long prompt can exceed SQL expression/parameter limits. Rank
+            # narrow rows against ALL terms, including the tail of the prompt.
+            left = set(keywords)
+            scores = []
+            columns = ids.with_only_columns(d.id, d.subject, d.content)
+            with self.db.execute(columns.execution_options(yield_per=256)) as stream:
+                for doc_id, subject, content in stream:
+                    right = terms(subject + " " + content)
+                    hits = len(left & right)
+                    if hits:
+                        scores.append((-hits / math.sqrt(len(right)), doc_id))
+            scores.sort()
+            for offset in range(0, max(1, len(scores)), page_size):
+                selected = sorted(preferred.union(doc_id for _, doc_id in scores[offset:offset + page_size]))
+                for start in range(0, len(selected), 128):
+                    yield self.db.execute(statement.where(d.id.in_(selected[start:start + 128]))).all()
+                if enough():
+                    break
+                preferred.clear()
+            return
+        combined = func.lower(d.subject + " " + d.content + " " + d.entity_aliases_text)
+        matches = [combined.contains(term, autoescape=True) for term in keywords]
+        if matches:
+            overlap = sum(case((match, 1), else_=0) for match in matches)
+            ranked = ids.where(or_(*matches)).order_by(overlap.desc(), d.importance.desc(), d.confidence.desc(), d.id)
+        else:
+            ranked = ids.where(False)
+        # If initial hits were deleted, unsafe, duplicates or outside the live
+        # permission set, page through later matches until a useful set survives.
+        with self.db.execute(ranked.execution_options(yield_per=page_size)) as hits:
+            pages = hits.scalars().partitions(page_size)
+            page = next(pages, ())
+            while page or preferred:
+                selected = sorted(preferred.union(page))
+                for offset in range(0, len(selected), 128):
+                    yield self.db.execute(statement.where(d.id.in_(selected[offset:offset + 128]))).all()
+                if enough():
+                    return
+                preferred.clear()
+                page = next(pages, ())
+
+    @turn_latency.timed("memory_fts")
     def _fts_scores(
         self, scope: MemoryScopeContext, query: str, *, limit: int
     ) -> dict[str, float]:
@@ -454,10 +503,9 @@ class MemoryHybridRetriever:
             return {}
         capability = probe_memory_search_fts_capability(self.db)
         if capability == "unavailable":
-            ensure_memory_search_fts(self.db)
-            capability = probe_memory_search_fts_capability(self.db)
-            if capability == "unavailable":
-                return {}
+            # Projectors own DDL. Creating an empty FTS table inside recall
+            # takes the SQLite writer lock before query billing can run.
+            return {}
         fts_tokens = sorted(t for t in _tokens(query) if len(t) >= 2)
         if not fts_tokens:
             return {}

@@ -400,6 +400,8 @@ class MemoryProjector:
         if existing.event_at is None:
             existing.event_at = existing.valid_from or event.occurred_at
         metadata = {**(existing.metadata_json or {})}
+        from app.services.memory_usage import classify_memory
+        metadata["usage_role"] = classify_memory(content, existing.memory_type)["role"]
         for field in ("timezone_name", "temporal_status", "summary_eligibility", "temporal_semantics"):
             if field in payload:
                 metadata[field] = payload[field]

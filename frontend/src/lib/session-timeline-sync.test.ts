@@ -7,6 +7,51 @@ const message = (id: string, content = id) => ({ id, session_id: 's', role: 'ass
 const page = (items: Message[], more = false): MessageListPage => ({ items, has_more_before: more, total_count: items.length, oldest_id: items[0]?.id ?? null, newest_id: items.at(-1)?.id ?? null })
 
 describe('visible conversation conditional synchronization', () => {
+  it('does not evict the entire recent window when reading one page beyond capacity', async () => {
+    const items = Array.from({ length: 65 }, (_, i) => message(String(i)))
+    const getConditional = vi.fn(async (_path, etag, options) => {
+      const index = Number(options.query.before_id ?? items.length) - 1
+      return etag ? { notModified: true, etag } : {
+        notModified: false, data: page([items[index]], index > 0), etag: `etag-${index}`,
+      }
+    })
+    const timeline = new ConditionalSessionTimeline({ getConditional: getConditional as typeof ApiClient.prototype.getConditional }, () => 'a:w')
+    await timeline.read('s', 1, undefined, items)
+    getConditional.mockClear()
+    const result = await timeline.read('s', 1, undefined, items)
+    expect(result.items).toEqual(items)
+    expect(getConditional.mock.calls.filter(call => !call[1])).toHaveLength(1)
+    expect(getConditional.mock.calls.at(-1)?.[2].query.before_id).toBe('1')
+  })
+
+  it('drops inactive large bodies but keeps every visible page conditional', async () => {
+    const getConditional = vi.fn()
+      .mockResolvedValueOnce({ data: page([message('old')]), etag: 'old', bodyChars: 4_000_000 })
+      .mockResolvedValueOnce({ data: page([message('b')], true), etag: 'latest', bodyChars: 5_000_000 })
+      .mockResolvedValueOnce({ data: page([message('a')]), etag: 'older', bodyChars: 5_000_000 })
+      .mockResolvedValueOnce({ notModified: true })
+      .mockResolvedValueOnce({ notModified: true })
+      .mockResolvedValueOnce({ data: page([message('old')]), etag: 'new' })
+    const timeline = new ConditionalSessionTimeline({ getConditional }, () => 'a:w')
+    await timeline.read('other', 1)
+    const opened = await timeline.read('s', 1, undefined, [message('a'), message('b')])
+    const current = await timeline.read('s', 1, undefined, opened.items)
+    expect(current.items.map(item => item.id)).toEqual(['a', 'b'])
+    await timeline.read('other', 1)
+    expect(getConditional.mock.calls.slice(3).map(call => call[1])).toEqual(['latest', 'older', undefined])
+  })
+
+  it('keeps newer rows when an older page disappears and deduplicates overlapping windows', async () => {
+    const getConditional = vi.fn()
+      .mockResolvedValueOnce({ data: page([message('c'), message('d')], true) })
+      .mockResolvedValueOnce({ data: page([message('b'), message('c', 'outdated')], true) })
+      .mockResolvedValueOnce({ data: page([]) })
+    const timeline = new ConditionalSessionTimeline({ getConditional }, () => 'a:w')
+    const current = await timeline.read('s', 2, undefined, ['a', 'b', 'c', 'd'].map(id => message(id)))
+    expect(current.items.map(item => item.content)).toEqual(['b', 'c', 'd'])
+    expect(current).toMatchObject({ oldest_id: 'b', newest_id: 'd', has_more_before: false })
+  })
+
   it('checks the actual scoped HTTP path and reuses a body on 304', async () => {
     const body = page([message('a')])
     const fetcher = vi.fn<typeof fetch>()

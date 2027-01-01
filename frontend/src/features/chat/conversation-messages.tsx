@@ -1,5 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lookupStreamStats, markTurn } from './stream-stats';
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
@@ -96,7 +97,7 @@ function MessageVersionNavigator({
   );
 }
 
-export function UserMessage({
+export const UserMessage = memo(function UserMessage({
   message,
   editing,
   editValue,
@@ -123,9 +124,9 @@ export function UserMessage({
   onOpenSelectionTranslation?: (recordId: string, anchorEl: HTMLElement) => void;
   onCancelEdit: () => void;
   onEditValueChange: (value: string) => void;
-  onSaveEdit: () => void;
-  onStartEdit: () => void;
-  onRetryVoice?: () => void;
+  onSaveEdit: (message: Message) => void;
+  onStartEdit: (message: Message) => void;
+  onRetryVoice?: (message: Message) => void;
 }) {
   useUiLocale();
   const userTextRef = useRef<HTMLParagraphElement | null>(null);
@@ -196,7 +197,7 @@ export function UserMessage({
                 onKeyDown={(event) => {
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                     event.preventDefault();
-                    onSaveEdit();
+                    onSaveEdit(message);
                   }
                 }}
                 value={editValue}
@@ -213,7 +214,7 @@ export function UserMessage({
                 </Button>
                 <Button
                   disabled={disabled || !editValue.trim()}
-                  onClick={onSaveEdit}
+                  onClick={() => onSaveEdit(message)}
                   size="xs"
                   type="button"
                 >
@@ -264,7 +265,7 @@ export function UserMessage({
       {!editing && message.provider_trace?.voice_segment !== true ? (
         <MessageActions className="chat-message-actions--user min-h-8 justify-end opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           {message.provider_trace?.retryable === true && onRetryVoice ? (
-            <MessageAction label={translateUi("重试发送", "Retry sending")} onClick={onRetryVoice} tooltip={translateUi("重试发送", "Retry sending")}>
+            <MessageAction label={translateUi("重试发送", "Retry sending")} onClick={() => onRetryVoice(message)} tooltip={translateUi("重试发送", "Retry sending")}>
               <RefreshCcw className="size-3.5" />
             </MessageAction>
           ) : null}
@@ -272,7 +273,7 @@ export function UserMessage({
           <MessageAction
             disabled={disabled}
             label={translateUi("编辑消息", "Edit message")}
-            onClick={onStartEdit}
+            onClick={() => onStartEdit(message)}
             tooltip={translateUi("编辑消息", "Edit message")}
           >
             <Pencil className="size-3.5" />
@@ -282,7 +283,7 @@ export function UserMessage({
       <MessageVersionNavigator navigation={versionNavigation} />
     </AiMessage>
   );
-}
+});
 
 /**
  * Defer heavy Streamdown/Shiki trees until the row nears the viewport, and
@@ -617,6 +618,12 @@ function AssistantMessageInner({
       toast.error(translateUi("复制失败", "Copy failed"));
     }
   }, [message.id, uiLocale()]);
+
+  useLayoutEffect(() => {
+    const marks = lookupStreamStats(message.id)?.timing?.marks;
+    if (marks?.text !== undefined && marks.commit === undefined && !selectedVersionId &&
+        shown.parts.some(part => part.type === 'text' && part.content)) markTurn(message.id, 'commit');
+  }, [message.id, selectedVersionId, shown.parts]);
 
   const shortMessageId =
     message.id.length > 14

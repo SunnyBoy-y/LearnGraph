@@ -25,6 +25,7 @@ def part(kind, data=None, content="", status="completed", pid="step"):
 
 def history_service(status="cancelled", *, parts=None, version_status=None):
     service = object.__new__(ChatService)
+    service.workspace_id = "test-workspace"
     service.model_provider = NS(provider_id="provider", provider_type="openai_responses", model_id="model")
     message = NS(id="answer", status=status, role="assistant", content="", parts=[])
     service._session_timeline = lambda _: [message]
@@ -41,6 +42,41 @@ def history_service(status="cancelled", *, parts=None, version_status=None):
     service.db = MagicMock()
     service.db.scalars.side_effect = [NS(all=lambda rows=rows: rows) for rows in ([version], parts, [state])]
     return service
+
+
+def test_history_only_materializes_the_latest_version_and_matching_provider_state():
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import Session
+    from app.domain.models import MessagePartRecord, MessageVersion, ProviderResponseState
+
+    service = history_service("completed")
+    engine = create_engine("sqlite://")
+    for model in (MessageVersion, MessagePartRecord, ProviderResponseState):
+        model.__table__.create(engine)
+    with Session(engine) as db:
+        service.db = db
+        scope = {"workspace_id": service.workspace_id}
+        for i in range(1, 21):
+            db.add(MessageVersion(**scope, id=f"v{i}", message_id="answer", version=i, status="completed",
+                                  provider_trace=model_identity(service.model_provider)))
+            db.add(MessagePartRecord(**scope, message_version_id=f"v{i}", ordinal=0,
+                                     part_type="text", content=f"answer {i}", status="completed"))
+            db.add(ProviderResponseState(**scope, message_version_id=f"v{i}", provider_id="provider",
+                                         provider_type="openai_responses", response_items=[{"revision": i}]))
+        db.commit()
+        db.expunge_all()
+        loaded = []
+        event.listen(db, "loaded_as_persistent", lambda session, row: loaded.append(type(row)))
+        history = service._structured_history_messages("session")
+        assert history[-1].content == "answer 20"
+        assert history[-1].response_items == [{"revision": 20}]
+        assert loaded == [MessageVersion, MessagePartRecord, ProviderResponseState]
+        loaded.clear()
+        db.expunge_all()
+        service.model_provider.model_id = "other"
+        history = service._structured_history_messages("session")
+        assert history[-1].content == "answer 20" and not history[-1].response_items
+        assert loaded == [MessageVersion, MessagePartRecord]
 
 
 @pytest.mark.parametrize("status", ["cancelled", "interrupted", "failed"])

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,6 +43,20 @@ class ContextBuilder:
     def __init__(self, db: Session, router: MemoryRouter) -> None:
         self.db = db
         self.router = router
+
+    def read_scope(self):
+        # A SAVEPOINT forces BEGIN on the project's SQLite engine. Once an
+        # independent billing/trace write commits, the pinned WAL snapshot
+        # cannot be promoted to a writer for the next chat checkpoint.
+        # Keep ordinary SELECTs transaction-free only on the read-only path.
+        db = self.db
+        if (db.get_bind().dialect.name == "sqlite" and not db.in_nested_transaction()
+                and not db.new and not db.dirty and not db.deleted
+                and isinstance(self.router, MemoryRouter) and self.router.db is db
+                and self.router._isolated_trace_engine() is not None
+                and not db.connection().connection.driver_connection.in_transaction):
+            return nullcontext()
+        return db.begin_nested()
 
     def build(
         self, scope: MemoryScopeContext, request: ContextBuildRequest

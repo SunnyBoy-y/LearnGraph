@@ -8,10 +8,12 @@ from copy import deepcopy
 from hashlib import sha256
 from threading import Lock
 from time import monotonic
-from typing import Any
+from typing import Any, ContextManager
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from app.core import turn_latency
+from app.providers.remote.http_pool import discard_client, lease_client
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError, ValidationError
 
@@ -527,29 +529,30 @@ class _StreamingHTTPProvider:
         )
         self.extra_headers = dict(extra_headers or {})
         self.authorization_scheme = authorization_scheme
-        self._http_client: _ReusableHTTPClient | None = None
+        self._http_client: httpx.Client | _ReusableHTTPClient | None = None
         self.last_image_results: list[dict[str, Any]] = []
         self._native_image_search_unsupported: bool = False
 
-    def _client(self) -> httpx.Client:
+    def _client(self) -> ContextManager[httpx.Client | _ReusableHTTPClient]:
+        if self.transport is None:
+            return lease_client(self, self._request_headers())
         if self._http_client is None:
             self._http_client = _ReusableHTTPClient(self._build_http_client())
         return self._http_client
 
     def reset_transport(self) -> None:
         """Discard the connection pool after a failed streaming connection."""
-        client, self._http_client = self._http_client, None
-        if client is not None:
-            client.close()
+        discard_client(self)
+
+    def _request_headers(self):
+        return merge_provider_request_headers(
+            api_key=self.api_key, extra_headers=self.extra_headers, accept="text/event-stream",
+            authorization_scheme=self.authorization_scheme,
+        )
 
     def _build_http_client(self) -> httpx.Client:
         return httpx.Client(
-            headers=merge_provider_request_headers(
-                api_key=self.api_key,
-                extra_headers=self.extra_headers,
-                accept="text/event-stream",
-                authorization_scheme=self.authorization_scheme,
-            ),
+            headers=self._request_headers(),
             timeout=self.timeout_seconds,
             transport=self.transport,
         )
@@ -852,13 +855,30 @@ class _StreamingHTTPProvider:
     def _sse_events(response: httpx.Response) -> Iterable[dict[str, Any] | None]:
         """Accept complete JSON-per-line relays as well as multi-line SSE data."""
         partial: list[str] = []
-        for line in response.iter_lines():
+        lines = response.iter_lines()
+        trace = turn_latency.current.get()
+        for line in lines:
+            if trace is not None:
+                trace.mark("first_sse_line")
+                attempt = response.request.extensions.get("lg_timing")
+                if attempt is not None:
+                    with trace.lock:
+                        attempt["first_line"] = trace.elapsed()
+                trace = None
             if not line and partial:
                 raise ProviderResponseError("Provider returned invalid SSE JSON")
             if not line.startswith("data:"):
                 continue
             data = line[5:].removeprefix(" ")
             if not partial and data.strip() == "[DONE]":
+                # Only advance the decoder to EOF when HTTP/1.1 framing proves
+                # all bytes have arrived. Chunked, truncated and HTTP/2 streams
+                # must never wait for another network read after [DONE].
+                if (response.http_version == "HTTP/1.1" and not response.is_closed
+                        and "transfer-encoding" not in response.headers
+                        and response.headers.get("content-length") == str(response.num_bytes_downloaded)):
+                    for _ in lines:
+                        pass
                 yield None
                 return
             if not data.strip() and not partial:

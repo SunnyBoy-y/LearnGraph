@@ -305,6 +305,22 @@ class MemoryRouter:
             # thus the SQLite single-writer gate) held across subsequent LLM calls.
             isolated_engine = self._isolated_trace_engine()
             if isolated_engine is not None:
+                from app.core import turn_latency
+
+                if turn_latency.current.get() is not None:
+                    # Only the chat request opts into eventual diagnostics. Keep
+                    # voice and explicit diagnostic reads synchronously durable.
+                    from uuid import uuid4
+                    from app.services.context_telemetry import submit_retrieval_trace
+
+                    trace = self._build_trace(self.db, scope, query, routes, signals, retrieval, latency_ms)
+                    trace.id = str(uuid4())
+                    fields = {col.key: getattr(trace, col.key) for col in trace.__table__.columns
+                              if getattr(trace, col.key) is not None}
+                    if submit_retrieval_trace(isolated_engine, fields):
+                        return trace.id
+                    turn_latency.mark("trace_queue_full")
+                    return None
                 with sessionmaker(
                     bind=isolated_engine,
                     autoflush=False,

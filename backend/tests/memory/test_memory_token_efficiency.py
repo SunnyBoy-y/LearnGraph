@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, insert, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -296,9 +296,95 @@ def test_cross_session_pending_dedup_and_retention_expiry(
     assert db.get(m.MemoryDraft, "draft-s1").status == "PENDING"
 
 
+@pytest.fixture()
+def embedding_db(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'vectors.sqlite'}")
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            session.add(m.Workspace(id=WORKSPACE, tenant_id=TENANT, owner_user_id=ACTOR, name="vectors"))
+            session.commit()
+            yield session
+    finally:
+        engine.dispose()
+
+
+def _search(db, query):
+    scope = MemoryScopeContext(tenant_id=TENANT, workspace_id=WORKSPACE, principal_user_id=ACTOR)
+    return MemoryHybridRetriever(db).search(scope, query)
+
+
+@pytest.mark.parametrize("prefix", ["", " ".join(f"term{i}" for i in range(35)) + " "])
+def test_late_chinese_memory_survives_candidate_filtering_and_refill(db, prefix):
+    def document(i, content, **kw):
+        return dict(id=f"d{i:04}", tenant_id=TENANT, workspace_id=WORKSPACE,
+                    target_type="memory", target_id=f"m{i}", content_hash=f"h{i}",
+                    content=content, source_event_id=f"e{i}", **kw)
+
+    db.execute(insert(MemorySearchDocument), [document(i, f"无关内容 {i}") for i in range(500)] + [
+        document(i, "索引", metadata_json={"summary_eligibility": "excluded"}, importance=1)
+        for i in range(500, 600)
+    ] + [document(601, "索引", subject_user_id="someone-else"),
+         document(602, "索引", status="deleted"), document(603, "索引")])
+    db.commit()
+    loaded = []
+
+    @event.listens_for(db, "loaded_as_persistent")
+    def track(session, obj):
+        if isinstance(obj, MemorySearchDocument):
+            loaded.append(obj.id)
+
+    result = _search(db, prefix + "索引")
+    assert [item.target_id for item in result.candidates] == ["m603"]
+    assert len(loaded) == 101
+    assert "d0601" not in loaded and "d0602" not in loaded
+
+
+def test_optional_query_deadline_keeps_lexical_result_and_settles_late_call(embedding_db, monkeypatch):
+    import threading
+
+    db = embedding_db
+    started, release, settled = threading.Event(), threading.Event(), threading.Event()
+
+    class Slow:
+        provider_id = "timeout-test"
+        model_id = "vector"
+        last_usage = {"input_tokens": 2}
+
+        def embed(self, texts, *, role):
+            assert role == "query" and texts == ["Rust ownership"]
+            started.set()
+            assert release.wait(5)
+            return [[1.0, 0.0]]
+
+    db.add_all([
+        m.WorkspaceSetting(workspace_id=WORKSPACE, key=enhancement.MEMORY_ENHANCEMENT_KEY,
+            value={"embedding": {"enabled": True, "provider_id": "timeout-test", "model_id": "vector"}}),
+        MemorySearchDocument(tenant_id=TENANT, workspace_id=WORKSPACE, target_type="memory", target_id="slow",
+            content_hash="h", source_event_id="ev", content="Rust ownership"),
+        m.MemoryEmbedding(workspace_id=WORKSPACE, memory_id="slow", model_key="timeout-test:vector",
+                          content_hash="h", dim=2, vector=[1.0, 0.0]),
+    ])
+    db.commit()
+    monkeypatch.setattr(enhancement, "embedding_provider_for_workspace", lambda *a, **kw: Slow())
+    monkeypatch.setattr(enhancement.BillingService, "preflight_model_call", lambda *a, **kw: object())
+    monkeypatch.setattr(enhancement.BillingService, "record_usage", lambda *a, **kw: settled.set())
+    try:
+        result = _search(db, "Rust ownership")
+        assert started.is_set() and not settled.is_set()
+        assert result.degraded_modes == ("embedding_timeout",)
+        assert result.candidates[0].target_id == "slow"
+    finally:
+        release.set()
+    assert settled.wait(5)
+
+
 def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
-    db: Session, monkeypatch: pytest.MonkeyPatch
+    embedding_db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    db = embedding_db
     enhancement.reset_embedding_circuit_breaker()
     db.add(
         m.ProviderConfig(
@@ -341,6 +427,8 @@ def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
         source_event_id="evt-1",
         content_hash="h-1",
     )
+    db.add(m.MemoryEmbedding(workspace_id=WORKSPACE, memory_id="mem-1", model_key="prov-embed:qwen3-embedding:0.6b",
+                             content_hash="h-1", dim=2, vector=[1.0, 0.0]))
     db.add(doc)
     db.commit()
 
@@ -361,10 +449,11 @@ def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
         lambda *a, **kw: FailingEmbedProvider(),
     )
 
-    first = enhancement.semantic_boosts_for_documents(
-        db, WORKSPACE, get_settings(), "Rust ownership", [doc]
-    )
-    assert first == {}
+    with db.begin_nested():
+        first = _search(db, "Rust ownership")
+        assert db.in_nested_transaction()
+    assert first.degraded_modes == ("embedding_unavailable",)
+    assert first.candidates[0].target_id == "mem-1"
     assert embed_calls["count"] == 1
     usage_rows = list(
         db.scalars(
@@ -376,10 +465,9 @@ def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
     assert usage_rows[0].cost_status == "embedding_failed"
 
     # Second immediate call must short-circuit without calling provider or creating another reservation.
-    second = enhancement.semantic_boosts_for_documents(
-        db, WORKSPACE, get_settings(), "Rust ownership", [doc]
-    )
-    assert second == {}
+    second = _search(db, "Rust ownership")
+    assert second.degraded_modes == ("embedding_circuit_open",)
+    assert second.candidates == first.candidates
     assert embed_calls["count"] == 1
     assert (
         len(
@@ -394,7 +482,58 @@ def test_embedding_failure_releases_reservation_and_opens_circuit_breaker(
     enhancement.reset_embedding_circuit_breaker()
 
 
-def test_repeated_query_uses_the_same_vector_without_a_provider_call(db, monkeypatch):
+def test_recall_backfill_checks_live_sources_and_reuses_canonical_hash(embedding_db, monkeypatch):
+    db = embedding_db
+    calls = []
+
+    class Provider:
+        provider_id, model_id = "backfill", "test-vector"
+        remote_capability = False
+        last_usage = {"input_tokens": 2}
+
+        def embed(self, texts, *, role):
+            calls.append((role, texts))
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(enhancement, "embedding_provider_for_workspace", lambda *a, **kw: Provider())
+    monkeypatch.setattr(enhancement.BillingService, "preflight_model_call", lambda *a, **kw: object())
+    monkeypatch.setattr(enhancement.BillingService, "record_usage", lambda *a, **kw: None)
+    db.add(m.WorkspaceSetting(workspace_id=WORKSPACE, key=enhancement.MEMORY_POLICY_KEY,
+                              value={"workspace_enabled": True}))
+    db.add(m.WorkspaceSetting(workspace_id=WORKSPACE, key=enhancement.MEMORY_ENHANCEMENT_KEY,
+                              value={"embedding": {"enabled": True, "provider_id": Provider.provider_id,
+                                                   "model_id": Provider.model_id}}))
+    records = {}
+    for key in ("ok", "revoked", "deleted", "private", "stale", "untrusted", "unrelated"):
+        content = "索引" if key == "ok" else key
+        record = m.MemoryRecord(id=key, workspace_id=WORKSPACE, tenant_id=TENANT, title="数据库",
+                                content_hash="canonical-" + key, relative_path=key, revision=2)
+        records[key] = record
+        db.add_all([record, m.MemoryRevision(workspace_id=WORKSPACE, memory_id=key, title=record.title,
+                                           revision=2, content=content, content_hash=record.content_hash, actor_id=ACTOR)])
+    db.add(MemorySearchDocument(target_id="ok", content_hash="projection", subject="数据库", content="索引",
+                                target_type="memory", workspace_id=WORKSPACE, tenant_id=TENANT, source_event_id="evt"))
+    db.commit()
+    targets = {key: row.content_hash for key, row in records.items() if key != "unrelated"}
+    enhancement._enqueue_background_backfill_if_needed(db, WORKSPACE, targets, "backfill:test-vector")
+    job = db.scalar(select(m.DurableJob).where(m.DurableJob.kind == enhancement.MEMORY_REINDEX_JOB_KIND))
+    assert job.payload["recall_targets"] == targets
+    records["revoked"].auto_recall_suppressed = True
+    records["deleted"].deleted_at = m.utc_now()
+    records["private"].sensitivity = "private"
+    records["stale"].content_hash = "edited"
+    records["untrusted"].structured_payload = {"provenance": {"authorship": "tool"}}
+    db.commit()
+    assert enhancement.run_memory_embedding_reindex_batch(db, job, get_settings())
+    assert calls == [("document", ["数据库\n索引"])]
+    result = _search(db, "加速查找")
+    assert [item.target_id for item in result.candidates] == ["ok"]
+    assert result.candidates[0].component_scores["semantic"] == 1.0
+    assert calls[1:] == [("query", ["加速查找"])]
+
+
+def test_repeated_query_uses_the_same_vector_without_a_provider_call(embedding_db, monkeypatch):
+    db = embedding_db
     calls = []
 
     class EmbedProvider:
@@ -410,19 +549,25 @@ def test_repeated_query_uses_the_same_vector_without_a_provider_call(db, monkeyp
     monkeypatch.setattr(enhancement, "embedding_provider_for_workspace", lambda *a, **kw: EmbedProvider())
     monkeypatch.setattr(enhancement.BillingService, "preflight_model_call", lambda *a, **kw: object())
     monkeypatch.setattr(enhancement.BillingService, "record_usage", lambda *a, **kw: None)
-    monkeypatch.setattr(enhancement, "load_enhancement_config", lambda *args: {
+    db.add(m.WorkspaceSetting(workspace_id=WORKSPACE, key=enhancement.MEMORY_ENHANCEMENT_KEY, value={
         "embedding": {"enabled": True, "provider_id": "test-cache-provider", "model_id": "test-cache-model", "semantic_weight": 0.8},
-    })
-    doc = MemorySearchDocument(target_id="cache-test-doc", content_hash="v1", subject="数据库", content="索引")
-    first = enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc])
-    second = enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc])
-    assert first == second == {"cache-test-doc": 0.8}
-    assert calls == [["数据库\n索引"], ["缓存测试"]]
+    }))
+    doc = MemorySearchDocument(target_id="cache-test-doc", content_hash="v1", subject="数据库", content="索引",
+                               target_type="memory", workspace_id=WORKSPACE, tenant_id=TENANT, source_event_id="evt")
+    db.add_all([doc, m.MemoryEmbedding(workspace_id=WORKSPACE, memory_id=doc.target_id, dim=2,
+               model_key="test-cache-provider:test-cache-model", content_hash="v1", vector=[1.0, 0.0])])
+    db.commit()
+    first = _search(db, "缓存测试")
+    second = _search(db, "缓存测试")
+    assert first.candidates == second.candidates
+    assert first.candidates[0].component_scores["semantic"] == 1.0
+    assert calls == [["缓存测试"]]
     doc.content_hash = "v2"
     doc.content = "索引和事务"
-    assert enhancement.semantic_boosts_for_documents(db, WORKSPACE, get_settings(), "缓存测试", [doc]) == first
-    assert calls[-1:] == [["数据库\n索引和事务"]]
-    assert len(calls) == 3
+    db.commit()
+    stale = _search(db, "缓存测试")
+    assert not stale.candidates and stale.degraded_modes == ("embedding_index_pending",)
+    assert calls == [["缓存测试"]]
 
 
 def test_scheduler_skips_ready_profile_with_stale_history_and_skips_eval_workspaces(

@@ -4,16 +4,29 @@ import { markStreamTextUpdate } from "@/lib/stream-text-epoch";
 import { finalAnswerUpdate } from "@/features/chat/chat-message-parts";
 import type { Message, MessagePart, SessionMessageStreamData } from "@/types/sessions";
 
+type PartBatch = { owned?: MessagePart[]; indices?: Map<string, number> };
+
 function appendPart(
   parts: MessagePart[],
   incoming: MessagePart,
-  replaceData = false,
+  replaceData: boolean,
+  batch?: PartBatch,
 ): MessagePart[] {
-  const visibleParts =
-    incoming.type === "image"
-      ? parts.filter((part) => part.data?.optimistic !== true)
-      : parts;
-  const index = visibleParts.findIndex((part) => part.id === incoming.id);
+  // Only mutate our private copy. Images and terminal snapshots can replace
+  // the whole array mid-batch, invalidating all previously known positions.
+  const visibleParts = incoming.type === "image"
+    ? parts.filter((part) => part.data?.optimistic !== true)
+    : batch && parts !== batch.owned ? parts.slice() : parts;
+  if (batch && visibleParts !== batch.owned) {
+    batch.owned = visibleParts;
+    batch.indices = new Map();
+    visibleParts.forEach((part, i) => {
+      if (!batch.indices!.has(part.id)) batch.indices!.set(part.id, i);
+    });
+  }
+  const index = batch?.indices
+    ? batch.indices.get(incoming.id) ?? -1
+    : visibleParts.findIndex((part) => part.id === incoming.id);
   const previous = visibleParts[index];
   // A retry can replace the entire text, even with an empty string.
   const fullText = typeof incoming.content === "string";
@@ -33,6 +46,14 @@ function appendPart(
       : { ...previous.data, ...incoming.data };
   }
   if (next.type === "text") markStreamTextUpdate(next, previous, fullText);
+  if (batch) {
+    if (previous) visibleParts[index] = next;
+    else {
+      batch.indices!.set(next.id, visibleParts.length);
+      visibleParts.push(next);
+    }
+    return visibleParts;
+  }
   if (!previous) return [...visibleParts, next];
   const updated = visibleParts.slice();
   updated[index] = next;
@@ -67,6 +88,7 @@ export function applyStreamUpdates(
   message: Message,
   updates: Record<string, unknown>[],
 ): Message {
+  const batch: PartBatch | undefined = updates.length >= 8 ? {} : undefined;
   return updates.reduce<Message>((current, data) => {
     const eventType = streamEventType(data);
     const finalAnswer = finalAnswerUpdate(data);
@@ -164,7 +186,7 @@ export function applyStreamUpdates(
     if (isMessagePart(data.part))
       return {
         ...current,
-        parts: appendPart(current.parts, data.part, eventType === "part.replaced"),
+        parts: appendPart(current.parts, data.part, eventType === "part.replaced", batch),
       };
     return current;
   }, message);

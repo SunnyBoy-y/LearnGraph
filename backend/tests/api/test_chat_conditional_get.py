@@ -41,6 +41,87 @@ def _assert_cache_headers(response):
     }
 
 
+def test_timeline_json_matches_existing_nested_data_contract(client, register_user, auth_headers):
+    from fastapi.encoders import jsonable_encoder
+    from app.domain.schemas.chat import MessageListPageView
+    from app.services.chat import ChatService
+
+    token, workspace, *_ = register_user("timeline_json")
+    headers = auth_headers(token, workspace)
+    sid = _session(client, headers)
+    mid, = _messages(workspace, sid, 1)
+    for nested in ({"currency": "元", "number": 1e-7, "list": [True, None, "\n"]},
+                   {"nested": [{"_sa_instance_state": "private", "keep": "visible"}]}):
+        with SessionLocal() as db:
+            db.get(Message, mid).parts = [{"type": "text", "content": "中文", "data": nested}]
+            db.commit()
+            page = ChatService(db, workspace, "reader", None).list_messages_page(sid, limit=1, compact=False)
+            expected = jsonable_encoder(MessageListPageView.model_validate(page))
+        response = client.get(f"/api/v1/sessions/{sid}/messages?limit=1&compact=false", headers=headers)
+        assert response.status_code == 200 and response.json() == expected
+        assert response.headers["content-type"] == "application/json"
+
+
+def test_sqlite_revalidation_skips_decoding_but_observes_entire_page(client, register_user, auth_headers, monkeypatch):
+    from collections import OrderedDict
+
+    from app.api.routers import chat
+    from app.services.timeline_page import TimelinePageSource
+
+    token, workspace, *_ = register_user("etag_page")
+    headers = auth_headers(token, workspace)
+    sid = _session(client, headers)
+    ids = _messages(workspace, sid)
+    hidden = {"type": "tool_call", "data": {"artifact_registry": {"suppressed": True}}}
+    with SessionLocal() as db:
+        row = db.get(Message, ids[2])
+        row.parts = [{"type": "text", "content": "原文"}, hidden]
+        row.provider_trace = {"custom": "one"}
+        db.commit()
+    url = f"/api/v1/sessions/{sid}/messages?limit=2&compact=false"
+    monkeypatch.setattr(chat, "_page_validators", OrderedDict())
+    monkeypatch.setattr(chat, "_MAX_PAGE_VALIDATORS", 2)
+    decoded = []
+    original = TimelinePageSource.messages
+
+    def decode(source):
+        decoded.append(len(source.rows))
+        return original(source)
+
+    monkeypatch.setattr(TimelinePageSource, "messages", decode)
+    first = client.get(url, headers=headers)
+    assert len(first.json()["items"][0]["parts"]) == 1
+    assert not decoded and not chat._page_validators
+
+    def revalidate(previous):
+        return client.get(url, headers={**headers, "If-None-Match": f'"old", W/{previous.headers["etag"]}'})
+
+    for _ in range(3):
+        cached = revalidate(first)
+        assert cached.status_code == 304 and not cached.content
+        _assert_cache_headers(cached)
+    assert decoded == [2]
+    previous = first
+    for name, value in [
+        ("parts", [{"type": "text", "content": "修改"}, hidden]),
+        ("provider_trace", {"custom": "two"}), ("content", "message x"),
+    ]:
+        with SessionLocal() as db:
+            setattr(db.get(Message, ids[2]), name, value)
+            db.commit()
+        changed = revalidate(previous)
+        assert changed.status_code == 200 and changed.headers["etag"] != previous.headers["etag"]
+        assert changed.content == client.get(url, headers=headers).content
+        previous = changed
+    with SessionLocal() as db:
+        db.delete(db.get(Message, ids[0]))
+        db.commit()
+    changed = revalidate(previous)
+    assert changed.status_code == 200 and changed.json()["total_count"] == 3
+    assert changed.json()["items"] == previous.json()["items"]
+    assert len(chat._page_validators) == 2 and decoded == [2] * 5
+
+
 def test_sessions_revalidate_and_invalidate_after_rename_and_delete(
     client, register_user, auth_headers,
 ):

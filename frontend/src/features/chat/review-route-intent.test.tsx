@@ -100,7 +100,7 @@ describe("review navigation intent", () => {
         if (entry === "slow sandbox") {
           await waitFor(() => expect(router.state.location.state).toBeNull());
           await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/sandbox/agent/readiness"));
-          expect(apiClient.postSse).not.toHaveBeenCalled();
+          await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
           await act(async () => {
             await queryClient.invalidateQueries({ queryKey: workspaceQueryKey("test-workspace", "settings") });
             sandboxReady.resolve({ available: true });

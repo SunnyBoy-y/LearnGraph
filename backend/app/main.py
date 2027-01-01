@@ -8,6 +8,7 @@ import zlib
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.core.turn_latency import ChatTimingMiddleware
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -283,7 +284,9 @@ async def lifespan(app: FastAPI):
             voice_reaper_stop.set()
             await voice_reaper_task
         from app.services.sqlite_telemetry import drain_observations
+        from app.providers.remote.http_pool import close_idle_clients
         await asyncio.to_thread(drain_observations)
+        await asyncio.to_thread(close_idle_clients)
 
 
 _GZIP_COMPRESSIBLE_EXACT = frozenset({
@@ -517,6 +520,7 @@ bundled_desktop = (
 if not bundled_desktop:
     app.add_middleware(SafeGZipMiddleware, minimum_size=1024, compresslevel=5)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(ChatTimingMiddleware)
 install_error_handlers(app)
 if bundled_desktop:
     # A non-empty prefix avoids building all effective route contexts twice

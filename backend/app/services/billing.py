@@ -278,27 +278,51 @@ class BillingService:
                     key = (policy.provider_id, policy.model_id, policy.feature)
                     scopes.setdefault(key, []).append(policy)
             start, end = self._period_bounds(period, current)
-            events = self.usage.query().with_only_columns(
+            # Group equal decimal strings, never sum ledger text as SQLite floats.
+            # An open reservation continues to occupy the budget across periods.
+            keys = (
                 UsageEvent.provider_id, UsageEvent.model_id, UsageEvent.feature, UsageEvent.currency,
-                UsageEvent.record_stage, UsageEvent.cost_amount, UsageEvent.reserved_amount, UsageEvent.cost_status,
-            ).where(
+                UsageEvent.record_stage, UsageEvent.cost_amount, UsageEvent.reserved_amount,
+            )
+            currencies = {p.currency for p in policies if p.period == period}
+            events = self.usage.query().with_only_columns(*keys, func.count()).where(
                 UsageEvent.record_stage != "released",
+                or_(UsageEvent.currency.in_(currencies),
+                    UsageEvent.currency.is_(None) & (UsageEvent.cost_status != "non_billable")),
                 or_(UsageEvent.record_stage == "reserved", (UsageEvent.created_at >= start) & (UsageEvent.created_at < end)),
-            ).execution_options(yield_per=500)
-            for event in self.db.execute(events):
-                keys = product(*({value, "*"} for value in (event.provider_id, event.model_id, event.feature)))
-                for key in keys:
-                    for policy in scopes.get(key, ()):
-                        values = totals[policy.id]
-                        if event.currency is None:
-                            values[2] += int(event.cost_status != "non_billable")
-                        elif event.currency == policy.currency:
-                            if event.record_stage == "settled":
-                                values[0] += decimal_amount(event.cost_amount or 0)
-                                values[2] += int(event.cost_amount is None)
-                            values[1] += decimal_amount(event.reserved_amount or 0)
-                            values[2] += int(event.record_stage == "reserved" and event.reserved_amount is None)
-        return totals
+            )
+            for index, column in enumerate(keys[:3]):
+                allowed = {scope[index] for scope in scopes}
+                if "*" not in allowed:
+                    events = events.where(column.in_(allowed))
+            # Adjacent prices often belong to the same scope. Match once and
+            # convert each decimal once, even for overlapping budget policies.
+            previous = None
+            targets = []
+            rows = self.db.execute(events.group_by(*keys).execution_options(yield_per=500))
+            for provider, model, feature, currency, stage, amount, reservation, count in rows:
+                scope = (provider, model, feature, currency)
+                if scope != previous:
+                    matches = product(*({value, "*"} for value in scope[:3]))
+                    targets = [totals[policy.id] for key in matches for policy in scopes.get(key, ())
+                               if currency is None or currency == policy.currency]
+                    previous = scope
+                if not targets:
+                    continue
+                if currency is None:
+                    # Legacy spend in an unknown currency affects every matching budget.
+                    for values in targets:
+                        values[2] += count
+                    continue
+                spent = decimal_amount(amount) * count if stage == "settled" and amount is not None else 0
+                reserved = decimal_amount(reservation) * count if reservation is not None else 0
+                unknown = (stage == "settled" and amount is None) or (stage == "reserved" and reservation is None)
+                for values in targets:
+                    values[0] += spent
+                    values[1] += reserved
+                    values[2] += count if unknown else 0
+        return {key: (decimal_amount(spent), decimal_amount(reserved), unknown)
+                for key, (spent, reserved, unknown) in totals.items()}
 
     def preflight_model_call(self, *, provider_id: str, model_id: str, feature: str,
                              estimated_input_tokens: int, estimated_output_tokens: int,
@@ -391,10 +415,11 @@ class BillingService:
             and self._scope_matches(policy.provider_id, quote.provider_id)
             and self._scope_matches(policy.model_id, quote.model_id) and self._scope_matches(policy.feature, quote.feature)
             and (quote.currency is None or policy.currency == quote.currency)]
+        totals = self._status_totals(policies, now)
         error = None
         for policy in policies:
             start, end = self._period_bounds(policy.period, now)
-            spent, reserved, unknown = self._totals_for_policy(policy, start, end)
+            spent, reserved, unknown = totals[policy.id]
             projected = decimal_amount(quote.projected_amount) if quote.projected_amount is not None else None
             if (projected is None or unknown) and policy.hard_limit is not None:
                 error = AppError(409, "usage_price_required", "The budget cannot authorize a call with an unknown native amount",
@@ -622,30 +647,6 @@ class BillingService:
                 return result
             except ValueError:
                 return None
-
-    def _totals_for_policy(self, policy: BudgetPolicy, start: datetime, end: datetime) -> tuple[Decimal, Decimal, int]:
-        statement = self.usage.query().where(UsageEvent.currency == policy.currency,
-            or_(UsageEvent.record_stage == "reserved", (UsageEvent.created_at >= start) & (UsageEvent.created_at < end)),
-            UsageEvent.record_stage != "released")
-        for name in ("provider_id", "model_id", "feature"):
-            value = getattr(policy, name)
-            if value != "*":
-                statement = statement.where(getattr(UsageEvent, name) == value)
-        events = self.db.scalars(statement).all()
-        spent = decimal_amount(sum_amounts(event.cost_amount for event in events if event.record_stage == "settled"))
-        reserved = decimal_amount(sum_amounts(event.reserved_amount for event in events))
-        unknown = sum((event.record_stage == "settled" and event.cost_amount is None)
-            or (event.record_stage == "reserved" and event.reserved_amount is None) for event in events)
-        # Unknown legacy currency can affect either budget. Require resolution;
-        # never silently drop historical spend out of enforcement.
-        unknown_statement = self.usage.query().where(UsageEvent.currency.is_(None),
-            or_(UsageEvent.record_stage == "reserved", (UsageEvent.created_at >= start) & (UsageEvent.created_at < end)),
-            UsageEvent.record_stage != "released", UsageEvent.cost_status != "non_billable")
-        for name in ("provider_id", "model_id", "feature"):
-            if getattr(policy, name) != "*":
-                unknown_statement = unknown_statement.where(getattr(UsageEvent, name) == getattr(policy, name))
-        unknown += len(self.db.scalars(unknown_statement).all())
-        return spent, reserved, unknown
 
     def _persist_alert(self, policy: BudgetPolicy, level: str, quote: BillingQuote, start: datetime,
                        end: datetime, spent: Decimal, reserved: Decimal, projected: Decimal, limit: Decimal) -> BudgetAlert:

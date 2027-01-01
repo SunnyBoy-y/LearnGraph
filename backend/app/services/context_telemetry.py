@@ -11,6 +11,7 @@ from app.core.database import WritePriority, sqlite_write_priority
 from app.domain.memory_event_models import (
     MemoryAccessLog,
     MemoryContextPackage,
+    MemoryRetrievalTrace,
     MemoryScopeContext,
 )
 from app.domain.schemas.context_builds import ContextBuildRequest, ContextBuildView
@@ -20,23 +21,38 @@ _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="memory-telemetry")
 _capacity = BoundedSemaphore(32)
 
 
-def submit_shadow_telemetry(bind, scope, request, view) -> None:
+def _submit(bind, callback) -> bool:
     if not _capacity.acquire(blocking=False):
         logging.getLogger(__name__).debug("Memory telemetry queue full")
-        return
+        return False
 
     def write() -> None:
         try:
             with sqlite_write_priority(WritePriority.BACKGROUND), Session(bind, autoflush=False) as db:
-                ContextTelemetryWriter(db).write(scope, request, view)
+                callback(db)
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Memory telemetry skipped (%s)", type(exc).__name__)
         finally:
             _capacity.release()
 
     try:
         _pool.submit(write)
+        return True
     except RuntimeError:
         _capacity.release()
         raise
+
+
+def submit_shadow_telemetry(bind, scope, request, view) -> None:
+    _submit(bind, lambda db: ContextTelemetryWriter(db).write(scope, request, view))
+
+
+def submit_retrieval_trace(bind, fields) -> bool:
+    def write(db):
+        db.add(MemoryRetrievalTrace(**fields))
+        db.commit()
+
+    return _submit(bind, write)
 
 
 class ContextTelemetryWriter:

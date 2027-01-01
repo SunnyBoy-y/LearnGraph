@@ -45,6 +45,11 @@ describe('stream-stats', () => {
   })
 
   it('deltaTextOf 提取 SSE 事件的 content_delta', () => {
+    beginStreamStats('no-text', 1000)
+    for (const part of [{}, { type: 'reasoning', content_delta: 'thinking' }, { type: 'text', content_delta: '' }]) {
+      recordStreamDelta('no-text', deltaTextOf({ part }))
+    }
+    expect(lookupStreamStats('no-text')?.firstDeltaAt).toBeNull()
     expect(deltaTextOf({ part: { content_delta: 'abc' } })).toBe('abc')
     expect(deltaTextOf({ part: {} })).toBe('')
     expect(deltaTextOf({})).toBe('')

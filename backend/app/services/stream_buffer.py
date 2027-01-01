@@ -9,7 +9,67 @@ from contextvars import copy_context
 from dataclasses import dataclass, replace
 from queue import Empty, Full, Queue
 
+from sqlalchemy import event
+from sqlalchemy.orm import Session, object_session
+
+from app.domain.models import MessageControl
+from app.core import turn_latency
 from app.providers.ports.model import ProviderStreamEvent
+
+
+class StreamCancellation:
+    """Reuse only a recent negative check between consecutive content deltas."""
+
+    _generation = object()
+    _poll_seconds = 0.05
+
+    def __init__(self, check: Callable[[], bool]) -> None:
+        self._check = check
+        self._seen = None
+        self._expires = 0.0
+
+    def __call__(self) -> bool:
+        # Idle, tool, retry and completion boundaries always consult the DB.
+        generation = self._generation
+        now = time.monotonic()
+        self._seen = None
+        if self._check():
+            return True
+        self._seen = generation
+        self._expires = now + self._poll_seconds
+        return False
+
+    def on_event(self, item: ProviderStreamEvent) -> bool:
+        if (item.type in ("text_delta", "reasoning_delta") and self._seen is self._generation
+                and time.monotonic() < self._expires):
+            return False
+        return self()
+
+
+# A committed local cancellation invalidates all short-lived negative checks.
+# No registry of message IDs or cross-request cancellation state is retained.
+_CONTROL_CHANGED = "stream_control_changed"
+
+
+@event.listens_for(MessageControl, "after_insert")
+@event.listens_for(MessageControl, "after_update")
+@event.listens_for(MessageControl, "after_delete")
+def _control_changed(mapper, connection, control):
+    session = object_session(control)
+    if session is not None and (control.cancel_requested or control in session.deleted):
+        session.info[_CONTROL_CHANGED] = True
+
+
+@event.listens_for(Session, "after_commit")
+def _invalidate_control_checks(session):
+    if not session.in_nested_transaction() and session.info.pop(_CONTROL_CHANGED, False):
+        StreamCancellation._generation = object()
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _discard_control_change(session, transaction):
+    if transaction.parent is None:
+        session.info.pop(_CONTROL_CHANGED, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +112,22 @@ pending_cursors = PendingCursors()
 def coalesce_deltas(events: Iterable[ProviderStreamEvent], *, window_ms: int, count: int,
                     on_idle: Callable[[], None], cancel_read: Callable[[], None] | None = None) -> Iterator[ProviderStreamEvent]:
     """Read provider IO separately. Parsing, tools, checkpoints and DB stay on the caller thread."""
+    trace = turn_latency.current.get()
+    if trace is not None:
+        trace.mark("provider_start")
+        source = events
+
+        def observe():
+            try:
+                for item in source:
+                    if item.type in ("text_delta", "reasoning_delta") and item.content:
+                        trace.mark("first_" + item.type)
+                    yield item
+            finally:
+                if callable(close := getattr(source, "close", None)):
+                    close()
+
+        events = observe()
     if not window_ms or count <= 1:
         yield from events
         return

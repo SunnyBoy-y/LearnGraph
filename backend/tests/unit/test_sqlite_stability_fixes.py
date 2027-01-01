@@ -308,6 +308,51 @@ def test_memory_router_trace_persists_in_isolated_session_without_holding_write_
         eng.dispose()
 
 
+def test_chat_memory_read_can_write_after_independent_trace_commit(tmp_path):
+    from app.core import turn_latency
+    from app.services.context_builder import ContextBuilder
+    from app.services.context_telemetry import _pool
+
+    engine = _make_wal_engine(tmp_path / "recall-transaction.db")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    scope = MemoryScopeContext(tenant_id="tenant", principal_user_id="actor", workspace_id="workspace")
+    release, started = threading.Event(), threading.Event()
+
+    def block_queue():
+        started.set()
+        release.wait(timeout=10)
+
+    try:
+        with sessions() as db:
+            db.add(Workspace(id="workspace", tenant_id="tenant", owner_user_id="actor", name="original"))
+            db.commit()
+            router = MemoryRouter(MemoryHybridRetriever(db), db=db)
+            builder = ContextBuilder(db, router)
+            _pool.submit(block_queue)
+            assert started.wait(timeout=5)
+            token = turn_latency.current.set(turn_latency.TurnLatency("test"))
+            try:
+                with builder.read_scope():
+                    workspace = db.get(Workspace, scope.workspace_id)
+                    trace_id = router.route(scope, "never store raw query").trace_id
+                    assert trace_id and db.get(MemoryRetrievalTrace, trace_id) is None
+            finally:
+                turn_latency.current.reset(token)
+                release.set()
+            _pool.submit(lambda: None).result(timeout=10)
+            with sessions() as observer:
+                trace = observer.get(MemoryRetrievalTrace, trace_id)
+                assert trace and "never store raw query" not in str(vars(trace))
+            workspace.name = "after recall"
+            db.commit()
+            with sessions() as observer:
+                assert observer.get(Workspace, scope.workspace_id).name == "after recall"
+    finally:
+        release.set()
+        engine.dispose()
+
+
 def test_sqlite_pragmas_configured_on_connect(tmp_path):
     eng = _make_wal_engine(tmp_path / "pragmas.db")
     try:
@@ -477,6 +522,24 @@ def test_hot_table_archive_and_retention_are_deterministic_and_batched(tmp_path,
         moved = scheduler_mod.run_hot_table_archive(now=now)
         assert moved["sandbox_agent_events"] == 230
         with SF() as db:
+            assert db.get(MessageStreamEvent, 'mse-live-0') is not None
+            db.execute(text('CREATE TABLE message_stream_events_archive AS SELECT * FROM message_stream_events WHERE 0'))
+            for key, message, created in [('expired', 'm-old', old_ts), ('recent', 'm-old', fresh_ts),
+                                          ('live', 'm-live', old_ts), ('deleted', 'm-deleted', old_ts)]:
+                db.execute(text('INSERT INTO message_stream_events_archive(id, workspace_id, message_id, created_at) '
+                                "VALUES(:key, 'ws-a', :message, :created)"), dict(key=key, message=message, created=created))
+            db.commit()
+        fake_settings.stream_event_retention_enabled = False
+        assert scheduler_mod.run_stream_events_retention(now=now) == 0
+        fake_settings.stream_event_retention_enabled = True
+        assert scheduler_mod.run_stream_events_retention(now=now) == 2
+        fake_settings.hot_table_archive_days = 10
+        assert scheduler_mod.run_hot_table_archive(now=now)['message_stream_events'] == 0
+        with SF() as db:
+            assert db.get(MessageStreamEvent, 'mse-live-0') is not None
+            assert set(db.scalars(text('SELECT id FROM message_stream_events_archive'))) == {'recent', 'live'}
+            assert db.get(Message, 'm-old').content == 'done'
+            assert db.get(MessageVersion, 'mv-old').status == 'completed'
             hot_ids = set(db.scalars(select(SandboxAgentEvent.id)).all())
             archived_rows = db.execute(
                 text("SELECT id FROM sandbox_agent_events_archive")

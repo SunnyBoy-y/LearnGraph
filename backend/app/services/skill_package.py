@@ -9,7 +9,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1294,21 +1294,56 @@ def _shipped_sources():
         return _source_snapshot[2]
 
 
+@lru_cache(maxsize=2)
+def _release_manifest(specs: tuple[OfficialSkillSpec, ...]):
+    # A deployment loads immutable shipped assets once. Explicit maintenance
+    # still uses _shipped_sources() and refreshes this snapshot after changes.
+    sources = _shipped_sources()
+    return _manifest(specs, sources)
+
+
+def _manifest(specs, sources):
+    return {spec.key: (sources[spec.key][1], sources[spec.key][2],
+                       hashlib.sha256(_canonical_bytes(asdict(spec))).hexdigest()) for spec in specs}
+
+
+def sync_official_skills_if_needed(db: Session, workspace_id: str, settings: Settings) -> bool:
+    """Check installed artifacts only. Permission decisions always come from live grants."""
+    expected = _release_manifest(OFFICIAL_SKILLS)
+    installed = {key: (origin, content, spec_hash) for key, origin, content, spec_hash in db.execute(
+        select(SkillRecord.skill_key, SkillRecord.origin_hash, SkillRecord.content_hash,
+               SkillRecord.validation_report["shipped_spec"].as_string()).where(
+            SkillRecord.workspace_id == workspace_id, SkillRecord.is_official.is_(True),
+            SkillRecord.skill_key.in_(expected.keys()), SkillRecord.manifest_hash == SkillRecord.content_hash,
+        )
+    )}
+    changed = {key for key, hashes in expected.items() if installed.get(key) != hashes}
+    if not changed:
+        return False
+    ensure_official_skill_packages(db, workspace_id, settings=settings, _only=changed)
+    return True
+
+
 def ensure_official_skill_packages(
     db: Session,
     workspace_id: str,
     *,
     actor_id: str = "system-policy",
     settings: Settings | None = None,
+    _only: set[str] | None = None,
 ) -> list[SkillRecord]:
     """Install/refresh every official skill for a workspace (idempotent)."""
 
     from app.domain.extension_models import ExtensionPermissionGrant
 
     sources = _shipped_sources()
+    manifest = _manifest(OFFICIAL_SKILLS, sources)
+    if manifest != _release_manifest(OFFICIAL_SKILLS):
+        _release_manifest.cache_clear()
+    specs = [spec for spec in OFFICIAL_SKILLS if _only is None or spec.key in _only]
     installed = {row.skill_key: row for row in db.scalars(select(SkillRecord).where(
         SkillRecord.workspace_id == workspace_id,
-        SkillRecord.skill_key.in_([spec.key for spec in OFFICIAL_SKILLS]),
+        SkillRecord.skill_key.in_([spec.key for spec in specs]),
     ))}
     grants = {}
     if installed:
@@ -1324,8 +1359,10 @@ def ensure_official_skill_packages(
             db, workspace_id, spec, actor_id=actor_id, settings=settings,
             _installed=installed, _grants=grants, _source=sources[spec.key],
         )
-        for spec in OFFICIAL_SKILLS
+        for spec in specs
     ]
+    for skill in skills:
+        skill.validation_report = {**(skill.validation_report or {}), "shipped_spec": manifest[skill.skill_key][2]}
     db.flush()
     return skills
 

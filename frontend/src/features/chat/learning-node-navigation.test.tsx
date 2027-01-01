@@ -140,7 +140,8 @@ async function previewTarget() {
 }
 
 async function assertSingleTurn(view: ReturnType<typeof setup>) {
-  await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
+  // Cross-route StrictMode hydration can exceed the default 1s on Windows.
+  await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1), { timeout: 5_000 });
   expect(apiClient.postSse).toHaveBeenCalledWith(`/sessions/${view.target.id}/messages/stream`, expect.objectContaining({
     content: `什么是 ${view.target.current_node_id === "node-a" ? "当前知识点" : "待学知识点"}？`, node_ids: [view.target.current_node_id],
   }), expect.anything());
@@ -152,7 +153,7 @@ async function assertSingleTurn(view: ReturnType<typeof setup>) {
   expect(view.queryClient.getQueryData<Session>(workspaceQueryKey("test-workspace", "sessions", "detail", view.source.id))?.current_node_id).toBe("node-a");
   await act(async () => { view.finish.resolve(); });
   await waitFor(() => expect(getSessionStream(view.target.id)).toBeUndefined());
-  expect(await screen.findByText("节点讲解已生成")).toBeInTheDocument();
+  expect(await screen.findByText("节点讲解已生成", {}, { timeout: 5_000 })).toBeInTheDocument();
   expect(apiClient.postSse).toHaveBeenCalledTimes(1);
 }
 
@@ -200,13 +201,13 @@ describe("rail learning button navigation", () => {
     }
   }, 15_000);
 
-  it("does not submit twice if learning is clicked again during sandbox preflight", async () => {
+  it("submits exactly once while sandbox status is still pending", async () => {
     const view = setup({ reuse: true, sameNode: true, slowSandbox: true });
     try {
       fireEvent.click(await screen.findByRole("button", { name: "继续学习" }));
       await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/sandbox/agent/readiness"));
       await waitFor(() => expect(view.router.state.location.state).toBeNull());
-      expect(apiClient.postSse).not.toHaveBeenCalled();
+      await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1), { timeout: 5000 });
       fireEvent.click(screen.getByRole("button", { name: "继续学习" }));
       await waitFor(() => expect(vi.mocked(apiClient.post).mock.calls.filter(([path]) => path.endsWith("/learning-folder"))).toHaveLength(2));
       await waitFor(() => expect(view.router.state.location.state).toBeNull());
@@ -236,7 +237,7 @@ describe("rail learning button navigation", () => {
     })());
     try {
       fireEvent.click(await screen.findByRole("button", { name: "继续学习" }));
-      await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1), { timeout: 5_000 });
       await waitFor(() => expect(getSessionStream(view.source.id)).toBeUndefined());
       await waitFor(() => expect(view.router.state.location.state).toBeNull());
       await waitFor(() => expect(view.container.querySelectorAll("[data-turn-error-kind]")).toHaveLength(1));

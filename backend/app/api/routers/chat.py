@@ -7,12 +7,14 @@ import logging
 import queue
 import threading
 import weakref
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import uuid4
+from app.core import turn_latency
 
 from fastapi import (
     APIRouter,
@@ -175,18 +177,22 @@ def _queue_owner(credentials):
 
 
 async def _queue_generation(request: Request, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
+    turn_latency.mark("admission_start")
     gate = agent_stream_gate()
     if not gate.queue_seconds and not gate.cluster:
         with contextmanager(_admit_agent_generation)() as lease:
+            turn_latency.mark("admitted")
             yield lease
         return
     user = await asyncio.to_thread(_queue_owner, credentials) if gate.queue_seconds else None
     owner = (user, request.path_params.get("session_id", ""))
     lease = await gate.wait_for_ticket(owner, request.is_disconnected)
+    turn_latency.mark("admission_end")
     if lease is None:
         raise AppError(429, "agent_stream_capacity_exceeded", "当前排队请求过多，请稍后重试。",
                        details=snapshot_admission_metrics())
     try:
+        turn_latency.mark("admitted")
         yield lease
     finally:
         if gate.cluster:
@@ -224,6 +230,7 @@ def _detached_sse_transport(
     buffered_bytes = 0
     subscriber_active = threading.Event()
     subscriber_active.set()
+    timing = turn_latency.current.get()
 
     def publish(item: str | object | _DetachedStreamFailure) -> None:
         nonlocal buffered_bytes
@@ -241,12 +248,16 @@ def _detached_sse_transport(
                 continue
 
     def produce() -> None:
+        turn_latency.current.set(timing)
+        turn_latency.mark("worker_start")
         try:
             for chunk in (producer(publish) if push_events else producer()):
                 # Once the client leaves, discard transport chunks while
                 # continuing the provider iterator and its durable writes.
                 if subscriber_active.is_set():
                     publish(chunk)
+                    if timing and "sse_encoded" in timing.marks:
+                        timing.mark("sse_published")
         except BaseException as exc:
             if not isinstance(exc, AppError):
                 logger.exception(
@@ -275,6 +286,10 @@ def _detached_sse_transport(
                     # is not.
                     logger.exception("Agent stream admission release failed")
             publish(_DETACHED_STREAM_END)
+            if timing:
+                timing.mark("worker_end")
+                if not subscriber_active.is_set() and "http_end" in timing.marks:
+                    timing.report()
 
     worker = threading.Thread(
         target=produce,
@@ -399,6 +414,9 @@ def _detached_message_stream(
     events so a later subscriber can follow the same idempotent submission.
     """
 
+    workspace_id = context.workspace_id
+    principal, permissions = context.principal, context.permissions
+
     def produce():
         # Count this generation as an active stream so non-urgent scheduler
         # sweeps and the WAL TRUNCATE checkpoint defer while it runs (P3-S1).
@@ -407,7 +425,7 @@ def _detached_message_stream(
         enter_active_stream()
         try:
             with session_factory() as worker_db:
-                workspace = worker_db.get(Workspace, context.workspace_id)
+                workspace = worker_db.get(Workspace, workspace_id)
                 if workspace is None:
                     raise AppError(
                         404,
@@ -415,9 +433,9 @@ def _detached_message_stream(
                         "The workspace no longer exists",
                     )
                 worker_context = WorkspaceContext(
-                    principal=context.principal,
+                    principal=principal,
                     workspace=workspace,
-                    permissions=context.permissions,
+                    permissions=permissions,
                 )
                 if payload.generation_mode == "image":
                     worker_service = ImageChatService(
@@ -445,6 +463,7 @@ def _detached_message_stream(
                         agent_mode=payload.agent_mode,
                     )
                     worker_service.location_resolver = location_resolver
+                turn_latency.mark("worker_ready")
                 yield from worker_service.create_stream(
                     session_id,
                     payload,
@@ -473,6 +492,9 @@ def _detached_retry_stream(
     lease: AdmissionTicket | None = None,
     location_resolver: LocationResolver | None = None,
 ):
+    workspace_id = context.workspace_id
+    principal, permissions = context.principal, context.permissions
+
     def produce():
         # Retry streams are full generations too — count them as active so
         # background sweeps defer (P3-S1).
@@ -481,7 +503,7 @@ def _detached_retry_stream(
         enter_active_stream()
         try:
             with session_factory() as worker_db:
-                workspace = worker_db.get(Workspace, context.workspace_id)
+                workspace = worker_db.get(Workspace, workspace_id)
                 if workspace is None:
                     raise AppError(
                         404,
@@ -489,9 +511,9 @@ def _detached_retry_stream(
                         "The workspace no longer exists",
                     )
                 worker_context = WorkspaceContext(
-                    principal=context.principal,
+                    principal=principal,
                     workspace=workspace,
-                    permissions=context.permissions,
+                    permissions=permissions,
                 )
                 worker_service = service(
                     worker_db,
@@ -503,6 +525,7 @@ def _detached_retry_stream(
                     search_route=payload.search_route,
                 )
                 worker_service.location_resolver = location_resolver
+                turn_latency.mark("worker_ready")
                 yield from worker_service.retry_message(
                     session_id,
                     message_id,
@@ -593,6 +616,7 @@ def service(
     *,
     agent_mode: bool = True,
     prefer_fast: bool = False,
+    purpose: Literal["turn", "preflight", "session", "read"] = "turn",
 ) -> ChatService:
     # 单一装配点：委托 chat_service_factory.build_chat_service，避免与
     # subapp 路径的 ChatService / AgentToolRuntime 装配漂移（历史上曾因两处
@@ -609,6 +633,7 @@ def service(
         search_route=search_route,
         agent_mode=agent_mode,
         prefer_fast=prefer_fast,
+        purpose=purpose,
     )
 
 
@@ -621,21 +646,13 @@ def graph_change_service(db: DB, context: CurrentWorkspace) -> GraphChangeSetSer
     )
 
 
-def _conditional_timeline_response(
-    request: Request,
-    context: WorkspaceContext,
-    payload: list[SessionView] | MessageListPageView,
-) -> Response:
-    """Revalidate the authorized, serialized representation in its own scope.
+_page_validators: OrderedDict[bytes, str] = OrderedDict()
+_validator_lock = threading.Lock()
+_MAX_PAGE_VALIDATORS = 512
 
-    Call only after resource authorization and payload construction. Including
-    identity, workspace and the requested page prevents validators being reused
-    across accounts or timeline windows, even when their JSON happens to match.
-    Hash the actual response bytes so historical edits and deletions invalidate
-    the cache without relying on timestamps or message counts.
-    """
-    response = JSONResponse(content=jsonable_encoder(payload))
-    scope = json.dumps(
+
+def _timeline_scope(request: Request, context: WorkspaceContext) -> bytes:
+    return json.dumps(
         [
             context.principal.tenant_id,
             context.principal.user_id,
@@ -646,18 +663,52 @@ def _conditional_timeline_response(
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    digest = hashlib.sha256(scope + b"\n" + response.body).hexdigest()
-    etag = f'"{digest}"'
-    headers = {
+
+
+def _timeline_headers(etag: str) -> dict[str, str]:
+    return {
         "ETag": etag,
         "Cache-Control": "private, no-cache",
         "Vary": "Authorization, X-Workspace-ID",
     }
-    # If-None-Match uses weak comparison for GET, including a list of validators.
+
+
+def _matches_timeline(request: Request, etag: str) -> bool:
     validators = request.headers.get("if-none-match", "").split(",")
-    if any(value.strip().removeprefix("W/") in {"*", etag} for value in validators):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
-    response.headers.update(headers)
+    return any(value.strip().removeprefix("W/") in {"*", etag} for value in validators)
+
+
+def _timeline_json(payload: list[SessionView] | MessageListPageView) -> Response:
+    if isinstance(payload, MessageListPageView):
+        body = payload.model_dump_json(by_alias=True)
+        # Preserve FastAPI's recursive filtering of SQLAlchemy-private keys in
+        # arbitrary tool data. Normal pages need no second Python object walk.
+        if '"_sa' not in body:
+            return Response(content=body, media_type="application/json")
+    return JSONResponse(content=jsonable_encoder(payload))
+
+
+def _conditional_timeline_response(
+    request: Request,
+    context: WorkspaceContext,
+    payload: list[SessionView] | MessageListPageView,
+    *,
+    fingerprint: bytes | None = None,
+) -> Response:
+    response = _timeline_json(payload)
+    digest = hashlib.sha256(_timeline_scope(request, context) + b"\n")
+    digest.update(response.body)
+    etag = f'"{digest.hexdigest()}"'
+    if fingerprint is not None:
+        # Keep only digests. No unvalidated request values, tokens or chat bodies.
+        with _validator_lock:
+            _page_validators[fingerprint] = etag
+            _page_validators.move_to_end(fingerprint)
+            if len(_page_validators) > _MAX_PAGE_VALIDATORS:
+                _page_validators.popitem(last=False)
+    if _matches_timeline(request, etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_timeline_headers(etag))
+    response.headers.update(_timeline_headers(etag))
     return response
 
 
@@ -666,7 +717,7 @@ def list_sessions(
     request: Request, db: DB, context: CurrentWorkspace, settings: AppSettings,
 ) -> Response:
     authz = AuthorizationService(db, context.principal)
-    items = service(db, context, settings).list_sessions()
+    items = service(db, context, settings, purpose="read").list_sessions()
     # B1-4: batch authorization instead of per-item can_access_resource.
     accessible = authz.filter_accessible_ids(
         context.workspace, "session", [item.id for item in items], "read"
@@ -691,8 +742,9 @@ def create_session(
         Header(alias="Idempotency-Key", min_length=1, max_length=128),
     ] = None,
 ) -> SessionView:
+    turn_latency.mark("session_auth_ready")
     return SessionView.model_validate(
-        service(db, context, settings).create_session(
+        service(db, context, settings, purpose="session").create_session(
             payload,
             idempotency_key=idempotency_key,
         )
@@ -1400,7 +1452,7 @@ def generate_suggested_prompts(
 
 @router.post("/{session_id}/close", response_model=SessionView)
 def close_session(session_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> SessionView:
-    return SessionView.model_validate(service(db, context, settings).close_session(session_id))
+    return SessionView.model_validate(service(db, context, settings, purpose="read").close_session(session_id))
 
 
 @router.get("/{session_id}/graph-change-sets", response_model=list[GraphChangeSetView])
@@ -1461,6 +1513,10 @@ def undo_graph_change_set(
     )
 
 
+def _can_fingerprint_page(db: DB, limit: int | None, compact: bool) -> bool:
+    return limit is not None and not compact and db.get_bind().dialect.name == "sqlite"
+
+
 @router.get("/{session_id}/messages", response_model=MessageListPageView)
 def list_messages(
     session_id: str,
@@ -1481,15 +1537,24 @@ def list_messages(
     ``GET /messages/{message_id}``.
     """
 
-    payload = MessageListPageView.model_validate(
-        service(db, context, settings).list_messages_page(
-            session_id,
-            limit=limit,
-            before_id=before_id,
-            compact=compact,
-        )
+    reader = service(db, context, settings, purpose="read")
+    fingerprint = None
+    # Initial navigation should not pay for a validator it may never reuse.
+    if request.headers.get("if-none-match") and _can_fingerprint_page(db, limit, compact):
+        source = reader.timeline_page_source(session_id, limit, before_id)
+        fingerprint = source.fingerprint(_timeline_scope(request, context))
+        with _validator_lock:
+            etag = _page_validators.get(fingerprint)
+            if etag is not None:
+                _page_validators.move_to_end(fingerprint)
+        if etag is not None and _matches_timeline(request, etag):
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=_timeline_headers(etag))
+        page = reader.render_message_window(source.messages(), source.total, source.has_more, compact=False)
+    else:
+        page = reader.list_messages_page(session_id, limit=limit, before_id=before_id, compact=compact)
+    return _conditional_timeline_response(
+        request, context, MessageListPageView.model_validate(page), fingerprint=fingerprint,
     )
-    return _conditional_timeline_response(request, context, payload)
 
 
 @router.get("/{session_id}/context-usage", response_model=SessionContextUsageView)
@@ -1837,7 +1902,7 @@ def get_message_snapshot(
         Query(min_length=1, max_length=36),
     ] = None,
 ) -> MessageSnapshotView:
-    return service(db, context, settings).get_message_snapshot(
+    return service(db, context, settings, purpose="read").get_message_snapshot(
         session_id,
         message_id,
         message_version_id=message_version_id,
@@ -1846,7 +1911,7 @@ def get_message_snapshot(
 
 @router.get("/{session_id}/messages/{message_id}/versions", response_model=list[MessageVersionView])
 def list_message_versions(session_id: str, message_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> list[MessageVersionView]:
-    return [MessageVersionView.model_validate(item) for item in service(db, context, settings).list_message_versions(session_id, message_id)]
+    return [MessageVersionView.model_validate(item) for item in service(db, context, settings, purpose="read").list_message_versions(session_id, message_id)]
 
 
 @router.put("/{session_id}/parts/{part_id}/ui-state", response_model=PartUIStateView)
@@ -1922,6 +1987,7 @@ def stream_message(
     ] = None,
 ) -> StreamingResponse:
     require_session_access(session_id, "write", db, context)
+    turn_latency.mark("auth_ready")
     if after_event_id and last_event_id and after_event_id != last_event_id:
         raise AppError(
             400,
@@ -1955,13 +2021,16 @@ def stream_message(
             # Agent runtime avoids MCP/Sandbox setup before the stream can
             # start.
             agent_mode=False,
+            purpose="preflight",
         )
+    turn_latency.mark("preflight_service_ready")
     stream_service.preflight_create_stream(
         session_id,
         payload,
         idempotency_key=idempotency_key,
         last_event_id=after_event_id or last_event_id,
     )
+    turn_latency.mark("preflight_done")
 
     # Hand the slot to the transport: from here the worker, the never-started
     # guard or the generator's GC finalizer releases it. Nothing in this
@@ -2125,7 +2194,7 @@ def replay_message_events(
             "conflicting_event_cursor",
             "after_event_id and Last-Event-ID must match when both are provided",
         )
-    return service(db, context, settings).list_events(
+    return service(db, context, settings, purpose="read").list_events(
         session_id,
         message_id,
         after_event_id=after_event_id or last_event_id,
@@ -2192,7 +2261,7 @@ def promote_concept_branch(
 
 @router.post("/{session_id}/messages/{message_id}/cancel", response_model=ActionResponse)
 def cancel_message(session_id: str, message_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> ActionResponse:
-    version_id = service(db, context, settings).cancel_message(session_id, message_id)
+    version_id = service(db, context, settings, purpose="read").cancel_message(session_id, message_id)
     return ActionResponse(status="cancelled", message="The message was cancelled", resource_id=version_id)
 
 
@@ -2272,7 +2341,7 @@ def promote_queued_turn(
     req = payload or QueuedTurnPromoteRequest()
     svc = QueuedTurnService(db, context.workspace_id, context.principal.user_id)
     cancel_fn = (
-        (lambda sid, mid: service(db, context, settings).cancel_message(sid, mid))
+        (lambda sid, mid: service(db, context, settings, purpose="read").cancel_message(sid, mid))
         if req.cancel_active
         else None
     )
@@ -2415,6 +2484,7 @@ def retry_message(
 ) -> StreamingResponse:
     retry_payload = payload or MessageRetryRequest()
     require_session_access(session_id, "write", db, context)
+    turn_latency.mark("auth_ready")
     chat_service = service(
         db,
         context,
@@ -2423,12 +2493,15 @@ def retry_message(
         provider_id=retry_payload.provider_id,
         thinking_mode=retry_payload.thinking_mode,
         search_route=retry_payload.search_route,
+        purpose="preflight",
     )
+    turn_latency.mark("preflight_service_ready")
     chat_service.preflight_retry_message(
         session_id,
         message_id,
         retry_payload,
     )
+    turn_latency.mark("preflight_done")
 
     response = StreamingResponse(
         _detached_retry_stream(

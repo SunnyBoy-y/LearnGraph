@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.core import turn_latency
 
 import base64
 import hashlib
@@ -21,12 +22,13 @@ from uuid import uuid4
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy import delete, func, select, tuple_
+from app.services.timeline_page import TimelinePageSource
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import WritePriority, retry_sqlite_locked, session_holds_write_gate, sqlite_write_priority
 from app.services.tool_completion import apply_tool_completion
-from app.services.stream_buffer import coalesce_deltas, pending_cursors
+from app.services.stream_buffer import StreamCancellation, coalesce_deltas, pending_cursors
 from app.services.tool_scheduler import submit_tool
 from app.core.resource_capacity import capacity
 from app.core.database import release_idle_connection
@@ -1930,6 +1932,7 @@ class ChatService:
     def _input_token_budget(self) -> int:
         return max(1, int(getattr(self.model_provider, "context_window_tokens", 256_000) or 32_000))
 
+    @turn_latency.timed("token_budget")
     def _request_budget(self, messages, tools=None, *, agent_mode=False):
         policy = ContextBudgetPolicy(compact_ratio=self._context_compaction_ratio(agent_mode))
         return ContextBudgetManager(policy).evaluate(
@@ -1942,6 +1945,7 @@ class ChatService:
 
         return max(400, min(3_000, int(self._input_token_budget() * 0.08)))
 
+    @turn_latency.timed("memory")
     def _recall_turn_memory(
         self, session_id: str, query: str, *,
         node_ids: list[str] | None = None, task_id: str | None = None,
@@ -2028,7 +2032,8 @@ class ChatService:
         if not settings.memory_context_builder_v2:
             return None, {}, None
         if self.context_builder is None:
-            return None, {"event_read_failed": True, "degraded": True, "read_mode": settings.memory_read_mode}, None
+            return None, {"event_read_failed": True, "failure_stage": "builder_missing",
+                          "degraded": True, "read_mode": settings.memory_read_mode}, None
 
         # B1-5: in shadow mode the v2 build runs purely for comparison; sample
         # it at memory_shadow_sample_rate so most requests run only the legacy
@@ -2046,6 +2051,7 @@ class ChatService:
                         "shadow_sampled_out": True,
                     }, None
 
+        stage = "scope"
         try:
             from app.domain.memory_event_models import MemoryScopeContext
             from app.domain.schemas.context_builds import ContextBuildRequest
@@ -2064,6 +2070,7 @@ class ChatService:
                 node_ids=tuple(node_ids or ()),
                 agent_id=resolved_agent_id,
             )
+            stage = "request"
             request = ContextBuildRequest(
                 conversation_id=session_id,
                 task_id=task_id,
@@ -2073,8 +2080,14 @@ class ChatService:
                 provider_id=self.model_provider.provider_id,
                 model_id=str(getattr(self.model_provider, "model_id", "")),
             )
-            with self.db.begin_nested():
+            stage = "savepoint"
+            from app.services.context_builder import ContextBuilder
+            with (self.context_builder.read_scope() if type(self.context_builder) is ContextBuilder
+                  else self.db.begin_nested()):
+                stage = "context_build"
                 built = self.context_builder.build(scope, request)
+                stage = "savepoint_release"
+            stage = "manifest"
             telemetry = {
                 "context_build_id": built.view.context_build_id,
                 "trace_id": built.view.trace_id,
@@ -2108,25 +2121,22 @@ class ChatService:
                 "stage": "context_built",
             }
 
-            if settings.memory_read_mode == "events":
-                self._write_shadow_telemetry(scope, request, built.view, telemetry)
-                return built.prompt_block, telemetry, built
-
-            # Shadow mode: log comparison but still use legacy.
             self._write_shadow_telemetry(scope, request, built.view, telemetry)
-            return None, telemetry, built
+            return built.prompt_block if settings.memory_read_mode == "events" else None, telemetry, built
 
-        except Exception:
-            logger.warning("Event memory recall failed", exc_info=True)
-            return None, {"event_read_failed": True, "degraded": True, "read_mode": settings.memory_read_mode}, None
+        except Exception as error:
+            turn_latency.mark("memory_failed_" + stage)
+            logger.warning("Event memory recall failed at %s (%s)", stage, type(error).__name__)
+            return None, {"event_read_failed": True, "failure_stage": stage, "failure_type": type(error).__name__,
+                          "degraded": True, "read_mode": settings.memory_read_mode}, None
 
     def _write_shadow_telemetry(self, scope, request, view, telemetry: dict) -> None:
         """Share one bounded low-priority writer for optional memory diagnostics."""
-        from app.services.context_telemetry import submit_shadow_telemetry
-
         try:
+            from app.services.context_telemetry import submit_shadow_telemetry
             submit_shadow_telemetry(self.db.get_bind(), scope, request, view)
         except Exception:
+            telemetry["diagnostics_unavailable"] = True
             logger.debug("Memory telemetry unavailable", exc_info=True)
 
     def _tool_result_store(self, session_id: str) -> Any | None:
@@ -2614,6 +2624,7 @@ class ChatService:
         from app.services.desktop_preparation import runtime_prompt
         return runtime_prompt(runtime, session_id)
 
+    @turn_latency.timed("prompt")
     def _build_model_prompt(
         self,
         session_id: str,
@@ -2836,6 +2847,7 @@ class ChatService:
         self,
         session_id: str,
         *,
+        timeline: list[Message] | None = None,
         before_message_id: str | None = None,
         include_execution_state: bool = True,
         skip_message_ids: set[str] | None = None,
@@ -2856,7 +2868,8 @@ class ChatService:
         # remains useful, but live visual projections would substitute a newer
         # canvas for the native quote or an unverifiable archive.
         native_quote = bool(getattr(self, "_im_quote_context", "")) and self._prompt_origin() in {"wechat", "feishu"}
-        timeline = self._session_timeline(session_id)
+        if timeline is None:
+            timeline = self._session_timeline(session_id)
         if before_message_id is not None:
             cutoff = next(
                 (
@@ -2883,28 +2896,40 @@ class ChatService:
             if message.role == "assistant" and is_replayable_history_message(message)
         ]
         latest_versions: dict[str, MessageVersion] = {}
-        if assistant_ids:
-            all_versions = self.db.scalars(
-                select(MessageVersion)
-                .where(MessageVersion.message_id.in_(assistant_ids))
-                .order_by(MessageVersion.message_id, MessageVersion.version.desc())
-            ).all()
-            for version in all_versions:
-                latest_versions.setdefault(version.message_id, version)
+        # Only the latest version participates in replay. A retry can leave
+        # large provider traces on many superseded versions of the same reply.
+        for offset in range(0, len(assistant_ids), 500):
+            latest = select(MessageVersion.message_id, func.max(MessageVersion.version)).where(
+                MessageVersion.workspace_id == self.workspace_id,
+                MessageVersion.message_id.in_(assistant_ids[offset:offset + 500]),
+            ).group_by(MessageVersion.message_id)
+            for version in self.db.scalars(select(MessageVersion).where(
+                MessageVersion.workspace_id == self.workspace_id,
+                tuple_(MessageVersion.message_id, MessageVersion.version).in_(latest),
+            )).all():
+                latest_versions[version.message_id] = version
         version_ids = [version.id for version in latest_versions.values()]
         parts_by_version: dict[str, list[MessagePartRecord]] = {}
         states_by_version: dict[str, ProviderResponseState] = {}
-        if version_ids:
+        for offset in range(0, len(version_ids), 500):
             part_rows = self.db.scalars(
                 select(MessagePartRecord)
-                .where(MessagePartRecord.message_version_id.in_(version_ids))
+                .where(MessagePartRecord.workspace_id == self.workspace_id,
+                       MessagePartRecord.message_version_id.in_(version_ids[offset:offset + 500]))
                 .order_by(MessagePartRecord.message_version_id, MessagePartRecord.ordinal)
             ).all()
             for part in part_rows:
                 parts_by_version.setdefault(part.message_version_id, []).append(part)
+        continuation_ids = [version.id for version in latest_versions.values()
+                            if include_execution_state and version.status == "completed"
+                            and matching_identity(version.provider_trace, self.model_provider)]
+        for offset in range(0, len(continuation_ids), 500):
             state_rows = self.db.scalars(
                 select(ProviderResponseState)
-                .where(ProviderResponseState.message_version_id.in_(version_ids))
+                .where(ProviderResponseState.workspace_id == self.workspace_id,
+                       ProviderResponseState.provider_id == self.model_provider.provider_id,
+                       ProviderResponseState.provider_type == getattr(self.model_provider, "provider_type", "unknown"),
+                       ProviderResponseState.message_version_id.in_(continuation_ids[offset:offset + 500]))
             ).all()
             for state in state_rows:
                 states_by_version[state.message_version_id] = state
@@ -3225,6 +3250,7 @@ class ChatService:
         )
         return "\n\n[host 元数据，非对话正文] 本条消息关联的会话文件" + guidance + "：\n" + "\n".join(sections)
 
+    @turn_latency.timed("structured_messages")
     def _build_structured_messages(
         self,
         session_id: str,
@@ -3279,7 +3305,8 @@ class ChatService:
         self._pre_turn_summary_failed = False
         turn_starts: dict[int, str] = {}
         if not ignore_memory:
-            timeline_for_summary = self._session_timeline(session_id)
+            timeline = self._session_timeline(session_id)
+            timeline_for_summary = timeline
             if history_before_message_id is not None:
                 cutoff = next(
                     (
@@ -3296,6 +3323,7 @@ class ChatService:
             skip_ids = summary_match[1] if summary_match is not None else None
             history = self._structured_history_messages(
                 session_id,
+                timeline=timeline,
                 before_message_id=history_before_message_id,
                 include_execution_state=agent_mode_enabled,
                 skip_message_ids=skip_ids,
@@ -3324,14 +3352,17 @@ class ChatService:
             bind_cache_scope(self.workspace_id, self.actor_id, session_id)
         self._observe_user_turn(session_id, current_content)
         is_im = self._prompt_origin() in {"wechat", "feishu"}
-        from app.services.rich_response import native_presentation_prompt, rich_prompt_needed
+        from app.services.rich_response import INLINE_GUIDE, native_presentation_prompt, rich_prompt_needed
 
         needs_rich = require_stream_svg or rich_prompt_needed(current_content)
         static_presentation = IM_POLICY if is_im else (
             RICH_POLICY + "\n\n" + native_presentation_prompt(agent=agent_mode_enabled)
         )
-        if not is_im and not needs_rich and self._input_token_budget() <= 4096:
+        if not is_im and needs_rich:
+            # The extended catalog below already contains both inline protocols.
             static_presentation = RICH_POLICY
+        elif not is_im and self._input_token_budget() <= 4096:
+            static_presentation = RICH_POLICY + "\n" + INLINE_GUIDE
         base_style, runtime_style = self._style_instruction_parts()
         durable_clock = bool(getattr(self.model_provider, "supports_stable_turn_time", False))
         zone = getattr(self, "prompt_timezone", None)
@@ -3933,10 +3964,12 @@ class ChatService:
                       "display_mode": command.get("display_mode") or "inline"},
             ))
             streamed_parts.append(part)
-        elif part is None or (op == "node" and part.status != "streaming"):
+        elif part is None or part.status != "streaming":
             return []
         elif op == "node":
             part.data = {**part.data, "nodes": [*part.data["nodes"], command["node"]]}
+        elif op == "control":
+            part.data = {**part.data, "controls": [*part.data.get("controls", []), command["control"]]}
         elif op == "end":
             state = command["state"]
             part.status = "completed"
@@ -3961,6 +3994,7 @@ class ChatService:
         )
         return web_tool_activity(runtime, name, arguments if isinstance(arguments, dict) else {})
 
+    @turn_latency.timed("tools")
     def _agent_tool_definitions(
         self,
         agent_mode_enabled: bool,
@@ -4115,6 +4149,7 @@ class ChatService:
             return ""
         return getattr(self, "_skill_trigger_instructions", "")
 
+    @turn_latency.timed("skills")
     def _agent_skill_package_instructions(
         self,
         *,
@@ -4148,49 +4183,20 @@ class ChatService:
         # Official workflow skills (canvas, graph generation, roadmap, review)
         # are optional for generic Agent turns — install/refresh best-effort.
         try:
-            from app.services.skill_package import ensure_official_skill_packages
+            from app.services.skill_package import sync_official_skills_if_needed
 
-            ensure_official_skill_packages(
-                self.db,
-                self.workspace_id,
-                actor_id="system-policy",
-                settings=self.settings,
-            )
-            self.db.commit()
+            if sync_official_skills_if_needed(self.db, self.workspace_id, self.settings):
+                self.db.commit()
         except Exception:
             try:
                 self.db.rollback()
             except Exception:
                 pass
-        # Goal + Agent explicitly promises this orchestration Skill. Failure is
-        # therefore surfaced instead of silently degrading to a generic Agent.
-        if goal_mode_enabled:
-            try:
-                from app.services.skill_package import ensure_official_skill_package
-
-                ensure_official_skill_package(
-                    self.db,
-                    self.workspace_id,
-                    "goal-learning-route",
-                    actor_id="system-policy",
-                    settings=self.settings,
-                )
-                self.db.commit()
-            except Exception as exc:
-                try:
-                    self.db.rollback()
-                except Exception:
-                    pass
-                raise AppError(
-                    503,
-                    "goal_route_skill_unavailable",
-                    "Goal + Agent mode could not activate its required Skill",
-                ) from exc
         extensions = getattr(self.agent_tool_runtime, "extensions", None)
-        if extensions is None:
-            return ""
         loader = getattr(extensions, "agent_skill_package_instructions", None)
         if not callable(loader):
+            if goal_mode_enabled:
+                raise AppError(503, "goal_route_skill_unavailable", "Goal mode requires an authorized Skill loader")
             return ""
         try:
             activated: set[str] = set()
@@ -8634,6 +8640,7 @@ class ChatService:
             ).all()
         )
 
+    @turn_latency.timed("create_session")
     def create_session(
         self,
         payload: SessionCreateRequest,
@@ -9687,10 +9694,7 @@ class ChatService:
 
         if limit is not None:
             window, total_count, has_more_before = self._paged_session_timeline(session_id, limit, before_id)
-            items = [self._message_list_item(message, compact=compact) for message in window]
-            return {"items": items, "total_count": total_count, "has_more_before": has_more_before,
-                    "oldest_id": items[0]["id"] if items else None,
-                    "newest_id": items[-1]["id"] if items else None}
+            return self.render_message_window(window, total_count, has_more_before, compact=compact)
 
         timeline = self._session_timeline(
             session_id, minimum_message_id=before_id, extra_history=(limit or 500) + 1,
@@ -9735,7 +9739,16 @@ class ChatService:
             "total_count": total_count,
         }
 
-    def _paged_session_timeline(self, session_id, limit, before_id):
+    def render_message_window(self, window, total_count, has_more_before, *, compact):
+        items = [self._message_list_item(message, compact=compact) for message in window]
+        return {"items": items, "total_count": total_count, "has_more_before": has_more_before,
+                "oldest_id": items[0]["id"] if items else None,
+                "newest_id": items[-1]["id"] if items else None}
+
+    def timeline_page_source(self, session_id: str, limit: int, before_id: str | None) -> TimelinePageSource:
+        return TimelinePageSource(*self._paged_session_timeline(session_id, limit, before_id, raw=True))
+
+    def _paged_session_timeline(self, session_id, limit, before_id, *, raw=False):
         # A branch is a sequence of local timelines, each ending at its branch
         # anchor. Resolve only lineage/anchor metadata, never inherited bodies.
         lineage, seen = [], set()
@@ -9798,9 +9811,13 @@ class ChatService:
 
         newest = []
         for segment in reversed(segments):
-            newest.extend(self.db.scalars(self.messages.query().where(*conditions(segment)).order_by(
+            query = self.messages.query().where(*conditions(segment)).order_by(
                 Message.created_at.desc(), Message.id.desc(),
-            ).limit(limit + 1 - len(newest))).all())
+            ).limit(limit + 1 - len(newest))
+            if raw:
+                newest.extend(self.db.execute(TimelinePageSource.projection(query)).all())
+            else:
+                newest.extend(self.db.scalars(query).all())
             if len(newest) > limit:
                 break
         return list(reversed(newest[:limit])), total, len(newest) > limit
@@ -10051,6 +10068,7 @@ class ChatService:
             "summary_preview": summary_text[:240],
         }
 
+    @turn_latency.timed("history")
     def _session_timeline(
         self,
         session_id: str,
@@ -10693,6 +10711,9 @@ class ChatService:
     @staticmethod
     def _encode_event(envelope: SSEEventEnvelope) -> str:
         data = envelope.model_dump(mode="json")
+        part = data.get("part") or {}
+        if part.get("type") == "text" and part.get("content_delta"):
+            turn_latency.mark("sse_encoded")
         return (
             f"id: {envelope.event_id}\n"
             f"event: {envelope.event}\n"
@@ -11256,11 +11277,13 @@ class ChatService:
             .where(MessagePartRecord.message_version_id == version.id)
             .order_by(MessagePartRecord.ordinal)
         ).all()
-        last_event = self.db.scalar(
+        last_event = self.db.execute(
             self.stream_events.query()
+            .with_only_columns(MessageStreamEvent.id, MessageStreamEvent.sequence)
             .where(MessageStreamEvent.message_version_id == version.id)
             .order_by(MessageStreamEvent.sequence.desc())
-        )
+            .limit(1)
+        ).one_or_none()
         text_parts = [part for part in part_records if part.part_type == "text"]
         if message.role == 'assistant':
             from app.services.tagged_output import answer_projection
@@ -11976,8 +11999,7 @@ class ChatService:
                 )
                 return parts
 
-            def cancellation_requested() -> bool:
-                return self._is_version_cancelled(version.id)
+            cancellation_requested = StreamCancellation(partial(self._is_version_cancelled, version.id))
 
             def mark_invocation_started():
                 nonlocal active_invocation_started
@@ -12254,7 +12276,7 @@ class ChatService:
                                 on_start=mark_invocation_started,
                                 cancelled=cancellation_requested,
                             ):
-                                if cancellation_requested():
+                                if cancellation_requested.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 # DashScope 原生联网（enable_search + enable_source）
                                 # 的 search_info 在流式早期即返回：立即把来源 URL
@@ -12442,7 +12464,7 @@ class ChatService:
                         else:
                             for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started,
                                                                           cancelled=cancellation_requested):
-                                if cancellation_requested():
+                                if cancellation_requested.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 for resource_event in self._poll_rich_media_parts(
                                     session_id=session_id, message_id=message.id, version_id=version.id, sequence_start=sequence,
@@ -12460,7 +12482,7 @@ class ChatService:
                                         yield ui_event
                                     continue
                                 chunk = provider_event.content or ""
-                                if cancellation_requested():
+                                if cancellation_requested.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 if not chunk:
                                     continue
@@ -15726,16 +15748,7 @@ class ChatService:
                 sequence += 1
                 return self._encode_event(envelope)
 
-            def cancelled() -> bool:
-                """Read cancellation at every boundary that can start work.
-
-                A provider may finish a tool-call turn without yielding another
-                token.  The tool loop and a retry backoff are therefore just as
-                important as the token loop: cancellation must stop a search or
-                a second remote invocation before either can spend more work.
-                """
-
-                return self._is_version_cancelled(assistant_version.id)
+            cancelled = StreamCancellation(partial(self._is_version_cancelled, assistant_version.id))
 
             graph_proposal_applied = False
 
@@ -16130,7 +16143,7 @@ class ChatService:
                                 on_start=mark_invocation_started,
                                 cancelled=cancelled,
                             ):
-                                if cancelled():
+                                if cancelled.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 # DashScope 原生联网（enable_search + enable_source）
                                 # 的 search_info 在流式早期即返回：立即把来源 URL
@@ -16294,7 +16307,7 @@ class ChatService:
                         else:
                             for provider_event in self._stream_rich_answer(provider_prompt, on_start=mark_invocation_started,
                                                                           cancelled=cancelled):
-                                if cancelled():
+                                if cancelled.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 for resource_event in self._poll_rich_media_parts(
                                     session_id=session_id, message_id=assistant_message.id, version_id=assistant_version.id, sequence_start=sequence,
@@ -16314,7 +16327,7 @@ class ChatService:
                                 chunk = provider_event.content or ""
                                 if not chunk:
                                     continue
-                                if cancelled():
+                                if cancelled.on_event(provider_event):
                                     raise _GenerationCancellationRequested()
                                 if not payload.agent_mode:
                                     yield from maybe_start_answer()

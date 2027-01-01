@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import partial
+from typing import Literal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -19,6 +20,7 @@ from app.providers.factory import (
     search_provider_for_workspace,
     vision_provider_for_workspace,
 )
+from app.providers.local.model import UnavailableModelProvider
 from app.services.agent_runtime import AgentToolRuntime
 from app.services.authorization import AuthorizationService
 from app.services.chat import ChatService
@@ -320,6 +322,7 @@ def build_chat_service(
     search_route: str | None = None,
     agent_mode: bool = True,
     prefer_fast: bool = False,
+    purpose: Literal["turn", "preflight", "session", "read"] = "turn",
 ) -> ChatService:
     """Assemble a ChatService for a workspace/actor in one place.
 
@@ -331,18 +334,7 @@ def build_chat_service(
     context = workspace_context
     bind_workspace_writer_scope(db, context.workspace_id)
     authorization = AuthorizationService(db, context.principal)
-    memory_service = MemoryService(
-        db,
-        context.workspace,
-        context.principal.user_id,
-        memory_provider_for_workspace(
-            db,
-            context.workspace,
-            context.principal.user_id,
-            settings,
-        ),
-        settings.memory_root,
-    )
+    agent_mode = agent_mode and purpose == "turn"
     model_kwargs: dict = {}
     if prefer_fast:
         model_kwargs["prefer_fast"] = True
@@ -354,7 +346,8 @@ def build_chat_service(
         model_kwargs["thinking_mode"] = thinking_mode
     if search_route is not None:
         model_kwargs["search_route"] = search_route
-    model_provider = model_provider_for_workspace(
+    # Creation stores a model snapshot; listing, cancelling and replaying do not.
+    model_provider = UnavailableModelProvider("Session metadata only") if purpose == "read" else model_provider_for_workspace(
         db, context.workspace_id, settings, **model_kwargs
     )
     effective_route = getattr(model_provider, "search_route", search_route or "auto")
@@ -368,40 +361,50 @@ def build_chat_service(
     )
     if effective_route != "auto":
         runtime_kwargs["search_route"] = effective_route
-    search_provider = (
-        None if native_codex_search
-        else search_provider_for_workspace(
-            db, context.workspace_id, settings, route=effective_route
-        )
-    )
     agent_tool_runtime = (
         build_agent_tool_runtime(db, context, settings, **runtime_kwargs) if agent_mode else None
     )
+    # Reuse only within this ORM session. Isolated tool workers still assemble
+    # their own providers and recheck the current identity and permissions.
+    search_provider = None
+    if purpose in ("turn", "preflight") and not native_codex_search:
+        if hasattr(agent_tool_runtime, "search_provider"):
+            search_provider = agent_tool_runtime.search_provider
+        else:
+            search_provider = search_provider_for_workspace(db, context.workspace_id, settings, route=effective_route)
+    memory_service = getattr(agent_tool_runtime, "memory_tools", None)
+    if purpose == "turn" and memory_service is None:
+        memory_service = MemoryService(
+            db, context.workspace, context.principal.user_id,
+            memory_provider_for_workspace(db, context.workspace, context.principal.user_id, settings),
+            settings.memory_root,
+        )
     return ChatService(
         db,
         context.workspace_id,
         context.principal.user_id,
         model_provider,
+        settings=settings,
         tenant_id=context.principal.tenant_id,
         context_builder=(
             # ``db=`` is what makes the router write a retrieval trace: without it
             # ``_persist_trace`` returns early and every chat/voice read is
-            # invisible in ``memory_retrieval_traces``.  The trace rides this
-            # request's transaction (it is written inside a savepoint, so its own
-            # failure cannot roll the request back).
+            # invisible in ``memory_retrieval_traces``. The router prefers an
+            # independent writer and falls back to a savepoint for shared binds.
             ContextBuilder(db, MemoryRouter(MemoryHybridRetriever(db), db=db))
-            if settings.memory_context_builder_v2
+            if purpose == "turn" and settings.memory_context_builder_v2
             else None
         ),
         search_provider=search_provider,
         memory_context_loader=(
+            None if memory_service is None else
             partial(memory_service.context_for_session, read_only=True)
             if settings.memory_context_builder_v2 and settings.memory_read_mode == "events"
             else memory_service.context_for_session
         ),
         memory_cache_context_loader=(
             None
-            if settings.memory_read_mode == "events"
+            if memory_service is None or settings.memory_read_mode == "events"
             else memory_service.context_for_session
         ),
         suggested_prompt_context_access_checker=lambda session, session_permission: (
@@ -444,7 +447,7 @@ def build_chat_service(
         ),
         agent_tool_runtime=agent_tool_runtime,
         image_search_provider_loader=lambda: image_search_provider_for_workspace(db, context.workspace_id, settings),
-        vision_provider=vision_provider_for_workspace(
+        vision_provider=None if purpose in ("read", "session") else vision_provider_for_workspace(
             db, context.workspace_id, settings
         ),
         tool_worker_factory=(

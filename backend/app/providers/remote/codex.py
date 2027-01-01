@@ -246,6 +246,11 @@ def refresh_codex_credentials(
     )
 
 
+def needs_codex_refresh(credentials: CodexCredentials, now: float | None = None) -> bool:
+    expires = access_token_expires_at(credentials.access_token)
+    return expires is None or expires <= (time.time() if now is None else now) + _REFRESH_WINDOW_SECONDS
+
+
 def ensure_fresh_codex_credentials(
     credentials: CodexCredentials,
     *,
@@ -255,14 +260,7 @@ def ensure_fresh_codex_credentials(
 ) -> tuple[CodexCredentials, bool]:
     """Return usable credentials plus whether they must be persisted again."""
 
-    current = time.time() if now is None else now
-    expires_at = access_token_expires_at(credentials.access_token)
-    needs_refresh = (
-        not credentials.access_token
-        or expires_at is None
-        or expires_at <= current + _REFRESH_WINDOW_SECONDS
-    )
-    if not needs_refresh:
+    if not needs_codex_refresh(credentials, now):
         if credentials.account_id:
             return credentials, False
         resolved = codex_account_id(credentials.id_token, credentials.access_token)

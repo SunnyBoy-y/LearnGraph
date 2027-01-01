@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/api/client';
+import * as userParts from '@/components/chat/user-message-parts';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { clearDraftSessionId } from '@/lib/draft-session';
 import { abortSessionStream } from '@/lib/session-streams';
@@ -114,6 +115,30 @@ function setup(draftTitle?: string) {
 }
 
 describe('repeated message session ownership', () => {
+  it('does not render unchanged question bodies while typing, and edits the correct row', async () => {
+    const renderParts = vi.spyOn(userParts, 'UserMessageParts');
+    const view = setup();
+    try {
+      await screen.findByText('上一轮的回答');
+      expect(renderParts).toHaveBeenCalled();
+      const composer = view.container.querySelector('textarea')!;
+      renderParts.mockClear();
+      for (const value of ['n', 'ne', 'new']) fireEvent.change(composer, { target: { value } });
+      expect(composer.value).toBe('new');
+      expect(renderParts).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '编辑消息' }));
+      const edit = screen.getByRole('textbox', { name: '编辑消息' });
+      expect(edit).toHaveValue(question);
+      fireEvent.change(edit, { target: { value: '另一个问题' } });
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+      expect(view.container.querySelector('[data-message-id="previous-user"] [data-message-selectable-text]')?.textContent).toBe(question);
+      expect(composer.value).toBe('new');
+    } finally {
+      renderParts.mockRestore();
+      await view.close();
+    }
+  });
+
   it('appends an identical question without replacing the previous turn while acceptance is delayed', async () => {
     const view = setup();
     try {

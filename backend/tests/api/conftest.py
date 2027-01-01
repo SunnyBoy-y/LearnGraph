@@ -104,6 +104,7 @@ def stub_chat_service(monkeypatch):
         *,
         agent_mode=True,
         prefer_fast=False,
+        purpose="turn",
     ):
         return ChatService(
             db,

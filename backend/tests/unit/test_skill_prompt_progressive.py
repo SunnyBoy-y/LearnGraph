@@ -15,10 +15,11 @@ Runs entirely against an in-memory scratch DB; no network, no ports.
 from __future__ import annotations
 
 from datetime import timedelta
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -68,6 +69,33 @@ def db() -> Session:
 
 def _settings(**overrides) -> Settings:
     return Settings(_env_file=None, **overrides)
+
+
+def test_turn_checkpoint_only_synchronizes_changed_skills(db, tmp_path, monkeypatch):
+    from app.services import skill_package as packages
+
+    first, second = OFFICIAL_SKILLS[:2]
+    monkeypatch.setattr(packages, "OFFICIAL_SKILLS", (first, second))
+    settings = _settings(storage_root=tmp_path)
+    sync = packages.sync_official_skills_if_needed
+    assert sync(db, WORKSPACE, settings)
+    db.commit()
+    skills = {s.skill_key: s for s in db.scalars(select(SkillRecord))}
+    untouched = skills[first.key]
+    grant = db.scalar(select(ExtensionPermissionGrant).where(ExtensionPermissionGrant.subject_id == untouched.id))
+    grant.status = "revoked"
+    grant.revoked_at = utc_now()
+    db.commit()
+    with monkeypatch.context() as scoped:
+        scoped.setattr(packages, "_shipped_sources", lambda: pytest.fail("rescan on warm turn"))
+        assert not sync(db, WORKSPACE, settings)
+    assert not db.dirty and not db.new
+    monkeypatch.setattr(packages, "OFFICIAL_SKILLS", (first, replace(second, version="99.1.0")))
+    assert sync(db, WORKSPACE, settings)
+    assert skills[second.key].version == "99.1.0"
+    assert not sync(db, WORKSPACE, settings)
+    assert not db.scalar(select(ExtensionPermissionGrant).where(
+        ExtensionPermissionGrant.subject_id == untouched.id, ExtensionPermissionGrant.status == "active"))
 
 
 def _add_package_skill(

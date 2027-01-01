@@ -19,6 +19,7 @@ import { toast } from '@/lib/notifications';
 import { useUserPreference, type Preference } from '@/lib/user-preferences';
 
 export interface StreamStats {
+  timing?: { traceId: string; start: number; marks: Record<string, number> };
   /** Wall-clock ms when the stream request was dispatched (client-side). */
   startedAt: number;
   /** Wall-clock ms when the first text delta was applied (client-side TTFT). */
@@ -39,13 +40,14 @@ const registry = new Map<string, StreamStats>();
 // CJK ideographs and their extension blocks dominate LearnGraph chat output.
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\u3400-\u4dbf]/;
 
-export function beginStreamStats(messageId: string, startedAt: number): void {
+export function beginStreamStats(messageId: string, startedAt: number, timing?: StreamStats['timing']): void {
   // Bound memory: evict oldest entries before inserting a new stream.
   if (!registry.has(messageId) && registry.size >= STREAM_STATS_MAX_ENTRIES) {
     const oldest = registry.keys().next().value;
     if (oldest !== undefined) registry.delete(oldest);
   }
   registry.set(messageId, {
+    timing,
     startedAt,
     firstDeltaAt: null,
     lastDeltaAt: null,
@@ -54,11 +56,29 @@ export function beginStreamStats(messageId: string, startedAt: number): void {
   });
 }
 
+export function markTurn(messageId: string, phase: string): void {
+  const timing = registry.get(messageId)?.timing;
+  if (!timing || timing.marks[phase] !== undefined) return;
+  timing.marks[phase] = performance.now() - timing.start;
+  if (phase === 'commit' || phase === 'text') {
+    // User Timing stays local to the browser. Keep a bounded history in long sessions.
+    const name = `learngraph:chat:${phase}`;
+    try {
+      if (performance.getEntriesByName(name).length >= STREAM_STATS_MAX_ENTRIES) performance.clearMeasures(name);
+      performance.measure(name, { start: timing.start, detail: { traceId: timing.traceId, ...timing.marks } });
+    } catch { /* User Timing Level 3 is optional in embedded browsers. */ }
+  }
+}
+
 export function recordStreamDelta(messageId: string, delta: string): void {
+  if (!delta) return;
   const stats = registry.get(messageId);
   if (!stats) return;
   const now = Date.now();
-  if (stats.firstDeltaAt === null) stats.firstDeltaAt = now;
+  if (stats.firstDeltaAt === null) {
+    stats.firstDeltaAt = now;
+    markTurn(messageId, 'text');
+  }
   stats.lastDeltaAt = now;
   for (const character of delta) {
     if (CJK_RE.test(character)) stats.cjkChars += 1;
@@ -78,6 +98,7 @@ export function lookupStreamStats(messageId: string): StreamStats | undefined {
 export function deltaTextOf(data: Record<string, unknown>): string {
   const part = data.part;
   if (typeof part !== "object" || part === null) return "";
+  if ('type' in part && part.type !== 'text') return '';
   const delta = (part as Record<string, unknown>).content_delta;
   return typeof delta === "string" ? delta : "";
 }

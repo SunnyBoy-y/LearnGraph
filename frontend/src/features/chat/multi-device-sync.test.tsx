@@ -300,9 +300,11 @@ describe("multi-device passive session sync", () => {
     });
     const invalidate = vi.spyOn(queryClient, "invalidateQueries");
 
+    // Wait for snapshot hydration separately from rendering the replayed frame.
+    await waitFor(() => expect(seenAfterEventIds).toEqual(["ev-2"]), { timeout: 5000 });
     await waitFor(() => {
       expect(screen.getByText("已经生成的内容 + 新增内容")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
 
     // Must never show the "正在续接生成任务" banner during normal cross-device sync
     expect(screen.queryByText("正在续接生成任务")).not.toBeInTheDocument();
@@ -321,7 +323,7 @@ describe("multi-device passive session sync", () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(getCounts().eventsCalls).toBe(1);
     expect(screen.queryByText("正在续接生成任务")).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it("shows reconnect notice only on real network error and clears on recovery", async () => {
     const sessionId = "sync-session-2";

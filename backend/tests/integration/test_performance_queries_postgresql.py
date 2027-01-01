@@ -11,10 +11,13 @@ from app.core.database import Base
 from app.core.database_routing import postgres_engine
 from app.core.security import Principal
 from app.domain.models import ChatSession, FileRecord, FileReference, ImageGenerationTask, Message, Project, ResourceACL, SessionWorkspaceEntry, Workspace
+from app.domain.models import BudgetPolicy, UsageEvent
 from app.repositories.scoped import ScopedRepository
 from app.services.authorization import AuthorizationService
+from app.services.billing import BillingService
 from app.services.chat import ChatService
 from app.services.file_browser import FileBrowser
+from app.services.usage import UsageService
 from test_chat_goal_postgresql import owned_postgres  # noqa: F401
 
 pytestmark = pytest.mark.integration
@@ -28,7 +31,8 @@ def database(owned_postgres):
         connection.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
     url = admin.url.update_query_dict({'options': f'-csearch_path={schema},public -cstatement_timeout=10000'})
     engine = postgres_engine(url.render_as_string(hide_password=False))
-    tables = {model.__table__ for model in (Workspace, ChatSession, Message, FileRecord, FileReference, ImageGenerationTask, SessionWorkspaceEntry, ResourceACL, Project)}
+    tables = {model.__table__ for model in (Workspace, ChatSession, Message, FileRecord, FileReference,
+              ImageGenerationTask, SessionWorkspaceEntry, ResourceACL, Project, UsageEvent, BudgetPolicy)}
     pending = list(tables)
     while pending:
         for key in pending.pop().foreign_keys:
@@ -91,3 +95,53 @@ def test_postgresql_message_pages_use_timestamp_and_id_cursors(database):
     result = chat.list_messages_page('root', limit=20, before_id='m0101')
     assert result['total_count'] == 600
     assert [row['id'] for row in result['items']] == [f'm{i:04d}' for i in range(81, 101)]
+
+
+def test_postgresql_usage_groups_json_and_preserves_decimal_cost(database):
+    db = database
+    db.add(Workspace(id='w', tenant_id='t', owner_user_id='owner', name='Test'))
+    db.flush()
+    for i in range(3):
+        db.add(UsageEvent(workspace_id='w', provider_id='local_mock', model_id='model', feature='chat',
+            currency='USD', created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            cost_amount='0.000000000000000000001', cost_status='priced', input_tokens=10,
+            total_tokens=10+i, output_tokens=i, cached_input_tokens=3,
+            pricing_snapshot={'cost_components': {'cache_read': '0.000000000000000000001'}},
+            usage_units={'cached_input_tokens': 3}))
+    db.commit()
+    summary = UsageService(db, 'w').summary()
+    assert summary.cost_amount == summary.cost_components['cache_read'] == '0.000000000000000000003'
+    assert (summary.cache_read_tokens, summary.output_tokens, summary.total_tokens) == (9, 3, 33)
+    assert summary.breakdown['day'] == [dict(label='2026-12-01', attempts=3, cost_amount=summary.cost_amount,
+                                            total_tokens=33, unknown_events=0)]
+    db.add(BudgetPolicy(workspace_id='w', name='Model', model_id='model', currency='USD', hard_limit='1'))
+    db.add(UsageEvent(workspace_id='w', provider_id='local_mock', model_id='model', feature='chat',
+                      currency='USD', record_stage='reserved', reserved_amount='0.5',
+                      created_at=datetime(2026, 11, 1, tzinfo=timezone.utc)))
+    db.commit()
+    status, = BillingService(db, 'w', 'owner').budget_statuses(now=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    assert status['spent_amount'] == summary.cost_amount
+    assert status['reserved_amount'] == '0.5'
+    assert status['remaining_amount'] == '0.499999999999999999997'
+
+
+def test_postgresql_usage_cache_json_types_and_large_component_integers(database):
+    from app.services.usage import _CacheCounts
+    db = database
+    cases = [{}, {'uncached_input_tokens': None}, {'uncached_input_tokens': '7'},
+             {'uncached_input_tokens': 7.0}, {'cached_input_tokens': 2.0},
+             {'cached_input_tokens': True}, {'cached_input_tokens': 2, 'cache_creation_input_tokens': 1},
+             {'cache_status': 'invalid'}, {'cache_status': 'not_reported'},
+             {'uncached_input_tokens': True}, {'uncached_input_tokens': {'x': 7}}]
+    expected = _CacheCounts()
+    value = 123456789012345678901234567890
+    for units in cases:
+        expected.add(1, units, 10, 2, 1)
+        db.add(UsageEvent(workspace_id='w', provider_id='local_mock', model_id='m', feature='chat', currency='USD',
+            cost_status='priced', cost_amount='0', input_tokens=10, cached_input_tokens=2, cache_creation_input_tokens=1,
+            usage_units=units, pricing_snapshot={'cost_components':{'input':value}}))
+    db.commit()
+    summary = UsageService(db, 'w').summary()
+    for key in expected.__dataclass_fields__:
+        assert getattr(summary,key) == getattr(expected,key), key
+    assert summary.cost_components['input'] == str(value*len(cases))
