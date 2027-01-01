@@ -219,6 +219,17 @@ describe('ProvidersPage unified single-layout selection', () => {
     expect(dialog.queryByLabelText(/^API Key/)).not.toBeInTheDocument()
   })
 
+  it('offers Atlas Cloud as an OpenAI-compatible vendor preset', async () => {
+    const user = userEvent.setup()
+    renderProvidersPage()
+    await user.click(await screen.findByRole('button', { name: '添加连接' }))
+    const dialog = within(screen.getByRole('dialog', { name: '添加连接' }))
+    await user.click(dialog.getByRole('button', { name: '全部厂商' }))
+    await user.click(dialog.getByRole('button', { name: /Atlas Cloud/ }))
+    expect(dialog.getByLabelText('显示名称')).toHaveValue('Atlas Cloud')
+    expect(dialog.getByLabelText(/^Base URL/)).toHaveValue('https://api.atlascloud.ai/v1')
+  })
+
   it('saves editable preset fields and keeps headers when advanced settings are collapsed', async () => {
     const user = userEvent.setup()
     const post = vi.spyOn(apiClient, 'post').mockResolvedValue(buildProvider({ provider_type: 'openai_responses' }))
