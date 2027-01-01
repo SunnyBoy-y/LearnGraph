@@ -16,6 +16,8 @@ import {
   X,
 } from "lucide-react";
 import { z } from "zod";
+import { useParams } from 'react-router-dom';
+import { DraftCard } from '@/features/graph/draft-review';
 
 import {
   OptionGroup,
@@ -191,7 +193,7 @@ const graphNodeSchema = z.object({
 const graphEdgeSchema = z.object({
   source_ref: z.string().min(1).max(160),
   target_ref: z.string().min(1).max(160),
-  relation: z.enum(["contains", "prerequisite", "related", "contrast", "application"]),
+  relation: z.enum(["contains", "prerequisite", "related", "contrast", "application", "analogy"]),
   rationale: z.string().max(2_000),
 });
 
@@ -201,6 +203,8 @@ const graphProposalSchema = z.object({
   schema_version: z.literal("1.0"),
   props: z.object({
     proposal_id: z.string().min(1).max(160),
+    session_id: z.string().min(1).max(160).optional(),
+    review: z.object({ version: z.number().int().positive().optional() }).optional(),
     mode: z.enum(["create", "update"]),
     graph_id: z.string().max(160).nullable().optional(),
     goal_id: z.string().max(160),
@@ -217,7 +221,7 @@ const graphProposalSchema = z.object({
     rejection_reason: z.string().max(2_000).optional(),
     can_undo: z.boolean().optional(),
   }),
-  allowed_events: z.array(z.enum(["confirm", "reject", "undo"])).max(3),
+  allowed_events: z.array(z.enum(["confirm", "reject", "undo", "redo"])).max(4),
 });
 
 const goalDraftFieldSchema = z.object({
@@ -332,8 +336,10 @@ export function TrustedComponentRenderer({
   onAction?: (action: TrustedComponentAction) => void | Promise<void>;
 }) {
   useUiLocale();
+  const { sessionId: routeSession } = useParams();
   const persistence = usePartUIStatePersistence();
   const parsed = useMemo(() => trustedComponentSchema.safeParse(data), [data]);
+  const [editingProposal, setEditingProposal] = useState('');
   const textStorageKey = fallbackId ? `text:${fallbackId}` : "";
   const batchStorageKey = fallbackId ? `batch:${fallbackId}` : "";
   const rawUiState =
@@ -513,7 +519,7 @@ export function TrustedComponentRenderer({
   }
 
   function emit(event: string, payload: Record<string, unknown>) {
-    void onAction?.({
+    return onAction?.({
       componentId,
       componentType: component.component_type,
       event,
@@ -1175,6 +1181,15 @@ export function TrustedComponentRenderer({
   const graphComponent = graphProposalSchema.parse(data);
   const proposal = graphComponent.props;
   const isCreate = proposal.mode === "create";
+  const editableDraft = interactive && onAction && proposal.session_id && proposal.review?.version;
+  const session = proposal.session_id || (routeSession !== 'new' ? routeSession : undefined);
+  const managedUpdate = !isCreate && interactive && onAction && (proposal.status !== 'proposed' || proposal.confirmation_required);
+  if (session && (managedUpdate || (isCreate && editableDraft && proposal.status === 'proposed' &&
+    (editableDraft > 1 || editingProposal === proposal.proposal_id)))) {
+    return <DraftCard session={session} id={proposal.proposal_id} allowed={graphComponent.allowed_events}
+      onDecision={(decision, version, revision) => emit(decision, { proposal_id: proposal.proposal_id, version,
+        ...(revision != null ? { revision } : {}) })} />;
+  }
   const canDecide =
     interactive &&
     proposal.status === "proposed" &&
@@ -1403,9 +1418,10 @@ export function TrustedComponentRenderer({
         </div>
       ) : canDecide ? (
         <div className="topic-preview-actions goal-flow-review__actions">
+          {editableDraft && <Button size="sm" variant="outline" onClick={() => setEditingProposal(proposal.proposal_id)}>逐项改稿</Button>}
           <Button
             disabled={!graphComponent.allowed_events.includes("reject")}
-            onClick={() => emit("reject", { proposal_id: proposal.proposal_id })}
+            onClick={() => emit("reject", { proposal_id: proposal.proposal_id, ...(editableDraft ? {version: editableDraft} : {}) })}
             size="sm"
             variant="ghost"
           >
@@ -1413,7 +1429,7 @@ export function TrustedComponentRenderer({
           </Button>
           <Button
             disabled={!graphComponent.allowed_events.includes("confirm")}
-            onClick={() => emit("confirm", { proposal_id: proposal.proposal_id })}
+            onClick={() => emit("confirm", { proposal_id: proposal.proposal_id, ...(editableDraft ? {version: editableDraft} : {}) })}
             size="sm"
           >
             <CheckCircle2 className="size-3.5" />

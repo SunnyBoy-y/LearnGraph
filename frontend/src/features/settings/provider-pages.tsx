@@ -102,6 +102,7 @@ import {
   parseExtraHeadersInput,
 } from "./provider-presets";
 import { ProviderDialog } from "./provider-dialog";
+import { modelProtocolLabel, savedModelProtocol } from "./model-protocols";
 import { ModelCapabilitiesDialog } from "./model-capabilities-dialog";
 import { ACPAgentsSettings } from "./acp-agents-settings";
 import { AdvancedSettings } from "./settings-primitives";
@@ -551,6 +552,7 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 providerCatalog.isError ? providerCatalog.error.message : undefined
               }
               catalogPending={providerCatalog.isPending}
+              existingNames={providers.data?.map((provider) => provider.display_name)}
               initialRole={roleFilter}
               onCreate={async (payload) => {
                 const provider = await create.mutateAsync(payload);
@@ -862,13 +864,9 @@ function ProvidersPageForm({ embedded }: { embedded: boolean }) {
                 const isSelected = providerSelection.selectedIds.has(provider.id);
                 const isExpanded = expandedProviderIds.has(provider.id);
                 const detailsPanelId = `provider-details-${provider.id}`;
-                const protocolDescription = isOfficialOpenAi
-                  ? providerSpec?.label ?? provider.provider_type
-                  : isDeepSeek
-                    ? "OpenAI-compatible Chat"
-                    : isAnthropic
-                      ? "Anthropic Messages"
-                      : providerSpec?.label ?? provider.provider_type;
+                const protocolDescription = isModelProvider
+                  ? modelProtocolLabel(savedModelProtocol(provider), catalogByType)
+                  : providerSpec?.label ?? provider.provider_type;
                 return (
                   <div
                     className={`provider-settings-list-row px-5 py-4 transition-colors ${

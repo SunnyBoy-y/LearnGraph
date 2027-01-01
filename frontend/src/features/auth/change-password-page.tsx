@@ -5,7 +5,7 @@ import {
   LoaderCircle,
   ShieldCheck,
 } from "lucide-react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 
 import { KnowledgeGraph } from "@/components/graph/knowledge-graph";
 import { ProductMark } from "@/components/shared/product-mark";
@@ -24,10 +24,7 @@ export function ChangePasswordPage() {
   const { tx } = useI18n();
   const auth = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
-  const initialCurrentPassword =
-    (location.state as { currentPassword?: string } | null)?.currentPassword ?? "";
-  const [currentPassword, setCurrentPassword] = useState(initialCurrentPassword);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -65,7 +62,7 @@ export function ChangePasswordPage() {
     setBusy(true);
     try {
       await auth.changePassword(currentPassword, newPassword);
-      navigate(`/w/${auth.workspaceId}/chat/new`);
+      navigate(`/w/${auth.workspaceId}/chat/new`, { replace: true });
     } catch (reason) {
       setError(authErrorMessage(reason));
     } finally {
@@ -85,14 +82,14 @@ export function ChangePasswordPage() {
         </div>
         <form className="auth-password-form" onSubmit={submitPasswordChange}>
           <div className="eyebrow">
-            <ShieldCheck /> {tx("首次登录保护", "First sign-in protection")}
+            <ShieldCheck /> {tx("账号安全", "Account security")}
           </div>
           <h1 id="auth-title">{tx("设置新密码", "Set a new password")}</h1>
           <p className="form-intro">
-            {tx("引导密码只能使用一次。修改后，其他已登录会话会由服务端立即撤销。", "The bootstrap password can only be used once. Other active sessions will be revoked immediately after changing it.")}
+            {tx("请先修改临时密码。保存后，临时密码将失效，其他设备会退出登录。", "Change your temporary password to continue. Saving will invalidate it and sign out your other devices.")}
           </p>
           <div className="field-stack">
-            <Label htmlFor="current-password">{tx("当前密码", "Current password")}</Label>
+            <Label htmlFor="current-password">{tx("当前临时密码", "Current temporary password")}</Label>
             <div className="field-with-icon">
               <KeyRound />
               <Input
@@ -147,6 +144,9 @@ export function ChangePasswordPage() {
           <Button className="auth-submit" disabled={busy} type="submit">
             {busy ? tx("正在更新…", "Updating…") : tx("保存并进入工作区", "Save and continue")}
             <ArrowRight />
+          </Button>
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void auth.logout().catch(reason => setError(authErrorMessage(reason)))}>
+            {tx("退出登录", "Sign out")}
           </Button>
         </form>
       </section>

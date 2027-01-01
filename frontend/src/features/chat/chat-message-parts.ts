@@ -192,9 +192,12 @@ export function isHostAgentBoilerplate(part: MessagePart): boolean {
 }
 
 /** Model-authored intermediate narration promoted before tool rounds. */
+export function isNarrationKind(kind: unknown): boolean {
+  return ["plan_narration", "progress", "commentary"].includes(String(kind));
+}
+
 export function isPlanNarrationPart(part: MessagePart): boolean {
-  return part.type === "text" && ["plan_narration", "progress", "commentary"]
-    .includes(String(part.data?.kind));
+  return part.type === "text" && isNarrationKind(part.data?.kind);
 }
 
 // A plan introducing an inline UI stays with that UI across tool calls.

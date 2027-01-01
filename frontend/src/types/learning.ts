@@ -141,6 +141,8 @@ export interface ExerciseSourceRef {
 }
 
 export interface Exercise {
+  presentation?: import("./practice").QuestionPresentation | null;
+  last_attempt_at?: IsoDateTime | null;
   id: string;
   workspace_id: string;
   node_id: string;

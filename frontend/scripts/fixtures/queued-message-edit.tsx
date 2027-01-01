@@ -63,7 +63,15 @@ apiClient.patch = (async (path: string, body: { content: string }) => {
   queue = queue.map(entry => entry.id === item.id ? { ...entry, content: body.content } : entry)
   return queue.find(entry => entry.id === item.id)!
 }) as typeof apiClient.patch
-apiClient.post = (async (path: string) => {
+let translations = 0
+apiClient.post = (async (path: string, body?: { text: string; provider_id: string; model_id: string }) => {
+  if (path === '/sessions/translate-selection') {
+    if (body?.text !== messages[0].content || body.provider_id !== 'preview' || body.model_id !== 'preview-model') {
+      throw new Error('Unexpected translation input')
+    }
+    if (++translations === 1) throw new Error('Offline preview')
+    return { translated_text: 'Please organize my study plan for next week.' }
+  }
   if (path.endsWith('/auto-title')) return sessions[0]
   if (path === '/sessions/opening-prompts') return { prompts: [] }
   throw new Error('Preview does not implement ' + path)

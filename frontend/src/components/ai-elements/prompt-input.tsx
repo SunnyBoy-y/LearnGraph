@@ -402,6 +402,17 @@ export type PromptInputActionAddAttachmentsProps = ComponentProps<
   label?: string;
 };
 
+/** Stays mounted when the actions menu closes to launch a system media picker. */
+export function PromptInputImagePicker({ ref, camera }: Pick<ComponentProps<'input'>, 'ref'> & { camera?: boolean }) {
+  const attachments = usePromptInputAttachments();
+  return <input hidden type="file" ref={ref} accept="image/*" multiple={!camera}
+    capture={camera ? 'environment' : undefined} onChange={event => {
+      const input = event.currentTarget;
+      if (input.files?.length) attachments.add(Array.from(input.files));
+      input.value = '';
+    }} />;
+}
+
 export const PromptInputActionAddAttachments = ({
   label = "Add photos or files",
   ...props
@@ -1192,7 +1203,8 @@ export const PromptInputTextarea = ({
       }
 
       if (e.key === "Enter") {
-        if (e.shiftKey) {
+        // A multiline phone keyboard owns Return; the send button is explicit.
+        if (e.shiftKey || (props.enterKeyHint === "enter" && !e.ctrlKey && !e.metaKey)) {
           return;
         }
         e.preventDefault();
@@ -1222,7 +1234,7 @@ export const PromptInputTextarea = ({
         }
       }
     },
-    [onKeyDown, attachments],
+    [onKeyDown, attachments, props.enterKeyHint],
   );
 
   const handlePaste: ClipboardEventHandler<HTMLTextAreaElement> = useCallback(

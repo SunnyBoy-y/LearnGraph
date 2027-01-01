@@ -8,7 +8,7 @@ export interface ActionEnvironment {
   sessionId(): string
   send(request: NativeSendRequest): void | Promise<void>
   submitUIAction?: (sessionId: string, action: UIAction) => Promise<{ prompt: string }>
-  reviewGraph(sessionId: string, proposalId: string, decision: 'confirm' | 'reject' | 'undo', reason: string): Promise<GraphReviewResult>
+  reviewGraph(sessionId: string, proposalId: string, decision: 'confirm' | 'reject' | 'undo' | 'redo', reason: string, version?: number, revision?: number): Promise<GraphReviewResult>
   rejectReason(proposalId: string): Promise<string | null>
   graphResolved(result: GraphReviewResult): void
   refresh(): void
@@ -49,11 +49,15 @@ export async function dispatchRendererAction(action: TrustedComponentAction, env
   if (action.componentType === 'graph_update_proposal') {
     const proposalId = action.payload.proposal_id
     if (typeof proposalId !== 'string' || !proposalId) throw new Error('提案缺少有效标识，未执行任何图谱修改。')
-    if (action.event !== 'confirm' && action.event !== 'reject' && action.event !== 'undo') return
+    if (action.event !== 'confirm' && action.event !== 'reject' && action.event !== 'undo' && action.event !== 'redo') return
     const reason = action.event === 'reject' ? await environment.rejectReason(proposalId) : ''
     if (reason === null) return
     if (environment.sessionId() !== sessionId) throw new Error('会话已切换，请重新操作')
-    const result = await environment.reviewGraph(sessionId, proposalId, action.event, reason)
+    const result = typeof action.payload.revision === 'number'
+      ? await environment.reviewGraph(sessionId, proposalId, action.event, reason, undefined, action.payload.revision)
+      : typeof action.payload.version === 'number'
+      ? await environment.reviewGraph(sessionId, proposalId, action.event, reason, action.payload.version)
+      : await environment.reviewGraph(sessionId, proposalId, action.event, reason)
     if (environment.sessionId() !== sessionId) return
     environment.graphResolved(result)
     environment.refresh()

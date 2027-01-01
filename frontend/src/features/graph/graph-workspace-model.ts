@@ -80,6 +80,7 @@ const graphStateLabels: Record<string, string> = {
 };
 
 const graphRelationLabels: Record<string, string> = {
+  analogy: '结构类比',
   contains: "包含",
   prerequisite: "前置",
   related: "关联",

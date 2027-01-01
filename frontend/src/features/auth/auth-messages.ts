@@ -21,6 +21,14 @@ export function authErrorMessage(
         return tx("密码不符合要求，请检查下方规则后重试。", "Password does not meet requirements. Check the rules below and try again.");
       case "password_unchanged":
         return tx("新密码不能与当前密码相同。", "New password must be different from your current password.");
+      case "admin_password_invalid":
+        return tx("管理员密码不正确，请重新输入。", "Your administrator password is incorrect. Try again.");
+      case "temporary_password_reused":
+        return tx("请使用不同于现有密码的临时密码。", "Choose a different temporary password.");
+      case "reset_rate_limited":
+        return tx("重置尝试过多，请稍后再试。", "Too many reset attempts. Try again later.");
+      case "credentials_changed":
+        return tx("密码刚刚发生变更，请重新确认后再试。", "Credentials changed. Please review and try again.");
       case "demo_auth_disabled":
         return tx("演示登录当前未启用。", "Demo sign-in is currently disabled.");
       case "network_error":

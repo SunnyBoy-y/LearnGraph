@@ -15,6 +15,12 @@ import type {
 
 import { apiClient } from "./client";
 
+export function acceptPaper(payload: {
+  part_id: string; node_id: string; file_ids: string[]; confirmed: number[]; scan: boolean;
+}): Promise<PracticeSessionView> {
+  return apiClient.post<PracticeSessionView, typeof payload>("/practice/papers", payload);
+}
+
 /** Minutes east of UTC for the current browser, so day buckets match the user. */
 export function localTimezoneOffsetMinutes(): number {
   return -new Date().getTimezoneOffset();

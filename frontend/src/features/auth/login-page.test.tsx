@@ -63,6 +63,18 @@ it('enters password change without embedding a demo password in route state', as
   expect(screen.getByRole('status')).toHaveTextContent('null')
 })
 
+it('keeps a temporary password out of browser history during mandatory password changes', async () => {
+  vi.mocked(fetchDeploymentProfile).mockResolvedValue(profile)
+  const login = vi.fn().mockResolvedValue({ workspaceId: 'workspace', mustChangePassword: true })
+  vi.mocked(useAuth).mockReturnValue({ login } as ReturnType<typeof useAuth>)
+  renderLogin()
+  await userEvent.type(screen.getByLabelText('邮箱或用户名'), 'member')
+  await userEvent.type(screen.getByLabelText('密码'), 'TemporaryFixture1')
+  await userEvent.click(screen.getByRole('button', { name: '登录' }))
+  expect(login).toHaveBeenCalledWith('member', 'TemporaryFixture1')
+  expect(await screen.findByRole('status')).toHaveTextContent('null')
+})
+
 it('opens normal registration on a fresh installation', async () => {
   vi.mocked(fetchDeploymentProfile).mockResolvedValue({ ...profile, admin_setup_required: true })
   renderLogin()

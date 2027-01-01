@@ -1,4 +1,5 @@
 import { tx as translateUi } from '@/lib/i18n'
+import { isNarrationKind } from './chat-message-parts';
 /**
  * Client-side live stream metrics: first-token latency (TTFT) and token/s.
  *
@@ -40,13 +41,17 @@ const registry = new Map<string, StreamStats>();
 // CJK ideographs and their extension blocks dominate LearnGraph chat output.
 const CJK_RE = /[\u2e80-\u9fff\uf900-\ufaff\u3400-\u4dbf]/;
 
-export function beginStreamStats(messageId: string, startedAt: number, timing?: StreamStats['timing']): void {
+function registerStats(messageId: string, stats: StreamStats): void {
   // Bound memory: evict oldest entries before inserting a new stream.
   if (!registry.has(messageId) && registry.size >= STREAM_STATS_MAX_ENTRIES) {
     const oldest = registry.keys().next().value;
     if (oldest !== undefined) registry.delete(oldest);
   }
-  registry.set(messageId, {
+  registry.set(messageId, stats);
+}
+
+export function beginStreamStats(messageId: string, startedAt: number, timing?: StreamStats['timing']): void {
+  registerStats(messageId, {
     timing,
     startedAt,
     firstDeltaAt: null,
@@ -54,6 +59,17 @@ export function beginStreamStats(messageId: string, startedAt: number, timing?: 
     cjkChars: 0,
     asciiChars: 0,
   });
+}
+
+// A retry keeps the message ID but has a new version and a different wait.
+export function linkStreamStats(localId: string, persistedId: string, version: number): void {
+  const stats = registry.get(localId);
+  if (stats && persistedId) registerStats(`${persistedId}:${version}`, stats);
+}
+
+export function streamStatsKey(id: string, version: number): string {
+  const key = `${id}:${version}`;
+  return registry.has(key) ? key : id;
 }
 
 export function markTurn(messageId: string, phase: string): void {
@@ -74,6 +90,7 @@ export function recordStreamDelta(messageId: string, delta: string): void {
   if (!delta) return;
   const stats = registry.get(messageId);
   if (!stats) return;
+  if (stats.firstDeltaAt === null && !hasBodyText(delta)) return;
   const now = Date.now();
   if (stats.firstDeltaAt === null) {
     stats.firstDeltaAt = now;
@@ -90,6 +107,10 @@ export function lookupStreamStats(messageId: string): StreamStats | undefined {
   return registry.get(messageId);
 }
 
+export function hasBodyText(value: string | undefined): boolean {
+  return !!value && /[^\s\u200b-\u200f\u2060\ufeff]/u.test(value);
+}
+
 /**
  * Extract the text delta from a raw SSE event data object (structural check,
  * mirroring `isMessagePart` without importing chat UI helpers). Returns an
@@ -99,6 +120,8 @@ export function deltaTextOf(data: Record<string, unknown>): string {
   const part = data.part;
   if (typeof part !== "object" || part === null) return "";
   if ('type' in part && part.type !== 'text') return '';
+  const metadata = (part as Record<string, unknown>).data;
+  if (metadata && typeof metadata === 'object' && 'kind' in metadata && isNarrationKind(metadata.kind)) return '';
   const delta = (part as Record<string, unknown>).content_delta;
   return typeof delta === "string" ? delta : "";
 }

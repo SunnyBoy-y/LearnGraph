@@ -1,5 +1,5 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Minus, Plus, Sparkles, X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -7,10 +7,12 @@ import {
   createPracticeSession,
   generateExercises,
   getMastery,
-  listFiles,
   listGraphs,
 } from "@/api";
 import { ApiError } from "@/api/client";
+import { getFile } from "@/api/files";
+import { MoreFileOptions } from "@/features/resources/more-file-options";
+import { useFileOptions } from "@/features/resources/use-file-options";
 import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import { ErrorState, Surface } from "@/components/shared/page-elements";
 import { Button } from "@/components/ui/button";
@@ -89,14 +91,18 @@ function ConfigSelect({
 }
 
 export function PracticeFreeTab() {
-  useUiLocale();
   const { workspaceId = "" } = useAuth();
+  return <PracticeWorkspace key={workspaceId} workspaceId={workspaceId} />;
+}
+
+function PracticeWorkspace({ workspaceId }: { workspaceId: string }) {
+  useUiLocale();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [params] = useSearchParams();
   const presetNode = params.get("node");
-  const presetFile = params.get("file");
-  const presetKey = `${workspaceId}:${presetFile ?? ""}`;
+  const presetFile = params.get("file") ?? "";
+  const presetKey = `${workspaceId}:${presetFile}`;
   const materialPreset = params.get("material") === "1";
   const [selection, setSelection] = useState<string[] | null>(
     presetNode ? [presetNode] : null,
@@ -108,7 +114,18 @@ export function PracticeFreeTab() {
   const [difficulty, setDifficulty] =
     useState<(typeof DIFFICULTIES)[number][0]>("auto");
   const [count, setCount] = useState(5);
-  const [fileIds, setFileIds] = useState<string[]>([]);
+  const [sources, setSources] = useState(() => new Map<string, string>());
+  const fileIds = Array.from(sources.keys());
+  function toggleSources(items: { id: string; original_name: string }[], checked: boolean) {
+    setSources(current => {
+      const next = new Map(current);
+      for (const file of items) {
+        if (checked) next.set(file.id, file.original_name);
+        else next.delete(file.id);
+      }
+      return next;
+    });
+  }
   const [filesOpen, setFilesOpen] = useState(materialPreset && !presetFile);
   const [fileSearch, setFileSearch] = useState("");
   const [batch, setBatch] = useState<{ ids: string[]; count: number; config: string }>();
@@ -137,10 +154,12 @@ export function PracticeFreeTab() {
     queryKey: workspaceQueryKey(workspaceId, "graphs"),
     queryFn: listGraphs,
   });
-  const files = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "files"),
-    queryFn: () => listFiles(),
-    enabled: filesOpen || fileIds.length > 0 || Boolean(presetFile),
+  const files = useFileOptions(workspaceId, filesOpen, fileSearch, "indexed");
+  const preset = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "detail", presetFile),
+    queryFn: ({ signal }) => getFile(presetFile, { signal }),
+    enabled: Boolean(workspaceId && presetFile),
+    retry: false,
   });
   const nodes = mastery.data ?? [];
   const ids = selection ?? [];
@@ -161,25 +180,15 @@ export function PracticeFreeTab() {
   const visibleIds = visible.map((node) => node.node_id);
   const allChecked =
     visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
-  const indexedFiles = useMemo(
-    () => (files.data ?? []).filter((file) => file.parse_status === "indexed"),
-    [files.data],
-  );
-  const filteredIndexedFiles = useMemo(
-    () =>
-      indexedFiles.filter((file) =>
-        file.original_name
-          .toLocaleLowerCase()
-          .includes(fileSearch.trim().toLocaleLowerCase()),
-      ),
-    [fileSearch, indexedFiles],
-  );
+  const filteredIndexedFiles = files.items;
   useEffect(() => {
-    if (!presetFile || !files.isSuccess || presetResolution?.key === presetKey) return;
-    const source = indexedFiles.find(file => file.id === presetFile);
+    if (!presetFile || preset.isFetching || presetResolution?.key === presetKey) return;
+    const unavailable = preset.error instanceof ApiError && [403, 404].includes(preset.error.status);
+    if (!preset.isSuccess && !unavailable) return;
+    const source = preset.isSuccess && preset.data.parse_status === "indexed" ? preset.data : null;
     setPresetResolution({ key: presetKey, unavailable: !source });
-    if (source) setFileIds(current => [...new Set([...current, source.id])]);
-  }, [files.isSuccess, indexedFiles, presetFile, presetKey, presetResolution?.key]);
+    if (source) toggleSources([source], true);
+  }, [preset.data, preset.error, preset.isSuccess, preset.isFetching, presetFile, presetKey, presetResolution?.key]);
   const presetPending = Boolean(presetFile && presetResolution?.key !== presetKey);
   const presetUnavailable = presetResolution?.key === presetKey && presetResolution.unavailable;
   const sourceBlocked = presetPending || (presetUnavailable && fileIds.length === 0);
@@ -484,16 +493,14 @@ export function PracticeFreeTab() {
           </div>
           <ul className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
             {fileIds.map((id) => {
-              const name =
-                indexedFiles.find((file) => file.id === id)?.original_name ??
-                id;
+              const name = sources.get(id) ?? id;
               return (
                 <li className="max-w-full" key={id}>
                   <Button
                     aria-label={`移除资料：${name}`}
                     className="max-w-full"
                     onClick={() =>
-                      setFileIds(fileIds.filter((item) => item !== id))
+                      toggleSources([{ id, original_name: name }], false)
                     }
                     size="xs"
                     variant="outline"
@@ -530,7 +537,7 @@ export function PracticeFreeTab() {
           </p>
         ) : null}
         {needsBatch ? <p className="text-xs text-muted-foreground">{translateUi("当前参考资料尚未生成题目。", "No questions generated for the current reference materials.")}</p> : null}
-        {presetPending && files.isError ? <ErrorState message={files.error.message} onRetry={() => void files.refetch()} /> : null}
+        {presetPending && preset.isError ? <ErrorState message={preset.error.message} onRetry={() => void preset.refetch()} /> : null}
         {presetUnavailable ? (
           <div role="alert" className="space-y-2 text-sm text-destructive">
             <p>{translateUi("原文资料不可用或尚未完成索引，请重新选择参考资料。", "The original material is unavailable or not indexed. Select another reference.")}</p>
@@ -560,9 +567,9 @@ export function PracticeFreeTab() {
             placeholder="搜索文件名…"
             value={fileSearch}
           />
-          {files.isPending ? (
+          {files.isPending || files.searching ? (
             <Skeleton className="h-16 w-full" />
-          ) : files.isError ? (
+          ) : files.isError && !files.isFetchNextPageError ? (
             <ErrorState
               message={files.error.message}
               onRetry={() => void files.refetch()}
@@ -575,20 +582,13 @@ export function PracticeFreeTab() {
                     <Checkbox
                       aria-label="全选当前参考资料"
                       checked={
-                        filteredIndexedFiles.every((f) => fileIds.includes(f.id))
+                        filteredIndexedFiles.every((f) => sources.has(f.id))
                           ? true
-                          : filteredIndexedFiles.some((f) => fileIds.includes(f.id))
+                          : filteredIndexedFiles.some((f) => sources.has(f.id))
                             ? "indeterminate"
                             : false
                       }
-                      onCheckedChange={(checked) => {
-                        const visibleFileIds = filteredIndexedFiles.map((f) => f.id);
-                        setFileIds((current) =>
-                          checked === true
-                            ? [...new Set([...current, ...visibleFileIds])]
-                            : current.filter((id) => !visibleFileIds.includes(id)),
-                        );
-                      }}
+                      onCheckedChange={(checked) => toggleSources(filteredIndexedFiles, checked === true)}
                     />
                     {translateUi("全选当前列表", "Select all listed")}
                   </label>
@@ -601,14 +601,8 @@ export function PracticeFreeTab() {
                       <label className="flex cursor-pointer items-center gap-2 py-2 text-sm">
                         <Checkbox
                           aria-label={file.original_name}
-                          checked={fileIds.includes(file.id)}
-                          onCheckedChange={(checked) =>
-                            setFileIds((current) =>
-                              checked
-                                ? [...new Set([...current, file.id])]
-                                : current.filter((id) => id !== file.id),
-                            )
-                          }
+                          checked={sources.has(file.id)}
+                          onCheckedChange={(checked) => toggleSources([file], checked === true)}
                         />
                         <span className="min-w-0 break-words">
                           {file.original_name}
@@ -618,12 +612,13 @@ export function PracticeFreeTab() {
                   ))}
                 {!filteredIndexedFiles.length ? (
                   <li className="py-2 text-sm text-muted-foreground">
-                    {indexedFiles.length
+                    {fileSearch.trim()
                       ? "没有匹配的资料。"
                       : "暂无已索引资料。"}
                   </li>
                 ) : null}
               </ul>
+              <MoreFileOptions query={files} />
             </div>
           )}
           <div className="flex items-center justify-between gap-2">

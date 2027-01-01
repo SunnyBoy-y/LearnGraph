@@ -400,7 +400,7 @@ export function CapabilityFormFields({
             />
           </div>
         </div>
-        {providerType === "qwen" &&
+        {["qwen", "dashscope_native"].includes(providerType) &&
         (capabilities.hosted_web_search ||
           capabilities.hosted_web_fetch ||
           capabilities.hosted_image_search) ? (
@@ -493,7 +493,7 @@ export function CapabilityFormFields({
             {translateUi("音视频能力为模型声明，实际可用性取决于当前接口和账号。", "Declared media support depends on endpoint and account availability.")}
           </p>
         )}
-        {providerType === "qwen" &&
+        {["qwen", "dashscope_native"].includes(providerType) &&
         (capabilities.supports_image_input ||
           capabilities.supports_video_input) ? (
           <p className="rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs leading-5">

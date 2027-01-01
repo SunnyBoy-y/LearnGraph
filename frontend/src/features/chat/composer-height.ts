@@ -20,8 +20,10 @@ export function syncComposerTextareaHeight(
   previousCollapsedMetrics: ComposerCollapsedMetrics | null,
 ): SyncComposerHeightResult {
   const styles = window.getComputedStyle(el);
+  // The phone cap is a clamp() of the visible viewport. CSS resolves max-height
+  // to pixels, while the custom property still contains the unevaluated clamp.
   const maxHeight =
-    Number.parseFloat(styles.getPropertyValue("--composer-textarea-max")) || 210;
+    Number.parseFloat(styles.maxHeight) || Number.parseFloat(styles.getPropertyValue("--composer-textarea-max")) || 210;
   const minHeight =
     Number.parseFloat(styles.getPropertyValue("--composer-textarea-min")) || 52;
   const group = el.closest<HTMLElement>("[data-slot='input-group']");

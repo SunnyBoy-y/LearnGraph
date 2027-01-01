@@ -2,7 +2,9 @@ import { artifactAutoSizeStyle, artifactSizeShim } from "./artifact-frame-size";
 import { previewContextMenuShim } from "./preview-context-menu-bridge";
 import { runtimeImportMapInlineTag } from "./runtime-libs";
 import { sandboxRuntimeShimInlineTag } from "./sandbox-runtime-shim";
+import { subappClientInlineTag } from "./subapp-client-shim";
 import {
+  offlinePreviewCsp,
   SANDBOXED_HTML_PREVIEW_CSP,
   PREVIEW_CONTROL_SHIM,
   normalizePreviewLayoutWhitespace,
@@ -270,7 +272,7 @@ function sanitizeTree(container, allowInlineEvents){
   var toRemove=[];
   var el;
   while((el=walker.nextNode())){
-    if(FORBIDDEN_TAGS[el.tagName]){
+    if(FORBIDDEN_TAGS[el.tagName.toUpperCase()]){
       toRemove.push(el);
       continue;
     }
@@ -521,6 +523,8 @@ if(document.readyState==='loading'){
 })();</script>`;
 
 export interface StreamingHtmlShellOptions {
+  offline?: boolean;
+  subappClient?: boolean;
   measureArtifact?: boolean;
   transparentBackground?: boolean;
   boundedScroll?: boolean;
@@ -541,7 +545,7 @@ export function streamingHtmlShellDocument(
 ): string {
   const autoMeasure = Boolean(options.measureArtifact);
   const importMapTag =
-    options.runtimeLibs !== false ? runtimeImportMapInlineTag(options.runtimeLibsOrigin) : "";
+    !options.offline && options.runtimeLibs !== false ? runtimeImportMapInlineTag(options.runtimeLibsOrigin) : "";
   const shimTag = options.runtimeShim ? sandboxRuntimeShimInlineTag() : "";
   const contextBridge = options.contextMenuBridge ? previewContextMenuShim : "";
   const theme = options.initialTheme;
@@ -566,12 +570,13 @@ export function streamingHtmlShellDocument(
     `<html lang="zh-CN"${darkClass} data-lg-stream-state="mount">`,
     "<head>",
     '<meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${SANDBOXED_HTML_PREVIEW_CSP}">`,
+    `<meta http-equiv="Content-Security-Policy" content="${options.offline ? offlinePreviewCsp() : SANDBOXED_HTML_PREVIEW_CSP}">`,
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
     `<style data-lg-base-tokens>${LEARNGRAPH_STREAMING_BASE_CSS}${themeStyle}${bgOverride}${scrollCss}</style>`,
     '<style id="lg-stream-author-style"></style>',
     importMapTag,
     PREVIEW_CONTROL_SHIM,
+    options.subappClient ? subappClientInlineTag() : "",
     shimTag,
     contextBridge,
     autoMeasure ? artifactSizeShim : "",

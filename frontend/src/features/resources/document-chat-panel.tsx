@@ -1,5 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import {
+  Fragment,
   useEffect,
   useMemo,
   useRef,
@@ -100,12 +101,18 @@ export type DocumentChatPreferences = Pick<
 >;
 
 interface DocumentChatPanelProps {
+  practice?: import("@/types/practice").PracticeContext;
+  onPracticeMessages?: (messages: Message[]) => void;
+  onPracticeQuote?: (quote: string) => void;
+  practiceControls?: React.ReactNode;
+  practiceNodeId?: string;
+  practiceImageId?: string;
   libraryLayout?: boolean;
   autoSubmitSeed?: boolean;
   compactHeader?: boolean;
   closeClassName?: string;
   embeddedImages?: Array<{ id: string; blob: Blob; filename: string; locator: Record<string, unknown> }>;
-  file: FileRecord;
+  file?: FileRecord;
   additionalFiles?: FileRecord[];
   onAddFiles?: () => void;
   onAttachLibraryFile?: (file: FileRecord) => void;
@@ -212,6 +219,12 @@ function streamEventType(data: Record<string, unknown>) {
 
 
 export function DocumentChatPanel({
+  practice,
+  practiceNodeId,
+  practiceImageId,
+  practiceControls,
+  onPracticeMessages,
+  onPracticeQuote,
   autoSubmitSeed = false,
   libraryLayout = false,
   compactHeader = false,
@@ -268,7 +281,7 @@ export function DocumentChatPanel({
     () => getSessionComposerPrefs(sessionId).modelId ?? "",
   );
   const [responseMode, setResponseMode] = useState<ResponseMode>(
-    () => getSessionComposerPrefs(sessionId).responseMode,
+    () => practice ? "agentic" : getSessionComposerPrefs(sessionId).responseMode,
   );
   const [thinkingMode, setThinkingMode] = useState<ThinkingMode>(
     () => getSessionComposerPrefs(sessionId).thinkingMode,
@@ -346,7 +359,7 @@ export function DocumentChatPanel({
     const seen = new Set<string>();
     const result: FileRecord[] = [];
     for (const item of [file, ...additionalFiles, ...localUploadedFiles]) {
-      if (seen.has(item.id)) continue;
+      if (!item || seen.has(item.id)) continue;
       seen.add(item.id);
       result.push(item);
     }
@@ -368,12 +381,14 @@ export function DocumentChatPanel({
       action: onIndexFile ? { label: action, onClick: () => onIndexFile(item) } : undefined,
     });
   }
-  const needsIndex = referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
+  const needsIndex = practice && effectiveAgentMode ? undefined : referencedFiles.find((item) => item.parse_status !== "indexed" && requiresLearningIndex(item.original_name, item.mime_type, item.parse_capability));
   const notice = needsIndex && processingNotice(needsIndex);
   const messages = useMemo(
     () => [...(history.data ?? []), ...localMessages],
     [history.data, localMessages],
   );
+  useEffect(() => { onPracticeMessages?.(messages); }, [messages, onPracticeMessages]);
+  const conversationTitle = practice ? (practice.mode === "tutor" ? "问学伴" : practice.mode === "scan" ? "扫描整理" : "学伴出题") : `阅读 ${file?.original_name ?? "资料"}`;
 
   // Adopt the session's persisted composer prefs so panel and full chat page agree.
   useEffect(() => {
@@ -609,7 +624,8 @@ export function DocumentChatPanel({
         return;
       }
       if (!revisionId) {
-        showProcessingNotice(referencedFiles.find((item) => item.id === fileId) ?? file);
+        const target = referencedFiles.find((item) => item.id === fileId) ?? file;
+        if (target) showProcessingNotice(target);
         return;
       }
     }
@@ -617,7 +633,7 @@ export function DocumentChatPanel({
     let targetSessionId = sessionId;
     if (!targetSessionId) {
       const created = await createSession({
-        title: `阅读 ${file.original_name}`,
+        title: conversationTitle,
         memory_enabled: false,
       });
       targetSessionId = created.id;
@@ -714,7 +730,7 @@ export function DocumentChatPanel({
               content: documentSelection.selected_text,
               data: {
                 ...documentSelection,
-                filename: file.original_name,
+                filename: file?.original_name,
                 locator_label: selection?.locator_label,
               },
             }]
@@ -746,12 +762,14 @@ export function DocumentChatPanel({
     activeStreamSessionId.current = targetSessionId;
     const fileIds = Array.from(
       new Set([
+        ...(practiceImageId ? [practiceImageId] : []),
         ...referencedFiles.map((item) => item.id).filter(Boolean),
         ...imageFileIds,
       ]),
     );
     const request: MessageCreateRequest = {
       content,
+      ...(practice ? { practice, node_ids: practiceNodeId ? [practiceNodeId] : [] } : {}),
       file_ids: fileIds,
       ...(stickers.length ? { sticker_ids: stickers.map((sticker) => sticker.id) } : {}),
       provider_id: activeProvider.id,
@@ -935,7 +953,7 @@ export function DocumentChatPanel({
     let targetSessionId = sessionId;
     if (!targetSessionId) {
       const created = await createSession({
-        title: `阅读 ${file.original_name}`,
+        title: conversationTitle,
         memory_enabled: false,
       });
       targetSessionId = created.id;
@@ -1016,10 +1034,11 @@ export function DocumentChatPanel({
 
   const effectiveSuggestions = useMemo(() => {
     if (suggestions && suggestions.length > 0) return suggestions;
+    if (!file) return [];
     return fileQuestionSuggestions(
       resolveFileCapabilities(file.original_name, file.mime_type, file.parse_capability),
     ).slice(0, 2);
-  }, [file.mime_type, file.original_name, file.parse_capability, suggestions]);
+  }, [file, suggestions]);
 
   const readingContext = selection ? <div className="max-h-40 shrink-0 overflow-auto" aria-label="阅读上下文">
         {[selection, ...(additionalSelections ?? [])].map((selection, index) => (
@@ -1052,7 +1071,7 @@ export function DocumentChatPanel({
     const imageItems: typeof localEmbeddedImages = [];
     const documentItems: File[] = [];
     for (const item of items) {
-      if (item.type.startsWith("image/")) {
+      if (item.type.startsWith("image/") && !practice) {
         imageItems.push({
           id: `local-img-${createUuid()}`,
           blob: item,
@@ -1102,7 +1121,7 @@ export function DocumentChatPanel({
     if (selection) onClearSelection();
     if (sessionId) {
       onSessionChange("");
-      toast.success("已新建文档学习对话");
+      toast.success(practice ? "已新建练习对话" : "已新建文档学习对话");
     } else if (hadPendingInput) {
       toast.success("已清空当前输入，开始新对话");
     } else {
@@ -1117,7 +1136,7 @@ export function DocumentChatPanel({
               <div className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-xs text-foreground" key={item.id}>
                 <FileText className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate" title={item.original_name}>{item.original_name}</span>
-                {(onRemoveFile || localUploadedFiles.some((uploaded) => uploaded.id === item.id)) && (index > 0 || referencedFiles.length > 1) ? (
+                {(onRemoveFile || localUploadedFiles.some((uploaded) => uploaded.id === item.id)) && (practice || index > 0 || referencedFiles.length > 1) ? (
                   <button
                     aria-label={`移除 ${item.original_name}`}
                     className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
@@ -1139,7 +1158,7 @@ export function DocumentChatPanel({
   ) : null;
 
   return (
-    <section className="document-chat-panel chat-canvas-page rail-chat-surface flex h-full min-h-0 flex-col bg-background" aria-label="文档学习对话">
+    <section className="document-chat-panel chat-canvas-page rail-chat-surface flex h-full min-h-0 flex-col bg-background" aria-label={practice ? conversationTitle : "文档学习对话"}>
       {compactHeader ? (
         <header className="flex h-11 flex-none items-center gap-1.5 border-b px-3">
           {onPickSession ? (
@@ -1156,7 +1175,7 @@ export function DocumentChatPanel({
             </button>
           ) : (
             <h2 className="min-w-0 flex-1 truncate text-xs font-semibold">
-              {activeSession?.title || "文档学习对话"}
+              {practice ? conversationTitle : activeSession?.title || "文档学习对话"}
             </h2>
           )}
           <Button
@@ -1172,7 +1191,7 @@ export function DocumentChatPanel({
             <ExternalLink className="size-3.5" />
           </Button>
           <Button
-            aria-label="新建文档学习对话"
+            aria-label={practice ? "新建练习对话" : "新建文档学习对话"}
             disabled={busy}
             onClick={handleNewConversation}
             size="icon-xs"
@@ -1261,10 +1280,10 @@ export function DocumentChatPanel({
                 <MessageSquareText className="size-6" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-foreground">一起阅读这份资料</h3>
-                <p className="text-xs text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">{practice ? practice.mode === "tutor" ? "卡在哪一步了？" : practice.mode === "scan" ? "想整理哪些题？" : "今天想练什么？" : "一起阅读这份资料"}</h3>
+                {!practice && <p className="text-xs text-muted-foreground">
                   可以针对当前资料中的任何内容提问。
-                </p>
+                </p>}
               </div>
               {effectiveSuggestions.length ? (
                 <div className="mt-2 flex w-full max-w-xs flex-col gap-2">
@@ -1421,10 +1440,10 @@ export function DocumentChatPanel({
             const renderPartAccessory = (part: MessagePart) => {
               const data = part.data;
               const locator = data?.locator;
-              const localLocator = part.type === "document_selection" && data?.file_id === file.id &&
+              const localLocator = file && part.type === "document_selection" && data?.file_id === file.id &&
                 locator && typeof locator === "object" && "page" in locator && typeof locator.page === "number"
                 ? locator as Record<string, unknown> : null;
-              return localLocator && onLocateSelection ? (
+              return file && localLocator && onLocateSelection ? (
                 <button type="button" className="self-start px-2 py-1 text-xs text-primary hover:underline" onClick={() => onLocateSelection({
                   file_id: file.id,
                   document_revision_id: String(data?.document_revision_id ?? ""),
@@ -1435,7 +1454,11 @@ export function DocumentChatPanel({
                 })}>定位原文</button>
               ) : null;
             };
-            return (
+            const quotes = practice && message.role === "assistant" ? message.parts.flatMap(part => {
+              const output = part.data?.output as {practice_notes?: import("@/types/practice").BoardNotes} | undefined;
+              return output?.practice_notes?.highlights ?? [];
+            }) : [];
+            return (<Fragment key={message.id}>
               <RailConversationMessage
                 key={message.id}
                 message={message}
@@ -1444,7 +1467,8 @@ export function DocumentChatPanel({
                 onOpenProviderSettings={() => navigate(`/w/${workspaceId}/settings/providers`)}
                 renderPartAccessory={renderPartAccessory}
               />
-            );
+              {!!quotes.length && <div className="pr-quotes">{quotes.map((mark,i) => <button key={i} className={`pr-${mark.color}`} onClick={() => onPracticeQuote?.(mark.quote)}>{mark.quote}</button>)}</div>}
+            </Fragment>);
           })}
         </ConversationContent>
         </PartUIStateProvider>
@@ -1461,7 +1485,7 @@ export function DocumentChatPanel({
         disabled={Boolean(composerDisabled || uploadingAttachment)}
         inputRef={composerRef}
         label="询问当前文档"
-        placeholder="询问这份资料中的内容…"
+        placeholder={practice ? "说说你想问的…" : "询问这份资料中的内容…"}
         sendLabel="发送文档问题"
         controls={modelMenu}
         scrollButtonHostRef={setScrollButtonHost}
@@ -1494,6 +1518,8 @@ export function DocumentChatPanel({
         </>}
       >
         {libraryLayout && readingContext}
+        {practiceControls}
+        {practice && activeProvider && !effectiveAgentMode && <p className="pr-warning">当前仅文字对话。批注与组卷需要支持工具调用的智能体模式。</p>}
         {fileChips}
         <ComposerStickers stickers={pendingStickers} onRemove={(id) => setPendingStickers((current) => current.filter((item) => item.id !== id))} />
         <input

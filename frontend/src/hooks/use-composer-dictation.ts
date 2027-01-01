@@ -119,6 +119,8 @@ export function useComposerDictation({
         }
         return (
           (provider.provider_type === "qwen" ||
+            provider.provider_type === "dashscope_native" ||
+            provider.provider_type === "openai_responses" ||
             provider.provider_type === "qwen_image_search" ||
             provider.provider_type === "openai_compatible_chat") &&
           isDashscopeProvider(provider)

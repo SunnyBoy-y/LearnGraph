@@ -27,6 +27,29 @@ function setup(initialHeight = 2000) {
   return { hook, scroller, content, flush, grow: (amount: number) => { height += amount } }
 }
 describe('learner-controlled streaming viewport', () => {
+  it('keeps an expanded summary in place without announcing it as a new answer', () => {
+    const { hook, scroller, content, flush, grow } = setup()
+    const trigger = document.createElement('button')
+    content.append(trigger)
+    trigger.getBoundingClientRect = () => ({ top: 1690 - scroller.scrollTop } as DOMRect)
+    act(() => hook.result.current.returnToLatest())
+    grow(248)
+    act(() => {
+      hook.result.current.notifyInlineExpansion(trigger)
+      hook.result.current.notifyLayoutChanged()
+    })
+    flush()
+    expect(scroller.scrollTop).toBe(1600)
+    expect(hook.result.current.mode).toBe('MANUAL_READING')
+    expect(hook.result.current.hasNewContent).toBe(false)
+    expect(hook.result.current.isAtBottom).toBe(false)
+    grow(100)
+    act(() => hook.result.current.notifyLayoutChanged())
+    flush()
+    expect(hook.result.current.hasNewContent).toBe(true)
+    expect(scroller.scrollTop).toBe(1600)
+  })
+
   it.each([28, 460])('keeps the question at its send position from thinking through follow-ups (offset %s)', (offset) => {
     const { hook, scroller, content, flush, grow } = setup(600)
     const question = document.createElement('div')

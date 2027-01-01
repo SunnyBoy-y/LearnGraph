@@ -70,7 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    if (!session?.workspaceId) {
+    if (!session?.workspaceId || session.mustChangePassword) {
       setWorkspaceName("");
       setPermissionScope(null);
       return;
@@ -92,7 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [session?.workspaceId, session?.accessToken]);
+  }, [session?.workspaceId, session?.accessToken, session?.mustChangePassword]);
 
   useEffect(() => {
     if (!session?.accessToken) return;
@@ -106,8 +106,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       void getCurrentUser()
         .then((user) => {
           if (cancelled || authStore.getAccessToken() !== session.accessToken) return;
-          setAdminScope({ token: session.accessToken, isAdmin: user.is_system_admin });
-          void listWorkspaces().then((workspaces) => {
+          const mustChangePassword = nativeDesktop ? false : user.must_change_password;
+          setAdminScope({ token: session.accessToken, isAdmin: !mustChangePassword && user.is_system_admin });
+          if (!mustChangePassword) void listWorkspaces().then((workspaces) => {
             if (cancelled || authStore.getWorkspaceId() !== session.workspaceId) return;
             const permissions = workspaces.find((item) => item.id === session.workspaceId)?.effective_permissions ?? [];
             setPermissionScope((current) => {
@@ -115,7 +116,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return { token: session.accessToken, workspaceId: session.workspaceId, permissions };
             });
           }).catch(() => { if (!cancelled) setPermissionScope(null); });
-          const mustChangePassword = nativeDesktop ? false : user.must_change_password;
           authStore.setMustChangePassword(mustChangePassword);
           const profile = { id: user.id, display_name: user.display_name, avatar_url: user.avatar_url ?? null };
           const applyProfile = profileVersion === profileVersionRef.current;
@@ -151,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('focus', checkSession);
       document.removeEventListener('visibilitychange', checkSession);
     };
-  }, [session?.accessToken, session?.workspaceId, nativeDesktop]);
+  }, [session?.accessToken, session?.workspaceId, session?.mustChangePassword, nativeDesktop]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

@@ -1,6 +1,6 @@
 import '@/test/inactive-acp';
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,6 +14,7 @@ import type {
   MessageListPage,
   MessageSnapshot,
   Session,
+  SessionCompaction,
   SessionMessageStreamData,
 } from "@/types/sessions";
 import { ChatCanvasPage } from "./chat-pages";
@@ -52,6 +53,8 @@ function makePage(items: Message[]): MessageListPage {
 
 function setupMultiDevice(options: {
   sessionId: string;
+  hideUsage?: boolean;
+  compaction?: () => SessionCompaction | null;
   onMessagesGet: (callCount: number) => MessageListPage;
   onSnapshotGet: (callCount: number) => MessageSnapshot;
   onEventsGet: (
@@ -83,6 +86,7 @@ function setupMultiDevice(options: {
     ],
   };
   const settings = [
+    { key: "chat.context_usage", value: { enabled: !options.hideUsage } },
     { key: "chat.suggested_prompts", value: { enabled: false } },
     { key: "chat.default_response_mode", value: { response_mode: "fast" } },
   ];
@@ -104,6 +108,12 @@ function setupMultiDevice(options: {
     if (path === "/settings") return settings;
     if (path === "/sandbox/agent/readiness") return { available: true };
     if (path === `/sessions/${options.sessionId}`) return session;
+    if (path.endsWith("/context-summary")) return options.compaction?.() ?? null;
+    if (path.endsWith("/context-usage")) return {
+      session_id: session.id, compaction: options.compaction?.() ?? null,
+      estimated_tokens: 4000, input_budget_tokens: 100000, compaction_threshold_tokens: 90000,
+      remaining_tokens: 86000, used_ratio: 0.04, context_window_tokens: 100000, compaction_ratio: 0.9, message_count: 4,
+    };
     if (path.endsWith("/events")) {
       eventsCalls += 1;
       const afterEventId =
@@ -213,8 +223,16 @@ describe("multi-device passive session sync", () => {
 
     const { getCounts, queryClient } = setupMultiDevice({
       sessionId,
+      compaction: () => finished ? {
+        id: 'summary-a0', session_id: sessionId, last_message_id: 'a0',
+        turn_count: 1, message_count: 2, summary: 'Earlier constraints',
+      } : null,
       onMessagesGet: () =>
-        makePage([userMsg, finished ? completedMsg : inFlightMsg]),
+        makePage([
+          { ...userMsg, id: 'u0', content: 'Earlier question' },
+          { ...completedMsg, id: 'a0', parent_message_id: 'u0', content: 'Earlier answer', parts: [] },
+          userMsg, finished ? completedMsg : inFlightMsg,
+        ]),
       onSnapshotGet: (call) => {
         if (call === 1) {
           return {
@@ -318,12 +336,65 @@ describe("multi-device passive session sync", () => {
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey).filter(
       (key) => key?.[2] === "context-usage",
     )).toEqual([workspaceQueryKey(workspaceId, "context-usage", sessionId)]);
+    const divider = (await screen.findByText('上下文已压缩')).closest('.context-summary-divider')!;
+    expect(divider.previousElementSibling).toHaveAttribute('data-message-mount-id', 'a0');
+    expect(divider.nextElementSibling).toHaveAttribute('data-message-mount-id', 'u1');
+    expect(vi.mocked(apiClient.get).mock.calls.some(([path]) => path.endsWith('/context-summary'))).toBe(false);
 
     // Wait a tick to ensure completion does not re-trigger another resume loop
     await new Promise((r) => setTimeout(r, 100));
     expect(getCounts().eventsCalls).toBe(1);
     expect(screen.queryByText("正在续接生成任务")).not.toBeInTheDocument();
   }, 15_000);
+
+  it('anchors only the verified summary after paging, independent of the statistics setting', async () => {
+    const sessionId = 'sync-session-1';
+    const message: Message = {
+      id: 'recent', session_id: sessionId, workspace_id: workspaceId, parent_message_id: null,
+      role: 'user', version: 1, status: 'completed', content: 'Current question', parts: [],
+      provider_trace: {}, created_at: '2026-11-28T09:00:00Z',
+    };
+    let summary: SessionCompaction | null = {
+      id: 'original', session_id: sessionId, last_message_id: 'old', turn_count: 18, message_count: 37, summary: 'Old summary',
+    };
+    const { queryClient } = setupMultiDevice({
+      sessionId, hideUsage: true, compaction: () => summary,
+      onMessagesGet: () => makePage([message]),
+      onSnapshotGet: () => { throw new Error('unexpected snapshot') }, onEventsGet: () => [],
+    });
+    await screen.findByText('Current question', { selector: '[data-message-mount-id="recent"] span' });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(`/sessions/${sessionId}/context-summary`, expect.anything()));
+    expect(screen.queryByText('上下文已压缩')).not.toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(workspaceQueryKey(workspaceId, 'messages', sessionId), [
+        { ...message, id: 'old', content: 'Earlier question' }, message,
+      ]);
+    });
+    fireEvent.click(await screen.findByText('18 轮对话'));
+    expect(screen.getByText('Old summary')).toBeVisible();
+    const refresh = async () => {
+      await act(async () => { await queryClient.invalidateQueries({queryKey: workspaceQueryKey(workspaceId, 'context-usage', sessionId)}) });
+    };
+    summary = { ...summary, id: 'updated', summary: 'New summary', turn_count: 19, last_message_id: 'recent' };
+    await refresh();
+    const latest = await screen.findByText('19 轮对话');
+    expect(latest.closest('button')).toHaveAttribute('aria-expanded', 'false');
+    expect(latest.closest('.context-summary-divider')?.previousElementSibling).toHaveAttribute('data-message-mount-id', 'recent');
+    expect(screen.queryByText('Old summary')).not.toBeInTheDocument();
+    summary = { ...summary, session_id: 'other-session' };
+    await refresh();
+    await waitFor(() => expect(screen.queryByText('上下文已压缩')).not.toBeInTheDocument());
+    summary = { ...summary, session_id: sessionId };
+    await refresh();
+    expect(await screen.findByText('19 轮对话')).toBeVisible();
+    summary = null;
+    act(() => {
+      queryClient.setQueryData(workspaceQueryKey(workspaceId, 'messages', sessionId), [
+        { ...message, id: 'old', content: 'Edited question', version: 2 }, message,
+      ]);
+    });
+    await waitFor(() => expect(screen.queryByText('上下文已压缩')).not.toBeInTheDocument());
+  });
 
   it("shows reconnect notice only on real network error and clears on recovery", async () => {
     const sessionId = "sync-session-2";

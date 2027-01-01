@@ -1,24 +1,37 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Camera, FolderOpen, Image, X } from 'lucide-react';
+import { ComposerSheetBody } from '@/components/chat/composer-sheet-body';
 import {
   PromptInputActionMenu,
   PromptInputActionMenuContent,
   PromptInputActionMenuTrigger,
+  PromptInputActionMenuItem,
+  PromptInputImagePicker,
 } from "@/components/ai-elements/prompt-input";
 
 const viewportPadding = 8;
 const triggerGap = 4;
 const menuHeightLimit = 470;
 
-export function ComposerActionMenu({ children, disabledHint }: { children: ReactNode; disabledHint?: string }) {
+export function ComposerActionMenu({ children, disabledHint, phone, onPhoto, onAttach, attachmentDisabled }: {
+  children: ReactNode;
+  disabledHint?: string;
+  phone?: boolean;
+  onPhoto?: () => void;
+  onAttach?: () => void;
+  attachmentDisabled?: boolean;
+}) {
   useUiLocale();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const album = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [space, setSpace] = useState({ above: 0, below: 0 });
 
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
-    if (!open || !trigger) return;
+    if (!open || !trigger || phone) return;
 
     const viewport = window.visualViewport;
     const update = () => {
@@ -43,30 +56,63 @@ export function ComposerActionMenu({ children, disabledHint }: { children: React
       viewport?.removeEventListener("resize", update);
       viewport?.removeEventListener("scroll", update);
     };
-  }, [open]);
+  }, [open, phone]);
 
   return (
     <PromptInputActionMenu onOpenChange={setOpen} open={open && !disabledHint}>
+      {phone && <>
+        {!onPhoto && <PromptInputImagePicker ref={camera} camera />}
+        <PromptInputImagePicker ref={album} />
+      </>}
       <PromptInputActionMenuTrigger
         aria-label={translateUi("打开对话功能菜单", "Open conversation actions")}
         className="chat-composer__add"
         ref={triggerRef}
+        // A bottom sheet covers its trigger. Opening on pointerdown would let
+        // the same touch release select the item now underneath the finger.
+        onPointerDown={phone ? event => event.preventDefault() : undefined}
+        onClick={phone ? () => setOpen(true) : undefined}
         disabled={Boolean(disabledHint)}
         title={disabledHint}
         style={disabledHint ? { pointerEvents: "auto" } : undefined}
-        tooltip={disabledHint ?? translateUi("打开功能菜单", "Open actions")}
+        tooltip={phone ? undefined : disabledHint ?? translateUi("打开功能菜单", "Open actions")}
       />
       <PromptInputActionMenuContent
-        className="chat-plus-menu"
+        className={phone ? 'chat-plus-menu composer-sheet' : 'chat-plus-menu'}
+        onPointerDownOutside={phone ? event => {
+          const backdrop = event.target;
+          if (!(backdrop instanceof HTMLElement) || !backdrop.hasAttribute('data-radix-popper-content-wrapper')) return;
+          // Keep the backdrop mounted through pointerup so the synthetic touch
+          // click cannot land on the underlying model picker or navigation.
+          event.preventDefault();
+          backdrop.addEventListener('click', () => setOpen(false), { once: true });
+        } : undefined}
         collisionPadding={viewportPadding}
         side={space.above >= Math.min(menuHeightLimit, space.below) ? "top" : "bottom"}
         sideOffset={triggerGap}
-        style={{
+        style={phone ? undefined : {
           "--chat-plus-menu-above": `${Math.min(menuHeightLimit, space.above)}px`,
           "--chat-plus-menu-below": `${Math.min(menuHeightLimit, space.below)}px`,
         } as CSSProperties}
       >
-        {children}
+        {phone ? <ComposerSheetBody onDismiss={() => setOpen(false)}>
+          <div className="composer-picker__header">
+            <strong>{translateUi('添加', 'Add')}</strong>
+            <PromptInputActionMenuItem aria-label={translateUi('关闭', 'Close')}><X /></PromptInputActionMenuItem>
+          </div>
+          <div className="composer-media">
+            <PromptInputActionMenuItem disabled={attachmentDisabled} onSelect={onPhoto ?? (() => camera.current?.click())}>
+              <Camera />{translateUi('拍照', 'Camera')}
+            </PromptInputActionMenuItem>
+            <PromptInputActionMenuItem disabled={attachmentDisabled} onSelect={() => album.current?.click()}>
+              <Image />{translateUi('相册', 'Photos')}
+            </PromptInputActionMenuItem>
+            <PromptInputActionMenuItem disabled={attachmentDisabled} onSelect={onAttach}>
+              <FolderOpen />{translateUi('文件', 'Files')}
+            </PromptInputActionMenuItem>
+          </div>
+          {children}
+        </ComposerSheetBody> : children}
       </PromptInputActionMenuContent>
     </PromptInputActionMenu>
   );

@@ -762,7 +762,7 @@ function TechnicalDetailDialog({
             <pre className="max-h-[42vh] overflow-auto whitespace-pre-wrap rounded-xl border p-4 font-mono text-xs leading-6">
               {memory.data.content ?? '正文不可用'}
             </pre>
-            <MemoryGovernancePanel memory={memory.data} />
+            <MemoryGovernancePanel key={memory.data.id} memory={memory.data} workspaceId={workspaceId} onForgotten={onClose} />
           </div>
         ) : null}
       </DialogContent>

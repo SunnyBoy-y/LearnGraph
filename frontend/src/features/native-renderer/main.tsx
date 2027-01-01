@@ -6,7 +6,7 @@ import { MotionConfig } from 'motion/react'
 import { toast } from '@/lib/notifications'
 import { AppToaster } from '@/components/shared/app-toaster'
 import { authStore } from '@/api/auth-store'
-import { confirmGraphChangeSet, rejectGraphChangeSet, undoGraphChangeSet } from '@/api/sessions'
+import { confirmGraphChangeSet, redoGraphChangeSet, rejectGraphChangeSet, undoGraphChangeSet } from '@/api/sessions'
 import { AnswerParts } from '@/components/chat/answer-parts'
 import { ChatStreamPartRenderer } from '@/components/chat/chat-stream-part-renderer'
 import { StreamStatsBadge } from '@/components/chat/stream-stats-badge'
@@ -113,10 +113,13 @@ class RendererBoundary extends Component<{ children: ReactNode }, { error: strin
 }
 
 function patchGraph(result: GraphReviewResult) {
+  void client.invalidateQueries({queryKey: ['workspace', payload.workspaceId, 'graph-review', payload.sessionId, result.id]})
+  void client.invalidateQueries({queryKey: ['workspace', payload.workspaceId, 'node-relations']})
   const replace = (parts: MessagePart[]) => parts.map(part => {
     const props = part.data?.props as Record<string, unknown> | undefined
     if (part.type !== 'component' || part.data?.component_type !== 'graph_update_proposal' || props?.proposal_id !== result.id) return part
-    return { ...part, data: { ...part.data, allowed_events: result.status === 'confirmed' ? ['undo'] : [], props: { ...props, graph_id: result.graph_id, status: result.status, confirmed_revision: result.confirmed_revision, confirmation_required: false, can_undo: result.status === 'confirmed', rejection_reason: result.rejection_reason } } }
+    const allowed = result.status === 'confirmed' ? ['undo'] : result.status === 'undone' && props.mode === 'update' ? ['redo'] : []
+    return { ...part, data: { ...part.data, allowed_events: allowed, props: { ...props, graph_id: result.graph_id, status: result.status, confirmed_revision: result.confirmed_revision, confirmation_required: false, can_undo: result.status === 'confirmed', rejection_reason: result.rejection_reason } } }
   })
   publish({ ...payload, parts: replace(payload.parts), siblingParts: replace(payload.siblingParts) })
 }
@@ -148,12 +151,16 @@ function NativeRenderer() {
     try {
       await dispatchRendererAction(action, {
         sessionId: () => payload.sessionId, send,
-        reviewGraph: async (sessionId, proposalId, decision, rejectionReason) => {
+        reviewGraph: async (sessionId, proposalId, decision, rejectionReason, version, revision) => {
           if (!window.LearnGraphRenderer) {
             record('graph-review', { sessionId, proposalId, decision, reason: rejectionReason })
-            return { id: proposalId, status: decision === 'confirm' ? 'confirmed' : decision === 'undo' ? 'undone' : 'rejected', graph_id: null, confirmed_revision: 1, rejection_reason: rejectionReason }
+            return { id: proposalId, status: decision === 'confirm' || decision === 'redo' ? 'confirmed' : decision === 'undo' ? 'undone' : 'rejected', graph_id: null, confirmed_revision: 1, rejection_reason: rejectionReason }
           }
-          return decision === 'confirm' ? confirmGraphChangeSet(sessionId, proposalId) : decision === 'undo' ? undoGraphChangeSet(sessionId, proposalId) : rejectGraphChangeSet(sessionId, proposalId, rejectionReason)
+          if (decision === 'redo') {
+            if (revision == null) throw new Error('请重新读取图谱后重做。')
+            return redoGraphChangeSet(sessionId, proposalId, revision)
+          }
+          return decision === 'confirm' ? confirmGraphChangeSet(sessionId, proposalId, version) : decision === 'undo' ? undoGraphChangeSet(sessionId, proposalId, revision) : rejectGraphChangeSet(sessionId, proposalId, rejectionReason, version)
         },
         rejectReason: proposalId => new Promise(resolve => { rejectResolver.current = resolve; setReason(''); setRejectId(proposalId) }),
         graphResolved: patchGraph, refresh,

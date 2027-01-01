@@ -25,12 +25,6 @@ export interface ManagedAuthSession {
   current: boolean;
 }
 
-export interface Permission {
-  id: string;
-  key: string;
-  description: string;
-}
-
 export interface ManagedUser {
   id: string;
   tenant_id: string;
@@ -43,39 +37,11 @@ export interface ManagedUser {
   created_at: IsoDateTime;
 }
 
-export interface Organization {
-  id: string;
-  tenant_id: string;
-  name: string;
-  owner_user_id: string;
-  status: string;
-  created_at: IsoDateTime;
-}
-
-export interface Role {
-  id: string;
-  tenant_id: string;
-  organization_id: string;
-  name: string;
-  description: string;
-  is_system: boolean;
-  permission_keys: string[];
-  created_at: IsoDateTime;
-}
-
-export interface Membership {
-  id: string;
-  tenant_id: string;
-  organization_id: string;
-  user_id: string;
-  username: string;
-  display_name: string;
-  role_id: string;
-  role_name: string;
-  status: string;
-  joined_at: IsoDateTime | null;
-  revoked_at: IsoDateTime | null;
-  created_at: IsoDateTime;
+export interface ManagedUserDetail extends ManagedUser {
+  last_login_at: IsoDateTime | null;
+  active_session_count: number;
+  file_count: number;
+  file_bytes: number;
 }
 
 export interface ComponentManifest {

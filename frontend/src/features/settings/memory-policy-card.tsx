@@ -62,7 +62,7 @@ export function MemoryPolicyCard({
   const key = workspaceQueryKey(workspaceId, "memory-policy", sessionId);
   const policy = useQuery({
     queryKey: key,
-    queryFn: () => getMemoryPolicy(sessionId),
+    queryFn: () => getMemoryPolicy(sessionId, { headers: { "X-Workspace-ID": workspaceId } }),
     refetchOnMount: "always",
     refetchOnWindowFocus: "always",
   });
@@ -78,9 +78,11 @@ export function MemoryPolicyCard({
 
   const save = useMutation({
     mutationFn: (patch: MemoryPolicyUpdateRequest) =>
-      updateMemoryPolicy(patch, { headers: { "X-Workspace-ID": workspaceId } }),
+      updateMemoryPolicy(policy.data?.policy_version === undefined ? patch : { ...patch, policy_version: policy.data.policy_version }, { headers: { "X-Workspace-ID": workspaceId } }),
+    onError: () => client.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "memory-policy") }),
     onSuccess: async (result) => {
-      if (result.session_id === sessionId) client.setQueryData<MemoryPolicy>(key, result);
+      if (result.workspace_id !== workspaceId) return;
+      if (result.session_id === sessionId) client.setQueryData<MemoryPolicy>(key, previous => (previous?.policy_version ?? 0) > (result.policy_version ?? 0) ? previous : result);
       setDraft({});
       setSavedNotice(true);
       await Promise.all([

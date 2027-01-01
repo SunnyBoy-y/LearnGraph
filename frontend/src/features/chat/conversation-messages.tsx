@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale, getLocale as uiLocale } from '@/lib/i18n';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { lookupStreamStats, markTurn } from './stream-stats';
+import { hasBodyText, lookupStreamStats, markTurn, streamStatsKey } from './stream-stats';
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
@@ -44,6 +44,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import {
   groupPartsForDisplay,
+  isPlanNarrationPart,
   isReasoningTextPart,
   orderedMessageParts,
   thinkingDurationSeconds,
@@ -619,11 +620,14 @@ function AssistantMessageInner({
     }
   }, [message.id, uiLocale()]);
 
+  const statsKey = streamStatsKey(shown.id, shown.version);
   useLayoutEffect(() => {
-    const marks = lookupStreamStats(message.id)?.timing?.marks;
+    const marks = lookupStreamStats(statsKey)?.timing?.marks;
     if (marks?.text !== undefined && marks.commit === undefined && !selectedVersionId &&
-        shown.parts.some(part => part.type === 'text' && part.content)) markTurn(message.id, 'commit');
-  }, [message.id, selectedVersionId, shown.parts]);
+        shown.parts.some(part => part.type === 'text' && !isPlanNarrationPart(part) && hasBodyText(part.content ?? undefined))) {
+      markTurn(statsKey, 'commit');
+    }
+  }, [statsKey, selectedVersionId, shown.parts]);
 
   const shortMessageId =
     message.id.length > 14
@@ -753,7 +757,7 @@ function AssistantMessageInner({
         // showing a pre-first-token indicator for text already on screen.
         isVoiceTrace(shown.provider_trace) ? null : (
           <StreamStatsBadge
-            messageId={message.id}
+            messageId={statsKey}
             showCompleted={false}
             status={shown.status}
             providerTrace={shown.provider_trace}
@@ -776,7 +780,7 @@ function AssistantMessageInner({
         )}
         {isVoiceTrace(shown.provider_trace) ? null : (
           <StreamStatsAction
-            messageId={shown.id}
+            messageId={statsKey}
             status={shown.status}
             providerTrace={shown.provider_trace}
           />

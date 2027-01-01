@@ -8,11 +8,8 @@ import type {
   CurrentUser,
   ManagedAuthSession,
   ManagedUser,
+  ManagedUserDetail,
   McpTransportCapability,
-  Membership,
-  Organization,
-  Permission,
-  Role,
   SandboxAgentReadiness,
   SandboxBootstrapPolicy,
   SandboxBootstrapSource,
@@ -52,12 +49,28 @@ export function revokeAuthSession(sessionId: string): Promise<{ status: string }
   );
 }
 
-export function listPermissions(): Promise<Permission[]> {
-  return apiClient.get<Permission[]>("/permissions", { workspace: false });
-}
-
 export function listManagedUsers(): Promise<ManagedUser[]> {
   return apiClient.get<ManagedUser[]>("/users", { workspace: false });
+}
+
+export function getManagedUser(userId: string): Promise<ManagedUserDetail> {
+  return apiClient.get<ManagedUserDetail>(`/users/${encodeURIComponent(userId)}`, { workspace: false });
+}
+
+export function resetManagedUserPassword(userId: string, currentPassword: string, temporaryPassword: string): Promise<ManagedUser> {
+  return apiClient.post<ManagedUser>(`/users/${encodeURIComponent(userId)}/reset-password`, {
+    current_password: currentPassword, new_password: temporaryPassword,
+  }, { workspace: false });
+}
+
+export function revokeManagedUserSessions(userId: string): Promise<ManagedUser> {
+  return apiClient.post<ManagedUser>(`/users/${encodeURIComponent(userId)}/revoke-sessions`, undefined, { workspace: false });
+}
+
+export function updateManagedUserAdmin(userId: string, isAdmin: boolean): Promise<ManagedUser> {
+  return apiClient.patch<ManagedUser, { is_system_admin: boolean }>(
+    `/users/${encodeURIComponent(userId)}/admin`, { is_system_admin: isAdmin }, { workspace: false },
+  );
 }
 
 export function createManagedUser(payload: {
@@ -79,79 +92,6 @@ export function updateManagedUserStatus(
   return apiClient.patch<ManagedUser, { status: "active" | "disabled" }>(
     `/users/${encodeURIComponent(userId)}/status`,
     { status },
-    { workspace: false },
-  );
-}
-
-export function listOrganizations(): Promise<Organization[]> {
-  return apiClient.get<Organization[]>("/organizations", { workspace: false });
-}
-
-export function createOrganization(payload: {
-  name: string;
-  workspace_name?: string;
-}): Promise<Organization> {
-  return apiClient.post<Organization, typeof payload>("/organizations", payload, {
-    workspace: false,
-  });
-}
-
-export function listRoles(organizationId: string): Promise<Role[]> {
-  return apiClient.get<Role[]>(
-    `/organizations/${encodeURIComponent(organizationId)}/roles`,
-    { workspace: false },
-  );
-}
-
-export function createRole(
-  organizationId: string,
-  payload: { name: string; description: string; permission_keys: string[] },
-): Promise<Role> {
-  return apiClient.post<Role, typeof payload>(
-    `/organizations/${encodeURIComponent(organizationId)}/roles`,
-    payload,
-    { workspace: false },
-  );
-}
-
-export function updateRole(
-  organizationId: string,
-  roleId: string,
-  payload: { description?: string; permission_keys?: string[] },
-): Promise<Role> {
-  return apiClient.patch<Role, typeof payload>(
-    `/organizations/${encodeURIComponent(organizationId)}/roles/${encodeURIComponent(roleId)}`,
-    payload,
-    { workspace: false },
-  );
-}
-
-export function listMemberships(organizationId: string): Promise<Membership[]> {
-  return apiClient.get<Membership[]>(
-    `/organizations/${encodeURIComponent(organizationId)}/memberships`,
-    { workspace: false },
-  );
-}
-
-export function addMembership(
-  organizationId: string,
-  payload: { user_id: string; role_id: string },
-): Promise<Membership> {
-  return apiClient.post<Membership, typeof payload>(
-    `/organizations/${encodeURIComponent(organizationId)}/memberships`,
-    payload,
-    { workspace: false },
-  );
-}
-
-export function updateMembership(
-  organizationId: string,
-  membershipId: string,
-  payload: { role_id?: string; status?: "active" | "revoked" },
-): Promise<Membership> {
-  return apiClient.patch<Membership, typeof payload>(
-    `/organizations/${encodeURIComponent(organizationId)}/memberships/${encodeURIComponent(membershipId)}`,
-    payload,
     { workspace: false },
   );
 }

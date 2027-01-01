@@ -3,7 +3,7 @@ import { authStore } from "@/api/auth-store";
 import { PageFrame, PageIntro, SectionHeading, Surface } from "@/components/shared/page-elements";
 import { useAuth } from "@/features/auth/auth-context-value";
 import { AccountDeletion, PasswordSecurity } from "./account-security";
-import { AccessManagementPage } from "./control-pages";
+import { SessionSecurity } from "./control-pages";
 import { ProfileEditor } from "./profile-editor";
 import { SettingsSection } from "./settings-primitives";
 function useAccountSettingsPage() {
@@ -35,5 +35,5 @@ export function AccountSettingsPage() {
               </div>
             </div>
           </div>
-        </Surface><PasswordSecurity username={accountUsername}/><AccessManagementPage section="security"/><SettingsSection title="危险操作" danger><AccountDeletion username={accountUsername}/></SettingsSection></PageFrame>);
+        </Surface><PasswordSecurity username={accountUsername}/><SessionSecurity/><SettingsSection title="危险操作" danger><AccountDeletion username={accountUsername}/></SettingsSection></PageFrame>);
 }

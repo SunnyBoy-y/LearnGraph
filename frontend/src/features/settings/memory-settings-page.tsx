@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/features/auth/auth-context-value";
+import { effectiveDream, newerPolicy } from '@/features/memory/memory-policy-state';
 import { MemorySettingsExportPanel } from "@/features/memory/components/memory-settings-export-panel";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import type {
@@ -133,14 +134,23 @@ const providerCatalog = useQuery({
   });
 const memoryPolicy = useQuery({
     queryKey: workspaceQueryKey(auth.workspaceId, "memory-policy"),
-    queryFn: () => getMemoryPolicy(),
+    queryFn: async () => {
+      const data = await getMemoryPolicy(undefined, requestOptions);
+      if (data.workspace_id !== auth.workspaceId) throw new Error('工作区已变更');
+      return newerPolicy(queryClient.getQueryData(workspaceQueryKey(auth.workspaceId, 'memory-policy')), data);
+    },
     staleTime: 30_000,
   });
 const savePolicy = useMutation({
     onMutate: () => auth.workspaceId,
-    mutationFn: (patch: MemoryPolicyUpdateRequest) => updateMemoryPolicy(patch, requestOptions),
-    onError: (error) => toast.error(error),
+    mutationFn: (patch: MemoryPolicyUpdateRequest) => updateMemoryPolicy({ ...patch, policy_version: memoryPolicy.data?.policy_version }, requestOptions),
+    onError: (error, _variables, workspaceId) => {
+      toast.error(error);
+      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, 'memory-policy') });
+    },
     onSuccess: async (_result, _variables, workspaceId) => {
+      if (_result.workspace_id !== workspaceId) return;
+      queryClient.setQueryData<typeof _result>(workspaceQueryKey(workspaceId!, 'memory-policy'), previous => newerPolicy(previous, _result));
       toast.success("记忆设置已保存");
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "memory-policy") });
       await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId!, "sessions") });
@@ -261,13 +271,18 @@ export function MemorySettingsPage() {
             onCheckedChange={(auto_commit) => saveMemoryEnhancement.mutate({ extraction: { auto_commit } })}
           />
         </SettingRow>
-        <SettingRow title="自动确认所有记忆" description="将记忆草稿和 AI 推测直接写入长期记忆。">
+        <SettingRow title="自动审核记忆" description="只保留有依据的内容，系统推测与本人陈述分开。">
           <Switch
-            aria-label="自动确认所有记忆"
+            aria-label="自动审核记忆"
             checked={memoryPolicy.data?.auto_confirm_all ?? true}
             disabled={!memoryPolicy.data?.workspace_enabled || memoryPolicy.isPending || savePolicy.isPending}
             onCheckedChange={(auto_confirm_all) => savePolicy.mutate({ auto_confirm_all })}
           />
+        </SettingRow>
+        <SettingRow title="自主复查（Dream）" description={effectiveDream(memoryPolicy.data) ? '空闲且预算允许时，复查旧判断和学习进展。' : '当前未运行'}>
+          <Switch aria-label="自主复查（Dream）" checked={memoryPolicy.data?.dream_enabled ?? true}
+            disabled={!memoryPolicy.data || savePolicy.isPending}
+            onCheckedChange={(dream_enabled) => savePolicy.mutate({ dream_enabled })} />
         </SettingRow>
         <SettingRow title="自动摘要长对话" description={`与记忆整理共用模型（当前：${extractionModelLabel}）。`}>
           <Switch

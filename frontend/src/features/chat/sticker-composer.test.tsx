@@ -11,6 +11,7 @@ import { deferred } from '@/test/async';
 import { renderWithProviders } from '@/test/render';
 import type { Session } from '@/types/sessions';
 import { ChatCanvasPage } from './chat-pages';
+import * as chatViewport from './chat-viewport';
 
 vi.mock('@/features/auth/auth-context-value', () => ({
   useAuth: () => ({ workspaceId: 'test-workspace', userId: 'owner', effectivePermissions: [] }),
@@ -82,6 +83,28 @@ beforeEach(() => {
 });
 
 describe('sticker message drafts', () => {
+  it('opens emoji directly from the phone input, restores focus and replaces only the selection', async () => {
+    vi.spyOn(chatViewport, 'usePhoneLayout').mockReturnValue(true);
+    setup();
+    await ready();
+    const input = screen.getByRole('combobox', { name: '输入消息' }) as HTMLTextAreaElement;
+    const trigger = within(input.form!).getByRole('button', { name: '选择表情包' });
+    fireEvent.click(trigger);
+    const sheet = screen.getByRole('dialog', { name: '表情与颜文字' });
+    const grip = within(sheet).getByRole('button', { name: '展开面板' });
+    fireEvent.click(grip);
+    expect(grip).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(grip, { key: 'Escape' });
+    await waitFor(() => expect(trigger).toHaveFocus());
+    fireEvent.change(input, { target: { value: '甲乙丙' } });
+    input.setSelectionRange(1, 2);
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: '插入小表情：开心' }));
+    expect(input).toHaveValue('甲😀丙');
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(apiClient.postSse).not.toHaveBeenCalled();
+  });
+
   it('inserts emoji and kaomoji at the selection and sends them as text', async () => {
     const view = setup();
     await ready();

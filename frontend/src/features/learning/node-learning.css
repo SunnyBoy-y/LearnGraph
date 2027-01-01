@@ -15,3 +15,18 @@
 
 /* 「生成模型」在内容准备弹窗里是纵向字段：标签、选择器、说明各占一行。 */
 .learning-settings-model{display:grid!important;gap:4px;align-items:start;width:100%}.learning-settings-model button{margin-top:0}.learning-settings-model .learning-muted{font-size:12px}
+
+.learning-activity { container-type:inline-size; padding:0; border:0; border-radius:0; min-width:0; overflow-wrap:anywhere }
+.learning-activity h2 { margin:0; font-size:18px }
+.learning-activity > p { font-size:14px; color:var(--muted-foreground); margin:8px 0 16px }
+.learning-activity ol { list-style:none; padding:0 }
+.lab-workbench { display:grid; grid-template-columns:minmax(0,1fr) minmax(252px,32%); gap:20px; align-items:start; margin:0 0 20px }
+.lab-workbench .learning-scene { display:block; margin:0; border-radius:8px; height:320px }
+.lab-meter { padding:16px 8px; border:1px solid var(--border); border-radius:8px }
+.lab-console [data-siu-part=root] { border:none; border-radius:0; padding:0; box-shadow:none; background:transparent; color:var(--foreground) }
+.lab-console [data-siu-part=body] { padding:0 }
+.lab-console [data-siu-part=header] { display:none }
+.lab-console [data-siu-part=button] { min-height:36px; white-space:normal; height:auto; overflow-wrap:anywhere }
+.lab-feedback { margin-top:12px; padding:8px 12px; font-size:13px; line-height:1.65; background:color-mix(in srgb,#0d9488 8%,transparent); border-left:3px solid #0d9488 }
+.lab-feedback[data-blocked=true] { background:color-mix(in srgb,#d97706 9%,transparent); border-color:#d97706 }
+@container (max-width: 670px) { .lab-workbench { grid-template-columns:minmax(0,1fr); gap:14px } }

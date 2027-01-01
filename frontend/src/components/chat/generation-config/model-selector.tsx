@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
-import { useMemo, useRef, useState } from "react";
-import { Image as ImageIcon, Search, Settings } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { Check, Image as ImageIcon, Search, Settings } from "lucide-react";
 
 import {
   DropdownMenuItem,
@@ -39,6 +39,9 @@ export interface ModelSelectorProps {
   /** Optional max-height class when rendered inline inside a parent menu. */
   listClassName?: string;
   className?: string;
+  /** In a sheet/popover the rows are regular controls, not Radix menu items. */
+  panel?: boolean;
+  searchRef?: Ref<HTMLInputElement>;
 }
 
 export function ModelSelector({
@@ -58,6 +61,8 @@ export function ModelSelector({
   onSearchChange,
   listClassName,
   className,
+  panel = false,
+  searchRef,
 }: ModelSelectorProps) {
   useUiLocale();
   const [internalSearch, setInternalSearch] = useState("");
@@ -83,6 +88,21 @@ export function ModelSelector({
     providerId && modelId ? modelChoiceValue(providerId, modelId) : "";
 
   const anyLoading = groups.some((group) => group.loading);
+  const Label = panel ? 'div' : DropdownMenuLabel;
+  const renderGroup = (children: ReactNode) => panel ? <div>{children}</div> : (
+    <DropdownMenuRadioGroup value={selectedValue} onValueChange={(value) => {
+      const choice = parseModelChoiceValue(value);
+      if (choice) onSelect(choice.providerId, choice.modelId);
+    }}>{children}</DropdownMenuRadioGroup>
+  );
+  const renderAction = (action: () => void, content: ReactNode, error = false) => {
+    const style = cn(CONFIG_MENU_ROW, error && 'text-destructive');
+    if (panel) return <button type="button" className={style} onClick={action}>{content}</button>;
+    return <DropdownMenuItem className={style} onSelect={event => {
+      if (error) event.preventDefault();
+      action();
+    }}>{content}</DropdownMenuItem>;
+  };
 
   return (
     <div
@@ -97,6 +117,7 @@ export function ModelSelector({
             className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
           />
           <Input
+            ref={searchRef}
             aria-label={searchLabel}
             className="model-selector__search h-8 pl-8 text-xs"
             placeholder={searchPlaceholder}
@@ -104,12 +125,15 @@ export function ModelSelector({
             onChange={(event) => setQuery(event.target.value)}
             onPointerDown={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (panel && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') return;
+              if (event.key === "ArrowDown" || (panel && event.key === 'Enter')) {
                 event.preventDefault();
                 const firstItem = listRef.current?.querySelector<HTMLElement>(
-                  '[role="menuitemradio"]:not([data-disabled])',
+                  '[role="menuitemradio"]:not([data-disabled]),button:enabled',
                 );
-                firstItem?.focus();
+                if (event.key === 'Enter') firstItem?.click();
+                else firstItem?.focus();
                 return;
               }
               if (event.key !== "Escape" && event.key !== "Tab") {
@@ -130,14 +154,7 @@ export function ModelSelector({
         data-slot="model-selector-list"
       >
         {filteredGroups.length > 0 ? (
-          <DropdownMenuRadioGroup
-            value={selectedValue}
-            onValueChange={(value) => {
-              const choice = parseModelChoiceValue(value);
-              if (choice) onSelect(choice.providerId, choice.modelId);
-            }}
-          >
-            {filteredGroups.map((group, groupIndex) => (
+          renderGroup(filteredGroups.map((group, groupIndex) => (
               <div
                 key={group.id}
                 className={
@@ -146,18 +163,13 @@ export function ModelSelector({
                     : undefined
                 }
               >
-                <DropdownMenuLabel className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-muted-foreground">
+                <Label className="px-2.5 pb-1 pt-1 text-[11px] font-medium text-muted-foreground">
                   {group.label}
-                </DropdownMenuLabel>
+                </Label>
                 {group.models.length > 0 ? (
-                  group.models.map((model) => (
-                    <DropdownMenuRadioItem
-                      key={`${group.id}:${model.id}`}
-                      value={modelChoiceValue(group.id, model.id)}
-                      disabled={model.remote === false}
-                      onSelect={keepOpenOnSelect ? keepMenuOpen : undefined}
-                      className={cn(CONFIG_MENU_ROW, "pr-8")}
-                    >
+                  group.models.map((model) => {
+                    const value = modelChoiceValue(group.id, model.id);
+                    const content = <>
                       <span className="min-w-0 flex-1 truncate">
                         {model.label ?? model.id}
                       </span>
@@ -171,8 +183,18 @@ export function ModelSelector({
                           <ImageIcon aria-hidden="true" className="size-3.5" />
                         </span>
                       ) : null}
-                    </DropdownMenuRadioItem>
-                  ))
+                    </>;
+                    if (panel) return (
+                      <button type="button" key={value} disabled={model.remote === false}
+                        aria-pressed={selectedValue === value} onClick={() => onSelect(group.id, model.id)}>
+                        {content}{selectedValue === value && <Check aria-hidden="true" />}
+                      </button>
+                    );
+                    return <DropdownMenuRadioItem key={value} value={value} disabled={model.remote === false}
+                      onSelect={keepOpenOnSelect ? keepMenuOpen : undefined} className={cn(CONFIG_MENU_ROW, "pr-8")}>
+                      {content}
+                    </DropdownMenuRadioItem>;
+                  })
                 ) : (
                   <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
                     {group.loading
@@ -183,8 +205,7 @@ export function ModelSelector({
                   </p>
                 )}
               </div>
-            ))}
-          </DropdownMenuRadioGroup>
+            )))
         ) : (
           <p className="px-2.5 py-3 text-center text-xs text-muted-foreground">
             {trimmedQuery
@@ -204,27 +225,12 @@ export function ModelSelector({
           className="shrink-0 pt-1"
           data-slot="model-selector-footer"
         >
-          <DropdownMenuSeparator className="mx-1 mb-1 mt-0" />
-          {modelError && onRefreshModels ? (
-            <DropdownMenuItem
-              className={cn(CONFIG_MENU_ROW, "text-destructive")}
-              onSelect={(event) => {
-                event.preventDefault();
-                onRefreshModels();
-              }}
-            >
-              {translateUi("模型载入失败，点击重新载入", "Models failed to load. Click to reload")}
-            </DropdownMenuItem>
-          ) : null}
-          {onManageModels ? (
-            <DropdownMenuItem
-              className={CONFIG_MENU_ROW}
-              onSelect={onManageModels}
-            >
-              <Settings aria-hidden="true" className="size-4" />
-              <span>{manageLabel}</span>
-            </DropdownMenuItem>
-          ) : null}
+          {!panel && <DropdownMenuSeparator className="mx-1 mb-1 mt-0" />}
+          {modelError && onRefreshModels && renderAction(onRefreshModels,
+            translateUi("模型载入失败，点击重新载入", "Models failed to load. Click to reload"), true)}
+          {onManageModels && renderAction(onManageModels, <>
+            <Settings aria-hidden="true" className="size-4" /><span>{manageLabel}</span>
+          </>)}
         </div>
       ) : null}
     </div>

@@ -4,6 +4,11 @@ import { previewContextMenuShim } from "./preview-context-menu-bridge";
 import { resolveRuntimeLibsOrigin, runtimeImportMapInlineTag } from "./runtime-libs";
 import { subappClientInlineTag } from "./subapp-client-shim";
 
+export function offlinePreviewCsp(localOrigin = "") {
+  const scripts = localOrigin ? `script-src 'unsafe-inline' ${localOrigin}` : "script-src 'unsafe-inline'";
+  return `default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; ${scripts}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+}
+
 export const SANDBOXED_HTML_PREVIEW_CSP = [
   "default-src 'none'",
   "img-src data: blob: https: http:",
@@ -253,10 +258,7 @@ export function sandboxedHtmlPreviewDocument(
   const shimTag = scripts && options.runtimeShim ? sandboxRuntimeShimInlineTag() : "";
   const clientTag = scripts && options.subappClient ? subappClientInlineTag() : "";
   const localOrigin = enableRuntimeLibs ? resolveRuntimeLibsOrigin(options.runtimeLibsOrigin) : "";
-  const offlineScriptSrc = localOrigin ? `script-src 'unsafe-inline' ${localOrigin}` : "script-src 'unsafe-inline'";
-  let policy = options.offline
-    ? `default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data: blob:; style-src 'unsafe-inline'; ${offlineScriptSrc}; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`
-    : SANDBOXED_HTML_PREVIEW_CSP;
+  let policy = options.offline ? offlinePreviewCsp(localOrigin) : SANDBOXED_HTML_PREVIEW_CSP;
   if (!scripts) policy = policy.replace(/script-src[^;]*/u, "script-src 'none'");
   const base = autoMeasure ? DEFAULT_AUTO_SIZE_PREVIEW_STYLE : DEFAULT_PREVIEW_STYLE;
   const baseStyle = (options.transparentBackground ? base.replace("background:#fff", "background:transparent") : base)

@@ -50,6 +50,7 @@ import {
   sortProviderModels,
 } from "./provider-model-lists";
 import { deviceLogin, fuzzyMatchesModelId } from "./provider-options";
+import { changedService, modelProtocolError, modelProtocolNotice, modelProtocolOptions, modelProtocolUrl, ollamaProtocol, pastedModelEndpoint, savedModelProtocol } from "./model-protocols";
 import {
   stringifyExtraHeaders,
   isValidHttpUrl,
@@ -89,14 +90,14 @@ export function ModelCapabilitiesDialog({
   });
   const currentSpec = protocolCatalog.data?.find((item) => item.provider_type === provider.provider_type);
   const fixedLogin = deviceLogin(provider.provider_type);
-  const protocolOptions = (protocolCatalog.data ?? []).filter((item) =>
-    item.provider_type === provider.provider_type ||
-    (!fixedLogin && !deviceLogin(item.provider_type) && item.create_allowed && item.role === currentSpec?.role),
-  );
   // Per-model parameters open in a nested dialog.
   const [editModelId, setEditModelId] = useState<string | null>(null);
   const [baseUrl, setBaseUrl] = useState(provider.base_url ?? "");
-  const [protocolType, setProtocolType] = useState(provider.provider_type);
+  const [protocolType, setProtocolType] = useState(() => savedModelProtocol(provider));
+  const protocolOptions = currentSpec?.role === "model"
+    ? modelProtocolOptions(protocolCatalog.data ?? [], protocolType, provider.provider_type, baseUrl)
+    : (protocolCatalog.data ?? []).filter((item) => item.provider_type === provider.provider_type ||
+        (!fixedLogin && !deviceLogin(item.provider_type) && item.create_allowed && item.role === currentSpec?.role));
   const [headers, setHeaders] = useState(() => stringifyExtraHeaders(providerExtraHeaders(provider)));
   const [savedConnection] = useState(() => ({ baseUrl, protocolType, headers }));
   const [showAddModel, setShowAddModel] = useState(false);
@@ -262,17 +263,22 @@ export function ModelCapabilitiesDialog({
   const connectionPending = connectionDirty || secretDirty;
   const connectionUrl = baseUrl.trim();
   const selectedSpec = protocolOptions.find((item) => item.provider_type === protocolType);
+  const protocolChanged = protocolType !== savedConnection.protocolType;
+  const changingOrigin = protocolChanged && provider.secret_status === "active" && changedService(savedConnection.baseUrl, connectionUrl);
+  const needsKey = !secretDirty && (changingOrigin || (protocolChanged && provider.enabled && selectedSpec?.requires_secret && provider.secret_status !== "active"));
   const urlError = !connectionUrl && selectedSpec?.requires_base_url
     ? translateUi("请填写 Base URL", "Base URL required")
-    : connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl) : null;
-  const urlHint = urlError ? null : missingApiPathHint(connectionUrl);
+    : connectionUrl && !isValidHttpUrl(connectionUrl) ? invalidBaseUrlMessage(connectionUrl)
+    : currentSpec?.role === "model" && (protocolChanged || connectionUrl !== savedConnection.baseUrl.trim())
+      ? modelProtocolError(connectionUrl, protocolType, protocolCatalog.data ?? []) : null;
+  const urlHint = urlError || protocolType === "gemini_native" ? null : modelProtocolNotice(connectionUrl, protocolType) ?? missingApiPathHint(connectionUrl);
   const configuredHeaderCount = (() => {
     try { return Object.keys(parseExtraHeadersInput(savedConnection.headers)).length; }
     catch { return 0; }
   })();
 
   function saveAll() {
-    if (saving || !hasSaveableChanges || manualModelId.trim()) return;
+    if (saving || !hasSaveableChanges || manualModelId.trim() || needsKey) return;
     const changes: ProviderUpdateRequest = {};
     if (connectionDirty) {
       if (urlError) {
@@ -285,7 +291,11 @@ export function ModelCapabilitiesDialog({
         toast.error(error instanceof Error ? error : translateUi("请求头格式无效", "Invalid header format"));
         return;
       }
-      if (protocolType !== savedConnection.protocolType) changes.provider_type = protocolType;
+      if (protocolChanged) {
+        const format = ollamaProtocol(protocolCatalog.data ?? [], provider.provider_type, protocolType);
+        if (format) changes.model_protocol = format;
+        else changes.provider_type = protocolType;
+      }
       if (!fixedLogin) changes.base_url = connectionUrl || null;
     }
     if (secretDirty) changes.api_key = secret.trim();
@@ -614,11 +624,13 @@ export function ModelCapabilitiesDialog({
                   <h3 id="provider-connection-title" className="text-sm font-semibold">{translateUi("连接配置", "Connection settings")}</h3>
                 </div>
                 <div className="provider-config-field">
-                  <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">{translateUi("协议类型", "Protocol")}</Label>
+                  <Label className="whitespace-nowrap" htmlFor="provider-config-protocol">{fixedLogin ? translateUi("接入方式", "Connection method") : translateUi("协议类型", "Protocol")}</Label>
                   <Select disabled={saving || fixedLogin} onValueChange={(value) => {
                     const previous = selectedSpec?.default_base_url;
                     const next = protocolOptions.find((item) => item.provider_type === value);
-                    if (previous && next?.default_base_url && normalizedQuickEndpoint(baseUrl) === normalizedQuickEndpoint(previous)) {
+                    if (currentSpec?.role === "model") {
+                      setBaseUrl(modelProtocolUrl(baseUrl, value, protocolCatalog.data ?? []));
+                    } else if (previous && next?.default_base_url && normalizedQuickEndpoint(baseUrl) === normalizedQuickEndpoint(previous)) {
                       setBaseUrl(next.default_base_url);
                     }
                     setProtocolType(value);
@@ -634,7 +646,16 @@ export function ModelCapabilitiesDialog({
                 <div className="provider-config-field">
                   <Label className="whitespace-nowrap" htmlFor="provider-config-url">Base URL</Label>
                   <div className="min-w-0">
-                    <Input id="provider-config-url" className="h-9" disabled={saving || fixedLogin} aria-invalid={Boolean(urlError)} aria-describedby={urlError || urlHint ? "provider-config-url-note" : undefined} onChange={(event) => setBaseUrl(event.target.value)} value={fixedLogin ? currentSpec?.default_base_url ?? baseUrl : baseUrl} />
+                    <Input id="provider-config-url" className="h-9" disabled={saving || fixedLogin} aria-invalid={Boolean(urlError)} aria-describedby={urlError || urlHint ? "provider-config-url-note" : undefined} onChange={(event) => setBaseUrl(event.target.value)} value={fixedLogin ? currentSpec?.default_base_url ?? baseUrl : baseUrl}
+                      onPaste={(event) => {
+                        const input = event.currentTarget;
+                        if (currentSpec?.role !== "model" || input.selectionStart !== 0 || input.selectionEnd !== input.value.length) return;
+                        const endpoint = pastedModelEndpoint(event.clipboardData.getData("text"), protocolOptions, protocolCatalog.data);
+                        if (!endpoint) return;
+                        event.preventDefault();
+                        setBaseUrl(endpoint.baseUrl);
+                        setProtocolType(endpoint.type);
+                      }} />
                     {urlError || urlHint ? (
                       <p id="provider-config-url-note" className={`mt-1 text-xs ${urlError ? "text-destructive" : "text-amber-700 dark:text-amber-400"}`} role={urlError ? "alert" : "note"}>{urlError || urlHint}</p>
                     ) : null}
@@ -642,8 +663,11 @@ export function ModelCapabilitiesDialog({
                 </div>
                 <div className="provider-config-field">
                   <Label htmlFor="provider-config-secret">Secret</Label>
-                  <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} onChange={(event) => setSecret(event.target.value)} placeholder={translateUi("输入新 Secret", "Enter new secret")} type="password" value={secret} />
+                  <Input id="provider-config-secret" autoComplete="new-password" className="h-9 min-w-0" disabled={saving} aria-invalid={Boolean(needsKey)} onChange={(event) => setSecret(event.target.value)} placeholder={translateUi("输入新 Secret", "Enter new secret")} type="password" value={secret} />
                 </div>
+                {needsKey && <p className="text-xs text-destructive" role="alert">{changingOrigin
+                  ? translateUi("服务地址和协议均已更改，请重新填写 API Key。", "Enter a new API key for this service and protocol.")
+                  : translateUi("切换后需要 API Key，原连接尚未保存密钥。", "The new protocol needs an API key. This connection has no saved key.")}</p>}
                 <Collapsible>
                   <CollapsibleTrigger className="group flex min-h-9 w-full flex-wrap items-center gap-x-2 rounded-md px-1 py-1 text-left text-sm hover:bg-muted" type="button">
                     <ChevronRight className="size-4 shrink-0 group-data-[state=open]:rotate-90" />
@@ -689,7 +713,7 @@ export function ModelCapabilitiesDialog({
           <DialogFooter className="mx-0 mb-0 shrink-0 rounded-none rounded-b-2xl px-5 py-4">
             <Button disabled={saving} onClick={requestClose} type="button" variant="outline">{translateUi("关闭", "Close")}</Button>
             <Button
-              disabled={saving || !hasSaveableChanges || Boolean(manualModelId.trim()) || Boolean(connectionDirty && urlError)}
+              disabled={saving || !hasSaveableChanges || Boolean(manualModelId.trim()) || Boolean(connectionDirty && urlError) || Boolean(needsKey)}
               onClick={saveAll}
               type="button"
             >

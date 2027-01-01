@@ -88,11 +88,7 @@ export function LoginPage() {
     try {
       const result = await login(username, password);
       if (result.mustChangePassword) {
-        // The dedicated page survives refresh and asks for the current
-        // password again if this in-memory value is lost.
-        navigate("/auth/change-password", {
-          state: { currentPassword: password },
-        });
+        navigate("/auth/change-password", { replace: true });
         return;
       }
       navigate(returnToAfterLogin(result.workspaceId), { replace: true });

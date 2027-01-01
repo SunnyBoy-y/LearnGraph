@@ -78,6 +78,7 @@
   backdrop-filter: none;
 }
 .document-learning-chat-dock__inner { display: flex; height: 100%; min-height: 0; flex-direction: column; }
+.document-learning-main ::highlight(learning-source) { background-color: rgb(250 204 21 / 42%); }
 .document-learning-chat-dock__chat { min-height: 0; flex: 1; }
 
 .document-learning-image { flex: 1; min-height: 20rem; }

@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n';
 import { type ReactNode } from "react";
-import { FilePlus2, GitBranch, ImageIcon, Camera, Network, Search, Sparkles, Target } from "lucide-react";
+import { FilePlus2, GitBranch, Globe, ImageIcon, Camera, Network, Sparkles, Target } from "lucide-react";
 import { isNativeApp } from "@/lib/native-bridge";
 import { useHorizontalDragScroll } from "./chat-viewport";
 
@@ -121,7 +121,7 @@ export function ConversationQuickActions({
   practiceDisabled: boolean;
   searchActive: boolean;
   searchDisabled: boolean;
-  /** 仅 APK：现场拍照并作为附件（与「资料」同层按钮） */
+  /** Native handoff still targets the photo button while the + menu is closed. */
   onPhoto?: () => void;
 }) {
   useUiLocale();
@@ -163,8 +163,8 @@ export function ConversationQuickActions({
     },
     {
       key: "search",
-      label: searchActive ? translateUi("联网中", "Searching") : translateUi("联网", "Web search"),
-      icon: <Search aria-hidden="true" />,
+      label: searchActive ? translateUi("联网已开", "Web on") : translateUi("联网", "Web search"),
+      icon: <Globe aria-hidden="true" />,
       title: searchActive
         ? translateUi("关闭本轮联网搜索", "Disable web search for this turn")
         : searchDisabled
@@ -219,6 +219,7 @@ export function ConversationQuickActions({
             aria-label={capability.ariaLabel ?? capability.label}
             aria-pressed={capability.pressed}
             className="chat-workbench-toolbar__action"
+            hidden={capability.key === 'photo'}
             disabled={capability.disabled}
             key={capability.key}
             onClick={capability.onClick}

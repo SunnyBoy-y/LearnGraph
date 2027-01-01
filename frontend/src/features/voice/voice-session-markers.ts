@@ -21,7 +21,8 @@ export function setVoiceSessionActive(workspaceId: string, sessionId: string, ac
     const key = `${workspaceId}:${sessionId}`;
     const raw = JSON.parse(window.localStorage.getItem(ACTIVE_STORAGE_KEY) || "[]");
     const current = new Set<string>(Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : []);
-    active ? current.add(key) : current.delete(key);
+    if (active) current.add(key);
+    else current.delete(key);
     window.localStorage.setItem(ACTIVE_STORAGE_KEY, JSON.stringify([...current].slice(-100)));
     window.dispatchEvent(new CustomEvent("learngraph:voice-session-marker", { detail: { key, active } }));
   } catch { /* storage is optional */ }

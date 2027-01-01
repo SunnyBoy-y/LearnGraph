@@ -37,7 +37,7 @@ import {
   listDocumentJobEvents,
   listDocumentRevisions,
   listFileChunks,
-  listFiles,
+  getFile,
   listAudioTranscriptions,
   retryDocumentJob,
   transcribeAudioFile,
@@ -55,6 +55,10 @@ import { ApiError } from "@/api/client";
 import { createSession } from "@/api/sessions";
 import { createConceptBranch, listDocumentConceptBranches } from "@/api/sessions";
 import { workspaceQueryKey } from "@/lib/query-keys";
+import { KnowledgeScanPanel } from '@/features/graph/knowledge-scan';
+import { sourceParams } from '@/api/knowledge';
+import { useSourceHighlight } from './source-highlight';
+import { BookOpenCheck } from 'lucide-react';
 import { cacheCreatedSession } from "@/lib/session-queries";
 import type { Session } from "@/types/sessions";
 import { Badge } from "@/components/ui/badge";
@@ -418,6 +422,8 @@ function DocumentLearningWorkspace() {
   const [thumbnailHost, setThumbnailHost] = useState<HTMLDivElement | null>(null);
   const initialPanel = searchParams.get("panel");
   const [desktopToolsOpen, setDesktopToolsOpen] = useState(initialPanel === "chat");
+  const [scanFile, setScanFile] = useState('');
+  const scanOpen = scanFile === fileId;
   const [mobilePane, setMobilePane] = useState<"outline" | "reader" | "chat">(initialPanel === "chat" ? "chat" : "reader");
   const [selectionMenu, setSelectionMenu] = useState<DOMRect | null>(null);
   const selectionToolbar = useRef<HTMLDivElement>(null);
@@ -500,8 +506,11 @@ function DocumentLearningWorkspace() {
     setSearchParams(next, { replace: true });
   }
 
-  const files = useQuery({ queryKey: workspaceQueryKey(workspaceId, "files"), queryFn: () => listFiles() });
-  const file = files.data?.find((item) => item.id === fileId);
+  const files = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "detail", fileId),
+    queryFn: ({ signal }) => getFile(fileId, { signal }),
+  });
+  const file = files.data;
   const isPdf = Boolean(file && resolveFilePreviewKind(file.original_name, file.mime_type) === "pdf");
   const readingState = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "material-reading-summary", fileId),
@@ -670,6 +679,8 @@ function DocumentLearningWorkspace() {
   }, [workspaceId, fileId, job.data?.file_id, job.data?.status, jobId, queryClient]);
 
   const activeChunk = chunks.data?.find((item) => item.id === activeChunkId);
+  const readerSurface = useRef<HTMLElement>(null);
+  useSourceHighlight(readerSurface, activeChunk, searchParams);
   useEffect(() => {
     const page = pageForChunk(activeChunk) ?? Number(citationLocator.match(/(?:第\s*(\d+)\s*页|\b(?:p(?:age)?)[.=: ]*\s*(\d+))/i)?.slice(1).find(Boolean));
     if (Number.isSafeInteger(page) && page > 0) setPageNumber(page);
@@ -734,6 +745,7 @@ function DocumentLearningWorkspace() {
   );
 
   function attachSelectionToChat(translate = false, englishAction?: EnglishReadingAction) {
+    setScanFile('');
     const resolved = resolveSelection();
     if (!resolved) return;
     if (document.fullscreenElement?.matches('.file-preview-canvas[data-preview-kind="pdf"]')) void document.exitFullscreen?.().catch(() => toast.error(translateUi("无法退出全屏，请手动退出后查看对话", "Exit fullscreen manually to view the conversation.")));
@@ -911,6 +923,9 @@ function DocumentLearningWorkspace() {
   function focusHit(hit: DocumentQueryHit) {
     const next = new URLSearchParams(searchParams);
     next.set("chunk", hit.chunk_id);
+    next.delete("offset");
+    next.delete("length");
+    next.delete("locator");
     setSearchParams(next);
     const page = hit.locator_json.page;
     if (typeof page === "number") changeReaderPage(page);
@@ -996,12 +1011,16 @@ function DocumentLearningWorkspace() {
             {outlineOpen ? "隐藏目录" : "显示目录"}
           </Button>
         ) : null}
-        <Button aria-pressed={desktopToolsOpen} className="doc-tools-toggle" onClick={() => {
-          const open = !desktopToolsOpen;
+        <Button size="sm" aria-pressed={scanOpen && desktopToolsOpen} variant={scanOpen && desktopToolsOpen ? 'secondary' : 'ghost'} onClick={() => {
+          setScanFile(fileId); setDesktopToolsOpen(true); setMobilePane('chat');
+        }}><BookOpenCheck className="size-3.5" />教材核查</Button>
+        <Button aria-pressed={desktopToolsOpen && !scanOpen} className="doc-tools-toggle" onClick={() => {
+          const open = !desktopToolsOpen || scanOpen;
+          setScanFile('');
           setDesktopToolsOpen(open);
           setMobilePane(open ? "chat" : "reader");
         }} size="sm" variant={desktopToolsOpen ? "secondary" : "default"}>
-          <Sparkles className="size-3.5" />{desktopToolsOpen ? "收起对话" : translateUi("提问", "Ask")}
+          <Sparkles className="size-3.5" />{desktopToolsOpen && !scanOpen ? "收起对话" : translateUi("提问", "Ask")}
         </Button>
         {(savedBranches.data?.length ?? 0) > conceptBranches.length ? (
           <Button onClick={() => setDismissedBranches((current) => current.filter((id) => !savedBranches.data?.some((branch) => branch.id === id)))} size="sm" variant="ghost">
@@ -1270,7 +1289,7 @@ function DocumentLearningWorkspace() {
             </aside>
           ) : null}
 
-          <main className="document-learning-main" data-pane-active={mobilePane === "reader"}>
+          <main ref={readerSurface} className="document-learning-main" data-pane-active={mobilePane === "reader"}>
           {originalUnavailable ? (
             <div className="flex flex-wrap items-center gap-3 border-b border-destructive/20 bg-destructive/5 px-5 py-3 text-xs" role="alert">
               <div className="min-w-0 flex-1">
@@ -1366,7 +1385,22 @@ function DocumentLearningWorkspace() {
             data-pane-active={mobilePane === "chat"}
           >
             <div className="document-learning-chat-dock__inner">
-              <div className="document-learning-chat-dock__chat">
+              {scanOpen && <div className="flex h-full min-h-0 flex-col overflow-y-auto p-3">
+                <KnowledgeScanPanel workspace={workspaceId} file={file} onClose={() => setScanFile('')} onLocate={source => {
+                  const query = sourceParams(source);
+                  if (source.file_id !== fileId) {
+                    window.open(`${workspacePrefix}documents/${encodeURIComponent(source.file_id)}?${query}`, '_blank', 'noopener');
+                    return;
+                  }
+                  const next = new URLSearchParams(searchParams);
+                  query.forEach((v, k) => next.set(k, v));
+                  setSearchParams(next, { replace: true, preventScrollReset: true });
+                  setMobilePane('reader');
+                  const page = Number(source.locator.match(/^(?:page|slide):(\d+)/)?.[1]);
+                  if (page) changeReaderPage(page);
+                }} />
+              </div>}
+              <div className="document-learning-chat-dock__chat" hidden={scanOpen}>
                 <DocumentChatPanel
                   processingFiles={jobIsActive || startJob.isPending || retryJob.isPending ? new Set([file.id]) : undefined}
                   onIndexFile={item => {

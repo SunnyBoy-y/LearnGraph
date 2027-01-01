@@ -161,10 +161,8 @@ describe("composer preference restoration", () => {
     await send("先详细解释西瓜");
     await waitFor(() => expect(apiClient.postSse).toHaveBeenCalledTimes(1));
     expect(vi.mocked(apiClient.postSse).mock.calls[0][1]).toMatchObject({ agent_mode: true, thinking_mode: "high" });
-    fireEvent.pointerDown(modeTrigger(), { button: 0, pointerType: "mouse", ctrlKey: false });
-    const modeRow = await screen.findByRole("menuitem", { name: /^响应模式/ });
-    fireEvent.click(modeRow);
-    const fastOption = await screen.findByRole("menuitemradio", { name: "极速" });
+    fireEvent.click(modeTrigger());
+    const fastOption = await screen.findByRole("button", { name: "极速" });
     fireEvent.click(fastOption);
     fireEvent.keyDown(fastOption, { key: "Escape" });
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("极速"));
@@ -234,10 +232,8 @@ describe("composer preference restoration", () => {
     const view = setup(records);
     await waitFor(() => expect(modeTrigger()).toHaveTextContent("极速"));
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith("/providers/provider-1/models", { noRetry: true, query: { cached_only: true } }));
-    fireEvent.pointerDown(modeTrigger(), { button: 0, pointerType: "mouse", ctrlKey: false });
-    const modeRow = await screen.findByRole("menuitem", { name: /^响应模式/ });
-    fireEvent.click(modeRow);
-    const agentOption = await screen.findByRole("menuitemradio", { name: "智能体" });
+    fireEvent.click(modeTrigger());
+    const agentOption = await screen.findByRole("button", { name: "智能体" });
     fireEvent.click(agentOption);
     fireEvent.keyDown(agentOption, { key: "Escape" });
     await waitFor(() => expect(getSessionComposerPrefs("active")).toMatchObject({ responseMode: "agentic", thinkingMode: "medium" }));

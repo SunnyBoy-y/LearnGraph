@@ -114,6 +114,17 @@ afterEach(() => {
 });
 
 describe("syncComposerTextareaHeight", () => {
+  it("scrolls a phone draft at its computed viewport cap", () => {
+    const { textarea } = createComposerFixture({ textWidthPx: text => text.length * 10 });
+    const styles = window.getComputedStyle(textarea);
+    styles.maxHeight = '110px';
+    vi.mocked(window.getComputedStyle).mockReturnValueOnce(styles);
+    textarea.value = '一\n二\n三\n四\n五';
+    expect(syncComposerTextareaHeight(textarea, true, null)).toMatchObject({
+      expanded: true, nextHeight: 110, overflowY: 'auto',
+    });
+  });
+
   it("does not oscillate when boundary text wraps in collapsed mode but fits on one line in expanded mode", () => {
     // Trigger text is 490px wide: wraps at collapsed content width (~446px),
     // fits on 1 line at expanded content width (~626px).

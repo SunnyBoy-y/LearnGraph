@@ -76,7 +76,31 @@ export function parseExtraHeadersInput(input: string): Record<string, string> {
   return headers;
 }
 
-export type QuickProtocol = "openai" | "anthropic";
+export type QuickProtocol = "openai" | "responses" | "anthropic" | "gemini" | "ollama" | "dashscope";
+
+export function quickProtocol(type: string): QuickProtocol {
+  if (type === "dashscope_native") return "dashscope";
+  if (type === "openai_responses") return "responses";
+  if (type === "ollama_cloud") return "ollama";
+  if (type === "gemini_native") return "gemini";
+  return type === "anthropic_messages" ? "anthropic" : "openai";
+}
+
+const geminiEndpoints = {
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+  openai: "https://generativelanguage.googleapis.com/v1beta/openai/",
+};
+
+const openAiBase = "https://api.openai.com/v1";
+const qwenBase = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+const localOllamaBase = "http://127.0.0.1:11434/v1";
+const cloudOllamaBase = "https://ollama.com/v1";
+
+export function switchedGeminiEndpoint(url: string, from: string, to: string) {
+  if (from === "gemini_native" && to === "openai_compatible_chat" && normalizedQuickEndpoint(url) === geminiEndpoints.gemini) return geminiEndpoints.openai;
+  if (from === "openai_compatible_chat" && to === "gemini_native" && normalizedQuickEndpoint(url) === normalizedQuickEndpoint(geminiEndpoints.openai)) return geminiEndpoints.gemini;
+  return null;
+}
 
 type QuickProvider = {
   id: string;
@@ -93,10 +117,10 @@ type QuickProvider = {
 };
 
 const QUICK_PROVIDERS: QuickProvider[] = [
-  { id: "openai", name: "OpenAI", get description() { return translateUi("官方 Responses API", "Official Responses API") }, baseUrl: "https://api.openai.com/v1", brandId: "openai", iconUrl: openAiMark, protocol: "openai", keyUrl: "https://platform.openai.com/api-keys" },
-  { id: "deepseek", name: "DeepSeek", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.deepseek.com", brandId: "deepseek", iconUrl: deepseekBrandMark, protocol: "openai", keyUrl: "https://platform.deepseek.com/api_keys" },
-  { id: "qwen", get name() { return translateUi("通义千问", "Qwen") }, get description() { return translateUi("阿里云 Model Studio", "Alibaba Cloud Model Studio") }, baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", brandId: "qwen", iconUrl: qwenMark, protocol: "openai", keyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key" },
-  { id: "gemini", name: "Google Gemini", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", brandId: "gemini", iconUrl: googleGeminiMark, protocol: "openai", keyUrl: "https://aistudio.google.com/apikey" },
+  { id: "openai", name: "OpenAI", get description() { return translateUi("官方 Responses API", "Official Responses API") }, baseUrl: openAiBase, brandId: "openai", iconUrl: openAiMark, protocol: "responses", endpoints: { responses: openAiBase, openai: openAiBase }, keyUrl: "https://platform.openai.com/api-keys" },
+  { id: "deepseek", name: "DeepSeek", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.deepseek.com", brandId: "deepseek", iconUrl: deepseekBrandMark, protocol: "openai", endpoints: { openai: "https://api.deepseek.com", anthropic: "https://api.deepseek.com/anthropic" }, keyUrl: "https://platform.deepseek.com/api_keys" },
+  { id: "qwen", get name() { return translateUi("通义千问", "Qwen") }, get description() { return translateUi("阿里云 Model Studio", "Alibaba Cloud Model Studio") }, baseUrl: qwenBase, brandId: "qwen", iconUrl: qwenMark, protocol: "openai", endpoints: { openai: qwenBase, responses: qwenBase, dashscope: "https://dashscope.aliyuncs.com/api/v1", anthropic: "https://dashscope.aliyuncs.com/apps/anthropic" }, keyUrl: "https://bailian.console.aliyun.com/?tab=model#/api-key" },
+  { id: "gemini", name: "Google Gemini", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: geminiEndpoints.openai, brandId: "gemini", iconUrl: googleGeminiMark, protocol: "openai", keyUrl: "https://aistudio.google.com/apikey" },
   { id: "mimo", name: "Xiaomi MiMo", get description() { return translateUi("OpenAI / Anthropic 兼容", "OpenAI / Anthropic compatible") }, baseUrl: "https://api.xiaomimimo.com/v1", brandId: "mimo", iconUrl: xiaomiMark, protocol: "openai", keyUrl: "https://platform.xiaomimimo.com/#/console/api-keys", defaultModel: "mimo-v2.5-pro", endpoints: { openai: "https://api.xiaomimimo.com/v1", anthropic: "https://api.xiaomimimo.com/anthropic" }, models: { openai: "mimo-v2.5-pro", anthropic: "mimo-v2.5-pro" } },
   { id: "anthropic", name: "Anthropic", description: "Claude Messages API", baseUrl: "https://api.anthropic.com", brandId: "anthropic", iconUrl: anthropicMark, protocol: "anthropic", keyUrl: "https://platform.claude.com/settings/keys" },
   { id: "qianfan", name: "Baidu Qianfan Coding Plan", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://qianfan.baidubce.com/anthropic/coding", brandId: "qianfan", iconUrl: baiduMark, protocol: "anthropic", keyUrl: "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application", defaultModel: "qianfan-code-latest", models: { anthropic: "qianfan-code-latest" } },
@@ -107,7 +131,7 @@ const QUICK_PROVIDERS: QuickProvider[] = [
   { id: "kimi_coding", name: "Kimi For Coding", get description() { return translateUi("Anthropic 兼容 Coding Plan", "Anthropic-compatible Coding Plan") }, baseUrl: "https://api.kimi.com/coding/", brandId: "kimi_coding", iconUrl: moonshotMark, protocol: "anthropic", keyUrl: "https://www.kimi.com/code/", defaultModel: "kimi-for-coding", models: { anthropic: "kimi-for-coding" } },
   { id: "modelscope", name: "ModelScope", get description() { return translateUi("Anthropic 兼容接口", "Anthropic-compatible API") }, baseUrl: "https://api-inference.modelscope.cn", brandId: "modelscope", iconUrl: modelscopeMark, protocol: "anthropic", keyUrl: "https://modelscope.cn/my/myaccesstoken", defaultModel: "ZhipuAI/GLM-5.1", models: { anthropic: "ZhipuAI/GLM-5.1" } },
   { id: "minimax", name: "MiniMax", get description() { return translateUi("OpenAI 兼容接口", "OpenAI-compatible API") }, baseUrl: "https://api.minimaxi.com/v1", brandId: "minimax", iconUrl: minimaxMark, protocol: "openai", keyUrl: "https://platform.minimaxi.com/user-center/basic-information/interface-key" },
-  { id: "ollama", name: "Ollama", get description() { return translateUi("本地模型（无需 API Key）", "Local model (no API key)") }, baseUrl: "http://127.0.0.1:11434/v1", brandId: "ollama", iconUrl: ollamaMark, protocol: "openai" },
+  { id: "ollama", name: "Ollama", get description() { return translateUi("本地模型（无需 API Key）", "Local model (no API key)") }, baseUrl: localOllamaBase, brandId: "ollama", iconUrl: ollamaMark, protocol: "openai", endpoints: { openai: localOllamaBase, responses: localOllamaBase, anthropic: localOllamaBase } },
 ];
 
 type RoleQuickProvider = {
@@ -146,7 +170,12 @@ export function roleQuickProviders(
   const ollamaEmbedding = findType("ollama_embedding");
 
   if (role === "model") {
-    const providers: RoleQuickProvider[] = QUICK_PROVIDERS.flatMap((preset) => {
+    const providers = QUICK_PROVIDERS.flatMap<RoleQuickProvider>((preset) => {
+      if (preset.id === "gemini" && findType("gemini_native")) {
+        return [{ ...preset, providerType: "gemini_native", protocol: "gemini" as const,
+          description: translateUi("Gemini 原生协议", "Native Gemini API"),
+          baseUrl: geminiEndpoints.gemini, endpoints: geminiEndpoints }];
+      }
       const providerType =
         preset.id === "openai"
           ? openAi?.provider_type
@@ -159,6 +188,14 @@ export function roleQuickProviders(
                 : compatibleChat?.provider_type;
       return providerType ? [{ ...preset, providerType }] : [];
     });
+    const cloud = findType("ollama_cloud");
+    if (cloud) {
+      const baseUrl = cloud.default_base_url || cloudOllamaBase;
+      providers.push({ id: "ollama_cloud", name: "Ollama Cloud", brandId: "ollama", iconUrl: ollamaMark,
+        providerType: cloud.provider_type, description: translateUi("Ollama 原生协议", "Ollama native API"),
+        protocol: "ollama", baseUrl, endpoints: { ollama: baseUrl, openai: baseUrl, responses: baseUrl, anthropic: baseUrl },
+        keyUrl: cloud.key_management_url ?? undefined });
+    }
     const logins = catalog.filter((item) => item.create_allowed && deviceLogin(item.provider_type)).map((item) => ({
       id: item.provider_type,
       providerType: item.provider_type,
@@ -349,7 +386,7 @@ export function missingApiPathHint(value: string): string | null {
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (KNOWN_OFFICIAL_ORIGINS.has(url.host.toLowerCase())) return null;
   const path = url.pathname.replace(/\/+$/, "");
-  if (/(^|\/)(v\d+|api|anthropic|openai|compatible-mode|responses)(\/|$)/i.test(path)) {
+  if (/(^|\/)(v\d+(?:beta|alpha)?|api|anthropic|openai|compatible-mode|responses)(\/|$)/i.test(path)) {
     return null;
   }
   return `该地址看起来是网站首页而不是 API 端点。多数 OpenAI 兼容网关要求以 /v1 结尾（如 ${url.origin}/v1）；漏填会导致聊天报 "Compatible Chat stream ended before completion"。`;

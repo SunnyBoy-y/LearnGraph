@@ -51,6 +51,7 @@ export interface MemoryBatchRetractRequest {
 
 export interface MemoryForgetRequest {
   confirmation: string
+  permanent_suppression?: boolean
   reason?: string
 }
 

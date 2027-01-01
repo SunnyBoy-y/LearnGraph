@@ -19,7 +19,7 @@ vi.mock("@/api/acp", async (importOriginal) => ({
   getACPSessionBinding: vi.fn(async () => null),
 }));
 
-function setup(withAnswer = true) {
+function setup(withAnswer = true, disconnectAfterStart = false) {
   const sessionId = `replacement-${crypto.randomUUID()}`;
   const session = { id: sessionId, workspace_id: "test-workspace", title: "原会话",
     status: "active", memory_enabled: true, model_snapshot: {}, context_capsule: {},
@@ -43,6 +43,13 @@ function setup(withAnswer = true) {
     if (path === "/providers/replacement-provider/models") return { models: [{ id: "test-model", roles: ["llm"], enabled: true, remote: true, streaming: true }] };
     if (path === "/settings") return [{ key: "chat.default_response_mode", value: { response_mode: "fast" } }, { key: "chat.suggested_prompts", value: { enabled: false } }];
     if (path === `/sessions/${sessionId}/messages`) return page();
+    if (path === `/sessions/${sessionId}/messages/${answer.id}/events` && disconnectAfterStart) {
+      return [
+        { type: "message.failed", event_id: "old-event", sequence: 1, message_version_id: "stale" },
+        { type: "message.completed", event_id: "finished", sequence: 2, message_id: answer.id,
+          message_version_id: "current-answer-version", payload: { status: "completed", answer_parts: answer.parts } },
+      ];
+    }
     if (path.endsWith("/versions")) return [{ id: "current-answer-version", message_id: answer.id, version: answer.version, status: "completed", provider_trace: answer.provider_trace }];
     if (path === `/sessions/${sessionId}/messages/${answer.id}`) return { ...answer, message_version_id: "current-answer-version" };
     if (path === `/sessions/${sessionId}/messages/${user.id}`) return { ...user, message_version_id: "current-user-version" };
@@ -66,6 +73,7 @@ function setup(withAnswer = true) {
         message_id: answer.id, message_version_id: "current-answer-version",
         payload: { content: answer.content, status: "completed", answer_parts: answer.parts },
       } };
+      if (disconnectAfterStart && index === 0) throw new Error("simulated disconnect");
     }
   }) as typeof apiClient.postSse);
   const router = createMemoryRouter([{ path: "/w/:workspaceId/chat/:sessionId", element: <ChatCanvasPage /> }],
@@ -77,6 +85,26 @@ function setup(withAnswer = true) {
 
 describe("chat answer replacement", () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it("replays the current version after disconnect without submitting a second regeneration", async () => {
+    const view = setup(true, true);
+    const user = userEvent.setup();
+    try {
+      await user.click(await screen.findByRole("button", { name: "重新生成" }));
+      await user.click(await screen.findByRole("menuitem", { name: /^重新生成/ }));
+      await waitFor(() => expect(apiClient.get).toHaveBeenCalledWith(
+        `/sessions/${view.sessionId}/messages/original-answer/events`,
+        expect.objectContaining({ query: { after_event_id: "replacement-event-0", message_version_id: "current-answer-version" } }),
+      ));
+      await screen.findByText("更新后的回答");
+      expect(screen.queryByText("原回答")).not.toBeInTheDocument();
+      expect(view.stream).toHaveBeenCalledTimes(1);
+      expect(view.router.state.location.pathname).toBe(`/w/test-workspace/chat/${view.sessionId}`);
+    } finally {
+      clearSessionStream(view.sessionId);
+      view.unmount();
+    }
+  });
 
   it("regenerates the current answer without creating a conversation or a version selector", async () => {
     const view = setup();

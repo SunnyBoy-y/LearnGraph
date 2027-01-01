@@ -58,6 +58,7 @@ export interface ConversationScrollController {
   handleWheel: (event: ReactWheelEvent<HTMLDivElement>) => void;
   notifyActivityUpdated: () => void;
   notifyCommittedAnswerStarted: (turnId: string) => void;
+  notifyInlineExpansion: (element: HTMLElement) => void;
   notifyLayoutChanged: () => void;
   notifyUserTurnStarted: (messageId: string) => void;
   returnToLatest: () => void;
@@ -514,6 +515,22 @@ export function useConversationScrollController(): ConversationScrollController 
     window.requestAnimationFrame(adoptManualAnchor);
   }, [adoptManualAnchor, setMode]);
 
+  const notifyInlineExpansion = useCallback((element: HTMLElement) => {
+    const scroller = scrollElementRef.current;
+    if (!scroller || !isAnchorAttached(element, scroller)) return;
+    // A disclosure is a reading action, not new content to follow to the bottom.
+    setMode("MANUAL_READING");
+    refreshTurnFloor();
+    lastContentHeightRef.current = scroller.scrollHeight;
+    lastAnchorOffsetRef.current = null;
+    updateReadingAnchor({
+      element,
+      viewportTop: element.getBoundingClientRect().top,
+      resolve: () => findVisibleReadingAnchor(scroller),
+    });
+    refreshAtBottom();
+  }, [refreshAtBottom, refreshTurnFloor, setMode, updateReadingAnchor]);
+
   const handleScroll = useCallback(() => {
     const element = scrollElementRef.current;
     if (!element) return;
@@ -763,6 +780,7 @@ export function useConversationScrollController(): ConversationScrollController 
     mode,
     notifyActivityUpdated,
     notifyCommittedAnswerStarted,
+    notifyInlineExpansion,
     notifyLayoutChanged,
     notifyUserTurnStarted,
     returnToLatest,

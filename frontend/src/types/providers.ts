@@ -14,6 +14,7 @@ export type ProviderRole =
 
 export interface ProviderTypeCatalogItem {
   provider_type: string;
+  model_protocols?: string[];
   role: ProviderRole;
   label: string;
   description: string;
@@ -140,6 +141,7 @@ export interface CcSwitchImportResult {
 }
 
 export interface ProviderUpdateRequest {
+  model_protocol?: string;
   api_key?: string;
   model_states?: Record<string, boolean>;
   billing_currency?: "USD" | "CNY" | null;
@@ -200,9 +202,11 @@ export const MODEL_PROVIDER_TYPES = [
   "openai_responses",
   "openai_compatible_chat",
   "qwen",
+  "dashscope_native",
   "codex_chatgpt",
   "deepseek_chat",
   "anthropic_messages",
+  "gemini_native",
   "github_copilot",
   "ollama",
   "ollama_cloud",
@@ -290,7 +294,7 @@ export function isDeepSeekProvider(
   if (provider.provider_type === "deepseek_chat") return true;
   // DeepSeek models hosted by Qwen still use Qwen request parameters,
   // billing, cache rules, and balance semantics.
-  if (provider.provider_type === "qwen") return false;
+  if (provider.provider_type === "qwen" || provider.provider_type === "dashscope_native" || isDashscopeProvider(provider)) return false;
   const capabilities = provider.capabilities ?? {};
   if (
     capabilities.model_family === "deepseek" ||
@@ -316,7 +320,6 @@ export function isAnthropicProvider(
 
 /** Official origins with a verified API-key balance endpoint (2026-07). */
 const BALANCE_OFFICIAL_HOSTS = new Set([
-  "api.deepseek.com",
   "api.moonshot.cn",
   "api.moonshot.ai",
   "api.siliconflow.cn",
@@ -327,8 +330,6 @@ const BALANCE_OFFICIAL_HOSTS = new Set([
 /** Official origins verified to NOT expose any key-based balance endpoint. */
 const BALANCE_UNSUPPORTED_HOSTS = new Set([
   "api.openai.com",
-  "dashscope.aliyuncs.com",
-  "dashscope-intl.aliyuncs.com",
   "api.minimaxi.com",
   "api.minimax.io",
   "api.xiaomimimo.com",
@@ -340,7 +341,9 @@ const BALANCE_UNSUPPORTED_HOSTS = new Set([
 const GATEWAY_BILLING_PROVIDER_TYPES = new Set([
   "openai_compatible_chat",
   "openai_responses",
+  "gemini_native",
   "qwen",
+  "dashscope_native",
   "deepseek_chat",
   "anthropic_messages",
   "openai_images",
@@ -465,23 +468,23 @@ export function providerSupportsBalance(
   if (providerBalanceQueryConfig(provider)?.enabled) return true;
   // Codex reports rolling 5h / weekly plan usage instead of a credit balance.
   if (provider.provider_type === "codex_chatgpt") return true;
-  let host = "";
+  let url: URL;
   try {
-    if (provider.base_url) {
-      const url = new URL(provider.base_url);
-      if (url.protocol === "https:") host = url.hostname.toLowerCase();
-    }
+    url = new URL(provider.base_url ?? "");
   } catch {
     return false;
   }
-  if (!host) return false;
-  if (BALANCE_OFFICIAL_HOSTS.has(host)) return true;
-  if (
-    BALANCE_UNSUPPORTED_HOSTS.has(host) ||
-    host.endsWith(".maas.aliyuncs.com")
-  ) {
-    return false;
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return false;
+  const host = url.hostname.toLowerCase();
+  if (host === "api.deepseek.com") {
+    return !url.port && ["", "/v1", "/anthropic", "/anthropic/v1"].includes(url.pathname.replace(/\/+$/, ""));
   }
+  if (/^dashscope(?:-[\w-]+)?\.aliyuncs\.com$/.test(host) || host.endsWith(".maas.aliyuncs.com")) {
+    const reference = provider.capabilities?.balance_access_key_reference;
+    return typeof reference === "string" && Boolean(reference.trim());
+  }
+  if (BALANCE_OFFICIAL_HOSTS.has(host)) return true;
+  if (BALANCE_UNSUPPORTED_HOSTS.has(host)) return false;
   return GATEWAY_BILLING_PROVIDER_TYPES.has(provider.provider_type);
 }
 
@@ -512,7 +515,7 @@ export interface ProviderSecretLifecycle {
 }
 
 export interface ProviderBalanceInfo {
-  currency: "CNY" | "USD";
+  currency: "CNY" | "USD" | "JPY";
   total_balance: string;
   granted_balance: string | null;
   topped_up_balance: string | null;

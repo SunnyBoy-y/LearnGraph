@@ -90,6 +90,26 @@ describe('node learning experience',()=>{
     expect(api.progress).toHaveBeenCalledWith('en',{expected_revision:0,action_id:'heat'})
     expect(screen.queryByText(/已验证/)).not.toBeInTheDocument()
   })
+  it('starts during scene generation and keeps a newer IUI action through a stale page refresh', async()=>{
+    const activity = {...page.package!.manifest.activity!, scene_preview:{body_html:'<section><svg viewBox="0 0 50 50">',styles:''}}
+    const partial = {...page, package:null, build:running, preview:{activity, training_ready:true, notes:[], provenance:'示例'}}
+    api.page.mockResolvedValue(partial)
+    api.progress.mockImplementation(async (_id, payload)=>({...enrollment, revision:payload.expected_revision+1,
+      progress:{sections:[],activity:{values:{heat:payload.expected_revision+1},history:['heat'],feedback:'已加热'}}}))
+    mount('?mode=activity&tab=lab')
+    fireEvent.click(await screen.findByRole('button',{name:'开始 / 恢复实验'}))
+    expect(await screen.findByText('正在绘制实验装置')).toBeVisible()
+    expect(screen.queryByRole('button',{name:'闯关测评'})).toBeNull()
+    fireEvent.click(screen.getByRole('button',{name:'热锅'}))
+    await screen.findByText('已加热')
+    api.page.mockResolvedValue({...partial,enrollment,preview:{...partial.preview,activity:{...activity,scene_preview:undefined,
+      html:'<section><svg viewBox="0 0 50 50"><g data-lg-action="heat" data-lg-level="heat"/></svg></section>'}}})
+    fireEvent.click(screen.getByRole('button',{name:'刷新状态'}))
+    await waitFor(()=>expect(screen.queryByText('正在绘制实验装置')).toBeNull())
+    fireEvent.click(screen.getByRole('button',{name:'热锅'}))
+    await waitFor(()=>expect(api.progress).toHaveBeenLastCalledWith('en',{expected_revision:1,action_id:'heat'}))
+    expect(api.start).toHaveBeenCalledTimes(1)
+  })
   it.each([{ revision: 2, answers: { q1: '0' } }, { q1: '0' }])('keeps stale or legacy drafts without overwriting the current exam (%j)', async draft => {
     const key = 'lg:exam-draft:w:at'
     localStorage.setItem(key, JSON.stringify(draft))

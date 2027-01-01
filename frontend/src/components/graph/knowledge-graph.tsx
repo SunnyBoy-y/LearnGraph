@@ -19,6 +19,7 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  ViewportPortal,
   applyNodeChanges,
   type Edge,
   type EdgeProps,
@@ -38,6 +39,8 @@ import {
   Lock,
   Minus,
   MoreHorizontal,
+  Paperclip,
+  Pencil,
   Plus,
   RotateCcw,
   Sparkles,
@@ -55,6 +58,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { relationNames, type DraftOverlay, type GraphComparison } from '@/api/knowledge';
 import { motionDuration } from "@/lib/motion-preferences";
 import { graphRelationKey, useGraphRelationFeedback } from "./graph-motion";
 import { toast } from '@/lib/notifications';
@@ -155,6 +159,7 @@ export interface KnowledgeGraphProps {
   maxDepth?: number;
   rootEmphasis?: boolean;
   minimumZoom?: number;
+  narrowDraftView?: boolean;
   maximumZoom?: number;
   showZoomControls?: boolean;
   toolbarMode?: "full" | "minimal";
@@ -181,6 +186,10 @@ export interface KnowledgeGraphProps {
    * "I plan to do this next". Empty unless the learner turns it on.
    */
   planEdges?: Edge[];
+  draftOverlay?: DraftOverlay | null;
+  comparison?: GraphComparison;
+  selectedChange?: string;
+  onSelectChange?: (key: string) => void;
   /** Hide the built-in canvas heading (host renders its own title/legend). */
   showHeading?: boolean;
   /** Allow switching between tree/spatial/flat views in the toolbar. */
@@ -618,6 +627,141 @@ const edgeTypes = {
 };
 const emptyNodes: KnowledgeNode[] = [];
 const emptyEdges: Edge[] = [];
+const narrowDraftPadding = { top: '44px', bottom: '8px', x: '12px' } as const;
+
+// Share placement with camera framing without adding temporary nodes to the
+// formal hierarchy, export data or learning-state calculations.
+function draftBoxes(nodes: KnowledgeNode[], overlay: DraftOverlay) {
+  const boxes = new Map(nodes.map(n => [n.id, { ...n.position,
+    w: n.measured?.width ?? Number(n.style?.width ?? TREE_CARD_W), h: n.measured?.height ?? Number(n.style?.height ?? TREE_NODE_H) }]))
+  const sides = new Map(nodes.map(n => [n.id, n.data.treeBranchSide]))
+  const parents = new Map(overlay.edges.filter(e => e.relation === 'contains').map(e => [e.target, e.source]))
+  const remaining = new Set(overlay.nodes.filter(n => n.added))
+  for (let depth = 0; remaining.size && depth < 13; depth++) {
+    for (const node of remaining) {
+      const parentId = parents.get(node.id) ?? ''
+      const parent = boxes.get(parentId)
+      if (!parent) continue
+      const left = sides.get(parentId) === 'left'
+      sides.set(node.id, left ? 'left' : 'right')
+      const box = { x: left ? parent.x - TREE_CARD_W - 56 : parent.x + parent.w + 56, y: parent.y, w: TREE_CARD_W, h: TREE_NODE_H }
+      for (const other of Array.from(boxes.values()).sort((a, b) => a.y - b.y)) {
+        if (box.x < other.x + other.w + 20 && box.x + box.w + 20 > other.x && box.y < other.y + other.h + 28 && box.y + box.h + 28 > other.y) {
+          box.y = other.y + other.h + 28
+        }
+      }
+      boxes.set(node.id, box)
+      remaining.delete(node)
+    }
+  }
+  return boxes
+}
+
+function DraftLayer({ nodes, replacements, overlay, comparison, selected, select, zoom }: {
+  replacements: Set<string>; comparison: GraphComparison
+  nodes: KnowledgeNode[]; overlay: DraftOverlay; selected?: string; select: (key: string) => void; zoom: number
+}) {
+  const boxes = useMemo(()=>draftBoxes(nodes, overlay),[nodes,overlay])
+  const occupied = Array.from(boxes.values())
+  const references = new Map<string, string[]>()
+  for (const item of overlay.materials ?? []) {
+    const keys = references.get(item.node) ?? []
+    keys.push(item.key)
+    references.set(item.node, keys)
+  }
+  const comparing = comparison === 'diff'
+  const labelScale = Math.min(4.5, Math.max(1, .85 / zoom))
+  const overview = zoom < .6
+  const lineScale = Math.min(4, 1 / zoom)
+  const labels: Array<{x:number; y:number}> = []
+  return <ViewportPortal>
+    <svg width="1" height="1" className="pointer-events-none absolute left-0 top-0 overflow-visible" style={{ zIndex: 2, overflow: 'visible' }}>
+      {overlay.edges.map(e => {
+        const a = boxes.get(e.source), b = boxes.get(e.target)
+        if (!a || !b) return null
+        const previous = e.replace_edge_id && replacements.has(e.replace_edge_id) ? e.previous_relation : null
+        if (!previous && comparison === 'original') return null
+        const vertical = Math.abs(a.x - b.x) < Math.max(a.w, b.w) + 30
+        const side = a.x < b.x ? 1 : -1
+        const x = a.x + (vertical || side === 1 ? a.w : 0), y = a.y + a.h / 2
+        const tx = b.x + (vertical || side === -1 ? b.w : 0), ty = b.y + b.h / 2
+        const active = selected === e.key
+        if (e.relation === 'contains') {
+          const mid = (x+tx)/2
+          const path = `M${x},${y} H${mid} V${ty} H${tx}`
+          return <g key={e.key} className={comparing ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}
+            data-graph-diff={comparing ? 'add' : 'kept'} onClick={()=>select(e.key)}>
+            <path d={path} stroke="transparent" strokeWidth={12*lineScale} fill="none" pointerEvents="stroke" className="cursor-pointer" />
+            <path d={path} stroke="currentColor" strokeWidth={(active ? 3 : 1.8)*lineScale}
+              strokeDasharray={comparing ? `${5*lineScale} ${4*lineScale}` : undefined} fill="none" pointerEvents="stroke" className="cursor-pointer" />
+            {comparing && <g transform={`translate(${mid},${ty}) scale(${Math.min(1.55,labelScale)})`} role="button" tabIndex={0}
+              aria-label="审阅新增包含" aria-pressed={active} pointerEvents="all" className="cursor-pointer" onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();select(e.key)}}}>
+              <circle r={11} className="fill-background" stroke="currentColor" strokeWidth={active ? 2.5 : 1}/><Plus x={-8} y={-8} width={16} height={16}/>
+            </g>}
+          </g>
+        }
+        let cx = vertical ? Math.max(x, tx) + 64 : (x + tx) / 2
+        let cy = vertical ? (y + ty) / 2 : Math.min(a.y, b.y) - 48
+        const collides = () => occupied.some(box => cx > box.x - 50 && cx < box.x + box.w + 50 && cy > box.y - 24 && cy < box.y + box.h + 24)
+          || labels.some(l => Math.abs(cx - l.x) < 94 && Math.abs(cy - l.y) < 38)
+        for (let i=0; i<16 && collides(); i++) {
+          if (vertical) cx += 48
+          else cy -= 40
+        }
+        labels.push({ x: cx, y: cy })
+        const angle = vertical || side === -1 ? 180 : 0
+        const draw = (removed: boolean) => {
+          const relation = removed && previous ? previous : e.relation
+          const delta = comparing && previous ? (removed ? -1 : 1) * labelScale : 0
+          const bend = cx + delta*7
+          const inset = side * (20 + delta*4)
+          const path = vertical ? `M${x},${y} C${bend},${y} ${bend},${y} ${bend},${cy} S${bend},${ty} ${tx},${ty}`
+            : `M${x},${y} h${inset} V${cy} H${tx-inset} V${ty} H${tx}`
+          const kind = !comparing ? 'kept' : removed ? 'delete' : 'add'
+          const name = `${comparing ? removed ? '删除' : '新增' : ''}${relationNames[relation]}`
+          const Icon = removed ? Minus : Plus
+          return <g data-graph-diff={kind} transform={`translate(0,${delta*6})`}
+            className={`cursor-pointer ${!comparing ? 'text-foreground' : removed ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}
+            onClick={event => { event.stopPropagation(); select(e.key) }}>
+          <path d={path} fill="none" stroke="transparent" strokeWidth={12*lineScale} pointerEvents="stroke" />
+          <path d={path} fill="none" stroke="currentColor" strokeLinejoin="round" strokeDasharray={comparing && !removed ? `${6*lineScale} ${4*lineScale}` : undefined} strokeWidth={lineScale * (active ? 3 : 2)} />
+          <path transform={`translate(${tx},${ty}) rotate(${angle}) scale(${Math.min(3, .85 / zoom)})`} d="M-10 -5 L0 0 L-10 5" fill="none" stroke="currentColor" strokeWidth={2.5} />
+          <g transform={`translate(${vertical ? bend : cx+delta*48},${cy+(vertical ? delta*12 : 0)}) scale(${labelScale})`} pointerEvents="all" role="button" tabIndex={0}
+            aria-label={`审阅${name}`} aria-pressed={active} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') {event.preventDefault();select(e.key)} }}>
+            <title>{name}</title>
+            <rect x={-44} y={-14} width={88} height={28} rx={5} className="fill-background" stroke="currentColor" strokeWidth={active ? 2.5 : 1} />
+            {comparing && <Icon x={-39} y={-8} width={16} height={16} />}
+            <text x={comparing ? 7 : 0} y={5} textAnchor="middle" fontSize={14} fontWeight={600} fill="currentColor" textDecoration={removed && comparing ? 'line-through' : undefined}>{relationNames[relation]}</text>
+          </g>
+        </g>
+        }
+        return <g key={e.key}>{previous && comparison !== 'preview' && draw(true)}{comparison !== 'original' && draw(false)}</g>
+      })}
+    </svg>
+    {comparison !== 'original' && overlay.nodes.map(n => {
+      const box = boxes.get(n.id)
+      const before = nodes.find(node => node.id === n.id)?.data.label
+      return box && <button key={n.key} data-graph-diff={comparing ? n.added ? 'add' : 'edit' : 'kept'}
+        aria-pressed={selected === n.key}
+        className={`nodrag nopan pointer-events-auto absolute z-[3] overflow-hidden rounded-lg border-2 bg-background p-3 text-left text-sm aria-pressed:ring-4 aria-pressed:ring-current/30 ${!comparing ? 'border-border' : n.added ? 'border-dashed border-emerald-600 text-emerald-700 dark:text-emerald-400' : 'border-sky-600 text-sky-700 dark:text-sky-400'}`}
+        style={{ left: box.x, top: box.y, width: box.w, height: box.h }}
+        title={n.label} aria-label={`审阅${n.added ? '新增' : '修改'}节点 ${n.label}`} onClick={() => select(n.key)}>
+        {!overview && comparing && !n.added && before !== n.label && <del className="block truncate text-xs text-muted-foreground">{before}</del>}
+        <strong className="flex items-center gap-1" style={overview ? { fontSize: Math.min(32, 11 / zoom), lineHeight: 1.2 } : undefined}>
+          {comparing && (n.added ? <Plus size="1em" className="shrink-0" /> : <Pencil size="1em" className="shrink-0" />)}
+          <span className={overview ? 'line-clamp-2 break-all' : 'truncate'}>{n.label}</span>
+        </strong>
+        {!overview && <span className="mt-1 line-clamp-3 text-xs text-muted-foreground">{n.description}</span>}
+      </button>
+    })}
+    {comparison !== 'original' && Array.from(references, ([id, keys]) => {
+      const box = boxes.get(id)
+      return box && <button key={id} aria-pressed={!!selected && keys.includes(selected)} className="nodrag nopan pointer-events-auto absolute z-[1100] flex items-center gap-1 rounded-md border bg-background px-1.5 py-1 text-xs font-medium text-emerald-700 aria-pressed:ring-4 aria-pressed:ring-current/30 dark:text-emerald-400"
+        style={{ left: box.x + box.w, top: box.y, transform: `translate(-100%, -60%) scale(${Math.min(2.2,labelScale)})`, transformOrigin:'right' }}
+        aria-label={`审阅新增引用 ${keys.length} 处`} onClick={() => select(keys[0])}><Paperclip size={13} />+{keys.length}</button>
+    })}
+  </ViewportPortal>
+}
 
 export function KnowledgeGraph({
   nodes = emptyNodes,
@@ -630,6 +774,7 @@ export function KnowledgeGraph({
   maxDepth,
   rootEmphasis = false,
   minimumZoom = layout === "tree" || compact ? 0.3 : 0.5,
+  narrowDraftView = false,
   maximumZoom = 1.8,
   showZoomControls = false,
   toolbarMode = "full",
@@ -646,6 +791,7 @@ export function KnowledgeGraph({
   matchIds,
   highlightNeighborhood = true,
   planEdges = emptyEdges,
+  draftOverlay, comparison = 'diff', selectedChange, onSelectChange,
   showHeading = true,
   allowLayoutSwitch = true,
   legend,
@@ -688,6 +834,23 @@ export function KnowledgeGraph({
   const suppressAutoFit = useRef(false);
   /** True once the learner pans/zooms themselves: stop re-framing on resize. */
   const userInteracted = useRef(false);
+  const draftRef = useRef(draftOverlay)
+  draftRef.current = draftOverlay
+  const hasDraft = !!draftOverlay
+  const fitDraft = useCallback((duration:number) => {
+    const canvas = canvasRef.current
+    if (!flowInstance || !canvas || !draftRef.current) return false
+    const boxes = Array.from(draftBoxes(flowInstance.getNodes(), draftRef.current).values())
+    if (!boxes.length || !canvas.clientWidth || !canvas.clientHeight) return false
+    const left = Math.min(...boxes.map(b=>b.x))
+    const top = Math.min(...boxes.map(b=>b.y)) - 52
+    const width = Math.max(...boxes.map(b=>b.x+b.w)) - left
+    const height = Math.max(...boxes.map(b=>b.y+b.h)) - top
+    const padTop = narrowDraftView ? 80 : 50
+    const z = clampGraphZoom(Math.min((canvas.clientWidth - 36) / width, (canvas.clientHeight - padTop - 24) / height, 1), minimumZoom, maximumZoom)
+    void flowInstance.setCenter(left + width/2, top + height/2 - (padTop-24)/(2*z), {zoom:z,duration})
+    return true
+  }, [flowInstance, minimumZoom, maximumZoom, narrowDraftView])
 
   // Collapse the header toolbar into a "more" menu when the canvas itself is
   // narrow (the canvas is often narrower than the viewport, e.g. inside a
@@ -807,8 +970,9 @@ export function KnowledgeGraph({
           }, 250);
           return;
         }
+        if (fitDraft(motionDuration(220))) return
         void flowInstance.fitView({
-          padding: compact ? 0.16 : view === "tree" ? 0.22 : 0.12,
+          padding: narrowDraftView ? narrowDraftPadding : compact ? 0.16 : view === "tree" ? 0.22 : 0.12,
           duration: motionDuration(220),
         });
       });
@@ -833,11 +997,13 @@ export function KnowledgeGraph({
   }, [
     cameraActive,
     cameraFocusId,
+    fitDraft,
     compact,
     flowInstance,
     initialFit,
     maximumZoom,
     minimumZoom,
+    narrowDraftView,
     view,
   ]);
 
@@ -1290,9 +1456,25 @@ export function KnowledgeGraph({
     relationFeedback.targets,
     showAllCrossRelations,
     structuredTree.edges,
+    structuredTree.parentByChild,
     view,
     visibleIds,
   ]);
+
+  const replacements = useMemo(() => {
+    const ids = new Set<string>()
+    if (!draftOverlay) return ids
+    const originals = new Map(edges.map(edge => [edge.id, edge]))
+    for (const change of draftOverlay.edges) {
+      if (!change.replace_edge_id || !change.previous_relation) continue
+      const old = originals.get(change.replace_edge_id)
+      if (old?.source === change.source && old.target === change.target && old.data?.relation === change.previous_relation) ids.add(old.id)
+    }
+    return ids
+  }, [edges, draftOverlay])
+  const displayedEdges = useMemo(() => replacements.size ? visibleEdges.filter(edge =>
+    !replacements.has(edge.type === 'crossRelation' ? edge.id.slice('cross-'.length) : edge.id)) : visibleEdges,
+    [visibleEdges, replacements])
 
   const hasCrossRelations = useMemo(() => {
     if (view !== "tree") return false;
@@ -1315,19 +1497,21 @@ export function KnowledgeGraph({
     );
   }, [edges, structuredTree.edges, structuredTree.parentByChild, view, visibleIds]);
 
+  useEffect(() => { if (hasDraft) userInteracted.current = false }, [hasDraft])
   // Initial / structure fit — skip while the user is mid-focus or collapsing.
   useEffect(() => {
     if (!cameraActive || !flowInstance || suppressAutoFit.current || userInteracted.current) return;
     if (initialFit === "focus") return;
     const timer = window.setTimeout(() => {
       if (suppressAutoFit.current || userInteracted.current) return;
+      if (fitDraft(motionDuration(220))) return
       void flowInstance.fitView({
-        padding: compact ? 0.22 : view === "tree" ? 0.2 : 0.16,
+        padding: narrowDraftView ? narrowDraftPadding : compact ? 0.22 : view === "tree" ? 0.2 : 0.16,
         duration: motionDuration(220),
       });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [cameraActive, compact, flowInstance, initialFit, laidOutNodes.length, maxDepth, view]);
+  }, [cameraActive, compact, flowInstance, initialFit, laidOutNodes.length, maxDepth, narrowDraftView, view, fitDraft, hasDraft]);
 
   // Start at the opening anchor at a readable zoom.
   useEffect(() => {
@@ -1445,14 +1629,14 @@ export function KnowledgeGraph({
     if (!flowInstance) return;
     userInteracted.current = true;
     suppressAutoFit.current = true;
-    void flowInstance.fitView({
-      padding: compact ? 0.25 : view === "tree" ? 0.2 : 0.18,
+    if (!fitDraft(motionDuration(320))) void flowInstance.fitView({
+      padding: narrowDraftView ? narrowDraftPadding : compact ? 0.25 : view === "tree" ? 0.2 : 0.18,
       duration: motionDuration(320),
     });
     window.setTimeout(() => {
       suppressAutoFit.current = false;
     }, 380);
-  }, [compact, flowInstance, view]);
+  }, [compact, flowInstance, narrowDraftView, view, fitDraft]);
 
   // Publish the camera API so host toolbars can locate / focus a node.
   useEffect(() => {
@@ -1944,12 +2128,12 @@ export function KnowledgeGraph({
       </div>
       <ReactFlow
         colorMode="light"
-        edges={visibleEdges}
+        edges={displayedEdges}
         edgeTypes={edgeTypes}
         elementsSelectable={interactive}
         fitView={initialFit === "view"}
         fitViewOptions={{
-          padding: compact ? 0.16 : view === "tree" ? 0.24 : 0.12,
+          padding: narrowDraftView ? narrowDraftPadding : compact ? 0.16 : view === "tree" ? 0.24 : 0.12,
         }}
         maxZoom={maximumZoom}
         minZoom={minimumZoom}
@@ -1981,6 +2165,7 @@ export function KnowledgeGraph({
         zoomOnPinch={interactive}
         zoomOnScroll={interactive}
       >
+        {draftOverlay && onSelectChange && <DraftLayer nodes={renderedNodes} replacements={replacements} comparison={comparison} overlay={draftOverlay} selected={selectedChange} select={onSelectChange} zoom={zoom} />}
         <Background
           // Larger, more spaced dots remain readable around 90% zoom.
           color="rgba(24, 40, 32, 0.22)"

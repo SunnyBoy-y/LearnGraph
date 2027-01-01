@@ -9,6 +9,32 @@ function message(source: Window | null, id: string, action='heat', type='learnin
   window.dispatchEvent(new MessageEvent('message',{source,data:{event_type:'component.event',payload:{client_event_id:id,type,action_id:action}}}))
 }
 describe('learning subapp host',()=>{
+  it('reconciles partial SVG in one offline frame, enabling only the committed instrument', async()=>{
+    const onAction=vi.fn().mockResolvedValue({progress:{activity:{attempts:[{outcome:'blocked'}]}}})
+    const partial={...spec,html:'',scene_preview:{body_html:'<section><svg viewBox="0 0 20 20">',styles:'svg{width:100%}'}}
+    const view=render(<LearningActivityScene spec={partial} state={state} busy={false} onAction={onAction} />)
+    const frame=screen.getByTitle('烹饪小剧场 · 互动小剧场') as HTMLIFrameElement
+    const post=vi.spyOn(frame.contentWindow!,'postMessage')
+    const initialDoc=frame.srcdoc
+    const policy=new DOMParser().parseFromString(initialDoc,'text/html').querySelector('meta[http-equiv]')!.getAttribute('content')!
+    expect(policy).toContain("connect-src 'none'")
+    expect(policy).not.toContain('https:')
+    fireEvent.load(frame)
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({kind:'html.stream.update',bodyHtml:partial.scene_preview.body_html}),'*')
+    await act(async()=>message(frame.contentWindow,'early'))
+    expect(onAction).not.toHaveBeenCalled()
+    const html=partial.scene_preview.body_html+'<g data-lg-action="heat" data-lg-level="heat"/></svg></section>'
+    view.rerender(<LearningActivityScene spec={{...spec,html}} state={state} busy={false} onAction={onAction} />)
+    expect(frame.srcdoc).toBe(initialDoc)
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({kind:'html.stream.commit',scripts:[{code:expect.stringContaining('learning.action')}]}),'*')
+    await act(async()=>message(frame.contentWindow,'after'))
+    expect(onAction).toHaveBeenCalledWith('heat')
+    expect(post).toHaveBeenCalledWith({event_type:'component.event.ack',payload:{client_event_id:'after',status:'rejected',error_code:'activity_action_unavailable'}},'*')
+    view.rerender(<LearningActivityScene spec={{...spec,html,actions:[...spec.actions]}} state={{...state, values:{heat:1}}} busy={false} onAction={onAction} />)
+    await act(async()=>message(frame.contentWindow,'after'))
+    expect(onAction).toHaveBeenCalledTimes(1)
+    expect(post.mock.calls.filter(([data])=>data.kind==='html.stream.commit')).toHaveLength(1)
+  })
   it('uses an opaque offline frame with the official SDK and host-owned CSP',()=>{
     const html=sandboxedHtmlPreviewDocument('<meta http-equiv="Content-Security-Policy" content="default-src *"><script src="https://invalid.example/code.js"></script>',{offline:true,subappClient:true})
     const doc=new DOMParser().parseFromString(html,'text/html')

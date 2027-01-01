@@ -1,7 +1,7 @@
 import { isEnglish, tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Smile, Search } from 'lucide-react';
+import { Smile, Search, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { FrimousseEmojiData } from '@blocknote/core/emoji-data';
 import { getStickerPipeline, searchStickers, type Sticker } from '@/api/stickers';
@@ -10,6 +10,8 @@ import { useAuth } from '@/features/auth/auth-context-value';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
+import { ComposerSheetBody } from './composer-sheet-body';
 import { StickerImage } from './sticker-image';
 import { StickerAnalysisDialog } from './sticker-analysis-dialog';
 
@@ -35,6 +37,7 @@ export function StickerPicker({
   onOpenChange,
   triggerClassName,
   hideTrigger = false,
+  phone = false,
 }: {
   onSelect: (sticker: Sticker) => void;
   onInsertText: (text: string) => void;
@@ -43,6 +46,7 @@ export function StickerPicker({
   onOpenChange?: (open: boolean) => void;
   triggerClassName?: string;
   hideTrigger?: boolean;
+  phone?: boolean;
 }) {
   useUiLocale();
   const auth = useAuth();
@@ -53,10 +57,11 @@ export function StickerPicker({
     onOpenChange?.(next);
   };
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const openedFromTrigger = useRef(false);
   const selectionPendingRef = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
-  const [tab, setTab] = useState<'stickers' | 'emoji' | 'kaomoji'>('stickers');
+  const [tab, setTab] = useState<'stickers' | 'emoji' | 'kaomoji'>(phone ? 'emoji' : 'stickers');
   const [query, setQuery] = useState('');
   const [analyzing, setAnalyzing] = useState<Sticker | null>(null);
   const [emojiData, setEmojiData] = useState<FrimousseEmojiData | null>(null);
@@ -120,14 +125,15 @@ export function StickerPicker({
   const result = useQuery({ queryKey: ['stickers', auth.workspaceId, auth.userId, 'search', query], queryFn: () => searchStickers(query), enabled: open && tab === 'stickers', staleTime: 5000 });
   const pipeline = useQuery({ queryKey: ['stickers', auth.workspaceId, auth.userId, 'pipeline'], queryFn: getStickerPipeline, enabled: open && tab === 'stickers', refetchInterval: () => adaptivePollInterval(open && tab === 'stickers' ? 3000 : false) });
   const items = kaomoji;
-  return <><Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger asChild>
+  const trigger = (
       <Button
         ref={triggerRef}
         aria-hidden={hideTrigger || undefined}
         aria-label={translateUi("选择表情包", "Select sticker pack")}
+        title={translateUi('表情与颜文字', 'Stickers & emoticons')}
         className={hideTrigger ? "chat-composer__hidden-anchor" : (triggerClassName ? `chat-composer__sticker size-8 shrink-0 ${triggerClassName}` : "chat-composer__sticker size-8 shrink-0")}
         disabled={disabled}
+        onClick={() => { openedFromTrigger.current = true; }}
         size="icon"
         tabIndex={hideTrigger ? -1 : undefined}
         type="button"
@@ -135,15 +141,31 @@ export function StickerPicker({
       >
         <Smile className="size-[18px]" />
       </Button>
-    </PopoverTrigger>
-    <PopoverContent align="start" className="w-[min(22rem,calc(100vw-2rem))] p-3" side="top" onCloseAutoFocus={event => {
-      if (!selectionPendingRef.current) return;
-      selectionPendingRef.current = false;
-      event.preventDefault();
-      if (openRef.current) return;
-      triggerRef.current?.closest('form')?.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
-    }}>
-      <div className="mb-3 flex items-center justify-between gap-2"><span className="text-sm font-medium">{translateUi("表情", "Sticker")}</span><div className="flex gap-3"><Link className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)} to={`/w/${auth.workspaceId}/settings/conversation#sticker-market`}>{translateUi("表情市场", "Sticker market")}</Link><Link className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)} to={`/w/${auth.workspaceId}/settings/conversation#stickers`}>{translateUi("管理与导入", "Manage & import")}</Link></div></div>
+  );
+  const restoreFocus = (event: Event) => {
+    if (openRef.current) { event.preventDefault(); return; }
+    const returnToMenu = phone && !openedFromTrigger.current;
+    openedFromTrigger.current = false;
+    if (!selectionPendingRef.current && !returnToMenu) return;
+    event.preventDefault();
+    const selector = selectionPendingRef.current ? 'textarea' : '.chat-composer__add';
+    selectionPendingRef.current = false;
+    triggerRef.current?.closest('form')?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+  };
+  const insert = (text: string) => {
+    selectionPendingRef.current = true;
+    setOpen(false);
+    onInsertText(text);
+  };
+  const content = <>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <span className={phone ? 'text-lg font-semibold' : 'text-sm font-medium'}>{translateUi("表情", "Sticker")}</span>
+        <div className="ml-auto flex min-w-0 flex-wrap gap-x-3 gap-y-1">
+          <Link className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)} to={`/w/${auth.workspaceId}/settings/conversation#sticker-market`}>{translateUi("表情市场", "Sticker market")}</Link>
+          <Link className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setOpen(false)} to={`/w/${auth.workspaceId}/settings/conversation#stickers`}>{translateUi("管理与导入", "Manage & import")}</Link>
+        </div>
+        {phone && <SheetClose aria-label={translateUi('关闭', 'Close')} className="grid size-11 shrink-0 place-items-center"><X size={20} /></SheetClose>}
+      </div>
       <div aria-label={translateUi("表情分类", "Sticker categories")} className="mb-3 flex gap-1" role="group">{([['stickers', translateUi("表情包", "Stickers")], ['emoji', '小表情'], ['kaomoji', '颜文字']] as const).map(([value, label]) => <Button aria-pressed={tab === value} className="h-8" key={value} onClick={() => { setTab(value); setQuery(''); }} size="sm" type="button" variant={tab === value ? 'secondary' : 'ghost'}>{label}</Button>)}</div>
       <div className="relative"><Search aria-hidden="true" className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" /><Input aria-label={tab === 'stickers' ? translateUi("搜索表情包", "Search sticker packs") : translateUi("搜索表情", "Search stickers")} className="pl-9" onChange={event => setQuery(event.target.value)} placeholder={translateUi("搜索心情、配字或场景", "Search moods, captions or contexts")} value={query} /></div>
       {tab === 'stickers' ? <>
@@ -175,7 +197,7 @@ export function StickerPicker({
                   aria-label={`插入小表情：${item.label}`}
                   className="flex h-10 items-center justify-center rounded-md text-xl hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                   key={`${item.emoji}:${idx}`}
-                  onClick={() => { setOpen(false); onInsertText(item.emoji); }}
+                  onClick={() => insert(item.emoji)}
                   onFocus={() => setPreviewEmoji({ emoji: item.emoji, label: item.label })}
                   onMouseEnter={() => setPreviewEmoji({ emoji: item.emoji, label: item.label })}
                   title={item.label}
@@ -185,15 +207,26 @@ export function StickerPicker({
             </div>
           ) : <p className="py-4 text-center text-xs text-muted-foreground">{translateUi("没有找到匹配的小表情。", "No matching emojis.")}</p>}
         </div>
-        <div className="mt-2 flex h-7 items-center gap-2 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
+        {!phone && <div className="mt-2 flex h-7 items-center gap-2 border-t border-border/60 pt-1.5 text-xs text-muted-foreground">
           {previewEmoji ? <>
             <span className="text-base leading-none">{previewEmoji.emoji}</span>
             <span className="truncate text-foreground">{previewEmoji.label}</span>
           </> : <span>{translateUi("悬停或选择小表情可查看含义", "Hover an emoji to preview its meaning")}</span>}
-        </div>
+        </div>}
       </> : <div className="mt-3 grid max-h-64 grid-cols-2 gap-1 overflow-y-auto">
-        {items.filter(([name, text]) => `${name} ${text}`.toLowerCase().includes(query.trim().toLowerCase())).map(([name, text]) => <button aria-label={`插入颜文字：${name}`} className="min-h-12 rounded-lg p-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" key={text} onClick={() => { setOpen(false); onInsertText(text); }} title={name} type="button">{text}</button>)}
+        {items.filter(([name, text]) => `${name} ${text}`.toLowerCase().includes(query.trim().toLowerCase())).map(([name, text]) => <button aria-label={`插入颜文字：${name}`} className="min-h-12 rounded-lg p-2 text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" key={text} onClick={() => insert(text)} title={name} type="button">{text}</button>)}
       </div>}
+  </>;
+  return <>{phone ? <Sheet open={open} onOpenChange={setOpen}>
+    <SheetTrigger asChild>{trigger}</SheetTrigger>
+    <SheetContent side="bottom" className="composer-sheet composer-stickers-sheet" showCloseButton={false} aria-describedby={undefined} onCloseAutoFocus={restoreFocus}>
+      <SheetTitle className="sr-only">{translateUi('表情与颜文字', 'Stickers & emoticons')}</SheetTitle>
+      <ComposerSheetBody onDismiss={() => setOpen(false)}>{content}</ComposerSheetBody>
+    </SheetContent>
+  </Sheet> : <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+    <PopoverContent align="start" className="w-[min(22rem,calc(100vw-2rem))] p-3" side="top" onCloseAutoFocus={restoreFocus}>
+      {content}
     </PopoverContent>
-  </Popover><StickerAnalysisDialog onClose={() => setAnalyzing(null)} onSelect={onSelect} sticker={analyzing} /></>;
+  </Popover>}<StickerAnalysisDialog onClose={() => setAnalyzing(null)} onSelect={onSelect} sticker={analyzing} /></>;
 }

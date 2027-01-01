@@ -1,5 +1,61 @@
 import type { IsoDateTime } from "./common";
 
+export type Ink = "teal" | "blue" | "amber" | "red" | "ink";
+export type Point = [number, number];
+export interface Stroke {
+  kind: "line" | "arrow" | "polygon" | "dot" | "circle" | "polynomial" | "shade";
+  points: Point[];
+  color: Ink;
+  label: string;
+  dashed: boolean;
+  coefficients: number[];
+  lower: number[];
+}
+export interface Diagram {
+  bounds: [number, number, number, number];
+  axes: boolean;
+  strokes: Stroke[];
+  description: string;
+}
+export interface BoardNotes {
+  highlights: Array<{quote: string; note: string; color: Ink}>;
+  overlay: Stroke[];
+  diagram?: Diagram | null;
+}
+export interface PaperLayout {
+  font: "serif" | "sans" | "kai";
+  columns: 1 | 2;
+  accent: string;
+  leading: number;
+  instructions: string;
+}
+export interface QuestionPresentation {
+  illustration_file_id?: string | null;
+  points: number;
+  origin?: string;
+  title?: string;
+  order?: number | null;
+  diagram?: Diagram | null;
+  originally_wrong?: boolean;
+  page?: number | null;
+  layout?: PaperLayout | null;
+  handwriting?: string;
+}
+export interface PracticeContext {
+  mode: "tutor" | "generate" | "scan";
+  exercise_id?: string;
+  selection?: string;
+  draft?: string;
+  guidance?: "hint" | "solution" | "variant";
+}
+export interface PaperProposal {
+  title: string;
+  questions: Array<QuestionPresentation & {
+    prompt: string; question_type: string; options: string[]; uncertainties: string[];
+  }>;
+  layout?: PaperLayout | null;
+}
+
 export type PracticeSessionMode =
   | "scheduled"
   | "custom"
@@ -76,6 +132,7 @@ export interface PracticeTrendPoint {
 }
 
 export interface PracticeSessionSummary {
+  exercise_ids?: string[];
   id: string;
   mode: string;
   status: string;
@@ -96,6 +153,7 @@ export interface PracticeSessionSummary {
 }
 
 export interface PracticeSessionItem {
+  presentation?: QuestionPresentation | null;
   position: number;
   exercise_id: string;
   node_id: string;
@@ -136,6 +194,8 @@ export interface PracticeSessionView {
 }
 
 export interface PracticeSessionCreateRequest {
+  exercise_ids?: string[];
+  title?: string;
   mode: PracticeSessionMode;
   node_ids?: string[];
   question_type?: string;
@@ -148,6 +208,7 @@ export interface PracticeSessionCreateRequest {
 }
 
 export interface PracticeAnswerRequest {
+  expected_attempts?: number;
   exercise_id: string;
   answer: string | string[];
   duration_ms?: number;

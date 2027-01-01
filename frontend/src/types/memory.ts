@@ -210,6 +210,10 @@ export interface MemoryPolicy {
   workspace_recall_enabled?: boolean
   workspace_learning_enabled?: boolean
   auto_confirm_all?: boolean
+  dream_enabled?: boolean
+  effective_dream_enabled?: boolean
+  disabled_reasons?: string[]
+  policy_version?: number
   session_recall_enabled?: boolean | null
   session_learning_enabled?: boolean | null
   effective_recall_enabled?: boolean
@@ -221,6 +225,8 @@ export interface MemoryPolicyUpdateRequest {
   workspace_recall_enabled?: boolean
   workspace_learning_enabled?: boolean
   auto_confirm_all?: boolean
+  dream_enabled?: boolean
+  policy_version?: number
   session_id?: string
   session_enabled?: boolean
   session_recall_enabled?: boolean

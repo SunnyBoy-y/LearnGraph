@@ -4,6 +4,8 @@ import {
   beginStreamStats,
   recordStreamDelta,
   lookupStreamStats,
+  linkStreamStats,
+  streamStatsKey,
   estimateStreamTokens,
   formatMilliseconds,
   formatTokensPerSecond,
@@ -23,6 +25,18 @@ describe('stream-stats', () => {
   it('未注册消息 lookup 返回 undefined，record 静默忽略', () => {
     expect(lookupStreamStats('nope')).toBeUndefined()
     recordStreamDelta('nope', 'x') // 不抛异常
+  })
+
+  it('正式消息继承提交时间，不同重试版本的计时互不覆盖', () => {
+    beginStreamStats('temp-first', 100)
+    linkStreamStats('temp-first', 'saved', 1)
+    recordStreamDelta('temp-first', 'first')
+    expect(lookupStreamStats(streamStatsKey('saved', 1))?.firstDeltaAt).toBeTruthy()
+    beginStreamStats('temp-retry', 200)
+    linkStreamStats('temp-retry', 'saved', 2)
+    expect(lookupStreamStats(streamStatsKey('saved', 2))?.firstDeltaAt).toBeNull()
+    expect(lookupStreamStats(streamStatsKey('saved', 1))?.startedAt).toBe(100)
+    expect(lookupStreamStats(streamStatsKey('saved', 3))).toBeUndefined()
   })
 
   it('estimateStreamTokens：CJK≈0.8 token/字符，ASCII≈4 字符/token', () => {
@@ -53,5 +67,20 @@ describe('stream-stats', () => {
     expect(deltaTextOf({ part: { content_delta: 'abc' } })).toBe('abc')
     expect(deltaTextOf({ part: {} })).toBe('')
     expect(deltaTextOf({})).toBe('')
+  })
+
+  it('只把首个有正文的分片计入等待时间，保留后续分隔空格', () => {
+    const timing = { traceId: 'body-only', start: performance.now(), marks: {} }
+    beginStreamStats('body-only', Date.now(), timing)
+    for (const [kind, content_delta] of [['progress', '正在准备'], ['plan_narration', '先查资料'],
+      ['commentary', '正在检索'], ['final_answer', ' \n\u200b\ufeff']]) {
+      recordStreamDelta('body-only', deltaTextOf({ part: { type: 'text', data: { kind }, content_delta } }))
+    }
+    expect(lookupStreamStats('body-only')?.firstDeltaAt).toBeNull()
+    expect(timing.marks).not.toHaveProperty('text')
+    recordStreamDelta('body-only', deltaTextOf({ part: { type: 'text', content_delta: '答案' } }))
+    expect(timing.marks).toHaveProperty('text')
+    recordStreamDelta('body-only', ' ')
+    expect(lookupStreamStats('body-only')).toMatchObject({ cjkChars: 2, asciiChars: 1 })
   })
 })

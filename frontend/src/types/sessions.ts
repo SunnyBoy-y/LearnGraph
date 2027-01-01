@@ -225,6 +225,8 @@ export interface DocumentSelectionContext {
 }
 
 export interface MessageCreateRequest {
+  practice?: import("./practice").PracticeContext;
+  timezone_name?: string
   queued_turn_token?: string
   response_locale?: 'zh-CN' | 'en-US'
   content: string
@@ -291,7 +293,7 @@ export interface ConversationGraphNodeChange {
 export interface ConversationGraphEdgeChange {
   source_ref: string
   target_ref: string
-  relation: 'contains' | 'prerequisite' | 'related' | 'contrast' | 'application'
+  relation: 'contains' | 'prerequisite' | 'related' | 'contrast' | 'application' | 'analogy'
   rationale: string
 }
 
@@ -376,6 +378,15 @@ export interface BranchSessionRequest {
   title?: string
 }
 
+export interface SessionCompaction {
+  id: string
+  session_id: string
+  last_message_id: string
+  turn_count: number
+  message_count: number
+  summary: string
+}
+
 /** 会话上下文用量估算（展示用，非计费口径）。 */
 export interface SessionContextUsage {
   session_id: string
@@ -389,6 +400,7 @@ export interface SessionContextUsage {
   message_count: number
   /** 已被最新压缩摘要覆盖（按摘要计 token）的早期消息数；0 表示尚未压缩。 */
   compacted_message_count?: number
+  compaction?: SessionCompaction | null
 }
 
 /** 主动压缩上下文的结果；skipped=true 表示未执行压缩（reason 说明原因）。 */

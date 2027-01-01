@@ -127,8 +127,9 @@ export function listMemoryBindings(memoryId: string): Promise<MemoryBinding[]> {
   return apiClient.get<MemoryBinding[]>(`/memory/${encodeURIComponent(memoryId)}/bindings`)
 }
 
-export function getMemoryPolicy(sessionId?: string): Promise<MemoryPolicy> {
+export function getMemoryPolicy(sessionId?: string, options?: ApiRequestOptions): Promise<MemoryPolicy> {
   return apiClient.get<MemoryPolicy>('/memory/policy', {
+    ...options,
     query: sessionId ? { session_id: sessionId } : {},
   })
 }

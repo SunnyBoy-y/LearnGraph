@@ -2,14 +2,26 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { PromptInput, PromptInputTextarea } from './prompt-input'
 
-function setup() {
+function setup(enterKeyHint: 'enter' | 'send' = 'send') {
   const submit = vi.fn().mockResolvedValue(false)
   const external = vi.fn()
   const compositionStart = vi.fn(), compositionEnd = vi.fn()
-  render(<PromptInput onSubmit={submit}><PromptInputTextarea aria-label="输入测试" defaultValue="中文" onKeyDown={external} onCompositionStart={compositionStart} onCompositionEnd={compositionEnd} /><button type="submit">发送</button></PromptInput>)
+  render(<PromptInput onSubmit={submit}><PromptInputTextarea aria-label="输入测试" enterKeyHint={enterKeyHint} defaultValue="中文" onKeyDown={external} onCompositionStart={compositionStart} onCompositionEnd={compositionEnd} /><button type="submit">发送</button></PromptInput>)
   return { input: screen.getByLabelText('输入测试'), submit, external, compositionStart, compositionEnd }
 }
 describe('IME owns the composer before menu shortcuts', () => {
+  it('lets phone Return insert a newline while retaining explicit modified submit', async () => {
+    const { input, submit } = setup('enter')
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true)
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.compositionStart(input)
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce())
+  })
   it.each(['Enter', 'ArrowUp', 'ArrowDown', 'Tab', 'Escape', 'Backspace'])('does not pass composing %s to a menu or submit', key => {
     const { input, external, submit, compositionStart } = setup()
     fireEvent.compositionStart(input)

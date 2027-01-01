@@ -6,6 +6,15 @@ import { ACPSlashMenu } from "@/features/acp/acp-slash-menu";
 import { buildACPComposerRequest } from "@/features/acp/acp-composer-request";
 import { scheduleSessionRefresh } from "@/lib/session-refresh";
 import {
+  clearLearningNodeContext,
+  isLearningNodeComposerDraft,
+  learningNodeComposerDraft,
+  readLearningNodeContext,
+  storeLearningNodeContext,
+  type LearningNodeContext,
+} from "@/lib/learning-node-context";
+import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -35,6 +44,7 @@ import { parseGoalCommand } from "./chat-goal-command";
 import { ChatGoalPanel, chatGoalIsActive, chatGoalKey, useChatGoal } from "./chat-goal-panel";
 import { ChatWidthHandles } from "./chat-width-handles";
 import { useMobileChatViewport } from "./use-mobile-chat-viewport";
+import "./chat-composer.css";
 import "./mobile-chat-layout.css";
 import { useLiveChatMessages } from "./use-live-chat-messages";
 import { readComposerField, useComposerField, promoteComposerScope } from "./composer-session-state";
@@ -65,11 +75,7 @@ import {
   Mic,
   MoreHorizontal,
   Network,
-  Paperclip,
-  Pencil,
-  RefreshCcw,
   Search,
-  Send,
   Settings2,
   Smile,
   Sparkles,
@@ -84,7 +90,7 @@ import { ToolApprovalBar } from "@/components/chat/tool-approval-bar";
 import { CheckpointRewindDialog } from "@/components/chat/checkpoint-rewind-dialog";
 import { RetryMenuSettings } from "@/components/chat/retry-answer-menu";
 import { NativeModelSettingsContext } from "@/features/chat/native-widget-context";
-import { FloatingMenuContent, GenerationConfigMenu, ModelSelector } from "@/components/chat/generation-config";
+import { ComposerModelPicker } from "@/components/chat/generation-config/composer-model-picker";
 import {
   buildModelSelectorGroups,
   resolveHistoricalGenerationConfig,
@@ -94,7 +100,9 @@ import { FollowUpPrompts } from "@/components/chat/suggested-prompts";
 import { MemoryOpeningSuggestions } from "./memory-opening-suggestions";
 import { ComposerActionMenu } from "./composer-action-menu";
 import { collectPendingApprovals } from "@/features/chat/pending-approvals";
-import { mergeServerQueuedTurns } from "@/features/chat/queued-turn-sync";
+import { mergeServerQueuedTurns, type PendingSendItem } from "./queued-turn-sync";
+import { SendQueue } from "./send-queue";
+import { useQueuedMessageEditor } from "./use-queued-message-editor";
 import { useEscapeStopRun } from "@/features/chat/escape-stop-run";
 import { listSessionCheckpoints } from "@/api/checkpoints";
 import { listEgressApprovals } from "@/api/egress";
@@ -106,9 +114,8 @@ import {
   listQueuedTurns,
   promoteQueuedTurn,
   requeueQueuedTurn,
-  updateQueuedTurn,
 } from "@/api/queued-turns";
-import { beginStreamStats, deltaTextOf, markTurn, recordStreamDelta } from "@/features/chat/stream-stats";
+import { beginStreamStats, deltaTextOf, linkStreamStats, markTurn, recordStreamDelta } from "@/features/chat/stream-stats";
 import { toast } from '@/lib/notifications';
 import { adaptivePollInterval, useNetworkQuality } from '@/lib/network-quality';
 import { ComposerFeedback, useComposerFeedback } from '@/components/chat/composer-feedback';
@@ -120,19 +127,17 @@ import {
   autoTitleSession,
   branchSession,
   cancelSessionMessage,
-  cleanupDictation,
   closeSession,
   compactSessionContext,
-  confirmGraphChangeSet,
   createSession,
   discoverProviderModels,
   generateSessionSuggestedPrompts,
   getGraph,
   getMessageSnapshot,
+  getSessionCompaction,
   getSessionContextUsage,
   getSessionSuggestedPrompts,
   listMessageVersions,
-  listSessionMessageEvents,
   listProviders,
   listGraphs,
   listProjects,
@@ -143,10 +148,7 @@ import {
   lookupFile,
   parseFile,
   pollParseJob,
-  rejectGraphChangeSet,
-  retrySessionMessage,
   streamSessionMessage,
-  undoGraphChangeSet,
   updateSession,
   updateSetting,
   uploadFile,
@@ -161,8 +163,12 @@ import { voiceModelPinText, voiceStatusText } from "@/features/voice/voice-statu
 import { applyVoiceCanvasUpdate } from "@/features/voice/voice-canvas";
 import { VoiceTaskCanvas } from "@/features/voice/voice-task-canvas";
 import { ManagedChildSessionControls } from "@/features/voice/managed-agent-controls";
-import { useManagedSessionTasks } from "@/features/voice/managed-session-tasks";
-import { conversationTaskRows, mergeConversationTasks } from "@/features/voice/task-rounds";
+import { notifyStreamCompaction, type ChatStatus } from "./chat-stream-scope";
+import { createDictationCleanup } from "./dictation-cleanup";
+import { useGraphReview } from "./use-graph-review";
+import { useMessageRetry } from "./use-message-retry";
+import { useSessionReplay } from "./use-session-replay";
+import { useConversationRounds } from "./use-conversation-rounds";
 import { type VoiceTask } from "@/features/voice/voice-tasks";
 import { VoiceConversationNotice } from "@/features/voice/voice-conversation-notice";
 import { voiceSessionController } from "@/features/voice/voice-session-controller";
@@ -218,6 +224,7 @@ import {
 } from "@/components/ai-elements/prompt-input";
 import {
   dataUrlToFile,
+  isNativeApp,
   takePhoto,
   startReplyVibration,
   stopReplyVibration,
@@ -234,17 +241,8 @@ import {
   selectionExplanationRecordsEventName,
   type SelectionExplanationRecord,
 } from "@/features/chat/selection-explanation";
-import {
-  computeTranslationPopoverPosition,
-  createSelectionTranslationId,
-  listSelectionTranslations,
-  removeSelectionTranslation,
-  runSelectionTranslationRequest,
-  selectionTranslationRecordsEventName,
-  type PopoverPosition,
-  type RectBox,
-  type SelectionTranslationRecord,
-} from "@/features/chat/selection-translation";
+import { useSelectionTranslation } from "./use-selection-translation";
+import { SelectionTranslationPopover } from "./selection-translation-popover";
 import {
   markSessionGenerationFinished,
   markSessionRunning,
@@ -342,6 +340,7 @@ import {
 } from "@/lib/workspace-settings";
 import type { AsrHotword } from "@/lib/workspace-settings";
 import { ContextUsageStatus } from "@/components/chat/context-usage-status";
+import { ContextSummaryDivider } from "@/components/chat/context-summary-divider";
 import { shouldShowSuggestedPromptError } from "@/lib/suggested-prompts";
 import {
   clearSessionGoalDraft,
@@ -365,7 +364,6 @@ import type {
   MessagePart,
   MessageRetryRequest,
   MessageSelectionContext,
-  MessageSnapshot,
   Session,
 } from "@/types/sessions";
 import { usePhoneLayout, useHorizontalDragScroll } from "./chat-viewport";
@@ -379,23 +377,17 @@ import {
   type BrowserSpeechRecognition,
   type DictationCleanupSession,
   extractHotwordCandidates,
-  dictationCleanupActive,
-  DICTATION_CLEANUP_MAX_CHUNK_CHARS,
-  DICTATION_CLEANUP_CONTEXT_CHARS,
-  DICTATION_CLEANUP_MAX_FAILURES,
   resetDictationFinal,
   dedupeDictationFinal,
   type BrowserSpeechRecognitionConstructor,
   shouldFallbackEnableDictationCleanup,
 } from "./chat-dictation";
-import { applyStreamUpdates, streamEventType, isMessagePart, streamData } from "./chat-stream-updates";
+import { applyStreamUpdates, streamEventType, streamData } from "./chat-stream-updates";
 import {
   type StreamConnectionNotice,
-  streamEventFailure,
   DEFAULT_STREAM_RECONNECTS,
   streamErrorDetail,
   waitForStreamReconnect,
-  STREAM_RECONNECT_DELAYS_MS,
 } from "./stream-reconnect";
 import { StreamConnectionFeedback } from "./stream-connection";
 import {
@@ -417,34 +409,8 @@ import {
 
 export { VersionsPage } from "./versions-page";
 
-type ChatStatus = "ready" | "submitted" | "streaming" | "error";
 type GraphAction = NonNullable<MessageCreateRequest["graph_action"]>;
 type ImageSize = NonNullable<MessageCreateRequest["image_size"]>;
-
-/**
- * A message queued while the assistant is still replying. It waits above the
- * composer until the current generation finishes (auto-send), or until the user
- * picks 打断并发送 to interrupt and send it right away.
- */
-type PendingSendItem = {
-  id: string;
-  serverTurnId?: string;
-  dispatching?: boolean;
-  saving?: boolean;
-  workspaceId: string;
-  sessionId: string;
-  text: string;
-  /** Raw form attachments snapshotted at queue time (sent as-is). */
-  files: PromptInputMessage["files"];
-  /** Library files referenced via @ 资料库. */
-  pendingFiles: FileRecord[];
-  stickers: Sticker[];
-  longPaste: string | null;
-  generationMode: GenerationMode;
-  requireStreamSvg: boolean;
-  imageSize: ImageSize;
-  queuedAt: number;
-};
 
 /** Draft overrides that let a queued item replay the exact composer state. */
 type PendingSendDraft = {
@@ -496,14 +462,6 @@ const IMAGE_SIZE_OPTIONS: ReadonlyArray<{
   { value: "1152x1536", label: "3:4", detail: "1152 × 1536" },
 ];
 
-type LearningNodeContext = {
-  graphId: string;
-  nodeId?: string;
-  nodeIds?: string[];
-  nodeLabel?: string;
-  sessionId?: string;
-};
-
 type ComposerCommandId =
   | "goal"
   | "long-goal"
@@ -516,30 +474,6 @@ type ComposerCommandId =
   | "progress"
   | "practice"
   | "usage";
-
-const LEARNING_NODE_CONTEXT_STORAGE_KEY = "learngraph:active-learning-node";
-
-/** Default composer draft when a learning node becomes the active context. */
-function learningNodeComposerDraft(nodeLabel: string): string {
-  return translateUi("什么是 {v0}？", "What is {v0}?", { v0: String(nodeLabel) });
-}
-
-/**
- * True when the composer still holds an auto-generated node draft (empty, or
- * the previous “什么是 X？” fill). User-edited text is left alone on node switch.
- */
-function isLearningNodeComposerDraft(
-  text: string,
-  previousNodeLabel?: string,
-): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return true;
-  if (previousNodeLabel && trimmed === learningNodeComposerDraft(previousNodeLabel))
-    return true;
-  // Also treat any “什么是 …？” single-line draft as replaceable node fill,
-  // so switching nodes updates the prompt even if the previous label is unknown.
-  return /^什么是\s+.+？$/.test(trimmed) && !trimmed.includes("\n");
-}
 
 function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
   const seen = new Set<string>();
@@ -564,42 +498,6 @@ function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
   });
 }
 
-function readLearningNodeContext(
-  sessionId?: string,
-): LearningNodeContext | undefined {
-  try {
-    const raw = window.sessionStorage.getItem(
-      LEARNING_NODE_CONTEXT_STORAGE_KEY,
-    );
-    const value = raw ? (JSON.parse(raw) as LearningNodeContext) : undefined;
-    if (!value || typeof value.graphId !== "string") return undefined;
-    if (sessionId && value.sessionId && value.sessionId !== sessionId) {
-      return undefined;
-    }
-    return value;
-  } catch {
-    return undefined;
-  }
-}
-
-function storeLearningNodeContext(context: LearningNodeContext) {
-  try {
-    window.sessionStorage.setItem(
-      LEARNING_NODE_CONTEXT_STORAGE_KEY,
-      JSON.stringify(context),
-    );
-  } catch {
-    // Current-page state still carries the selected learning node.
-  }
-}
-
-function clearLearningNodeContext() {
-  try {
-    window.sessionStorage.removeItem(LEARNING_NODE_CONTEXT_STORAGE_KEY);
-  } catch {
-    // A new session can still clear its in-memory context.
-  }
-}
 /** Newest-window size for the initial chat hydrate. Older turns load on scroll-up. */
 const INITIAL_MESSAGE_PAGE = 50;
 const OLDER_MESSAGE_PAGE = 40;
@@ -791,221 +689,24 @@ export function ChatCanvasPage() {
     [selectionExplanationMarks, sessionId],
   );
 
-  const [selectionTranslationMarks, setSelectionTranslationMarks] = useState<
-    SelectionTranslationRecord[]
-  >(() => listSelectionTranslations(sessionId));
-  const [activeTranslationPopover, setActiveTranslationPopover] = useState<{
-    recordId: string;
-    anchorEl: HTMLElement | null;
-  } | null>(null);
-  const [translationPopoverPos, setTranslationPopoverPos] =
-    useState<PopoverPosition | null>(null);
-  const translationPopoverRef = useRef<HTMLDivElement | null>(null);
-  const translationCopy = useCopyFeedback();
-
-  useEffect(() => {
-    setSelectionTranslationMarks(listSelectionTranslations(sessionId));
-    setActiveTranslationPopover(null);
-    setTranslationPopoverPos(null);
-    const refresh = (event: Event) => {
-      const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
-      if (detail?.sessionId && detail.sessionId !== sessionId) return;
-      setSelectionTranslationMarks(listSelectionTranslations(sessionId));
-    };
-    window.addEventListener(selectionTranslationRecordsEventName(), refresh);
-    return () =>
-      window.removeEventListener(selectionTranslationRecordsEventName(), refresh);
-  }, [sessionId]);
-
-  const runSelectionTranslation = useLatestCallback(
-    (record: SelectionTranslationRecord) =>
-      runSelectionTranslationRequest(record, async () => {
-        if (providers.isPending || discoveredModels?.isPending) {
-          throw new Error(translateUi("对话模型正在加载，请稍后重试", "Chat models are loading. Please try again shortly"));
-        }
-        if (!activeModelProvider || !selectedModel?.remote) {
-          throw new Error(translateUi("请先选择可用的对话模型，再重试翻译", "Select an available chat model before retrying translation"));
-        }
-        const result = await translateSelectionText({
-          text: record.selectedText,
-          prefix: record.prefix,
-          suffix: record.suffix,
-          provider_id: activeModelProvider.id,
-          model_id: selectedModel.id,
-          thinking_mode: effectiveThinkingMode,
-        });
-        return result.translated_text;
-      }),
-  );
-
-  const handleTranslateSelection = useCallback(
-    (selection: TextSelectionMenu) => {
-      const record: SelectionTranslationRecord = {
-        id: createSelectionTranslationId(),
-        sessionId,
-        sourceMessageId: selection.source_message_id,
-        selectedText: selection.selected_text,
-        prefix: selection.prefix,
-        suffix: selection.suffix,
-        translatedText: "",
-        status: "loading",
-        createdAt: new Date().toISOString(),
-      };
-      setSelectionMenu(null);
-      window.getSelection()?.removeAllRanges();
-      setActiveTranslationPopover({ recordId: record.id, anchorEl: null });
-      void runSelectionTranslation(record);
-    },
-    [runSelectionTranslation, sessionId],
-  );
-
-  const handleOpenSelectionTranslation = useCallback(
-    (recordId: string, anchorEl: HTMLElement) => {
-      setActiveTranslationPopover((current) =>
-        current?.recordId === recordId ? null : { recordId, anchorEl },
-      );
-    },
-    [],
-  );
-
-  const activeTranslationRecord = useMemo(
-    () =>
-      activeTranslationPopover
-        ? selectionTranslationMarks.find(
-            (item) => item.id === activeTranslationPopover.recordId,
-          ) ?? null
-        : null,
-    [activeTranslationPopover, selectionTranslationMarks],
-  );
-
-  useLayoutEffect(() => {
-    if (!activeTranslationPopover || !activeTranslationRecord) {
-      setTranslationPopoverPos(null);
-      return;
-    }
-
-    const updatePosition = () => {
-      const selector = `[data-selection-translate-id="${CSS.escape(activeTranslationPopover.recordId)}"]`;
-      const nodes = Array.from(
-        document.querySelectorAll<HTMLElement>(selector),
-      );
-      const anchorNodes = nodes.length
-        ? nodes
-        : activeTranslationPopover.anchorEl?.isConnected
-          ? [activeTranslationPopover.anchorEl]
-          : [];
-      if (!anchorNodes.length) {
-        setTranslationPopoverPos(null);
-        return;
+  const { selectionTranslationMarks, handleTranslateSelection, handleOpenSelectionTranslation, popover } =
+    useSelectionTranslation(sessionId, setSelectionMenu, async (record) => {
+      if (providers.isPending || discoveredModels?.isPending) {
+        throw new Error(translateUi("对话模型正在加载，请稍后重试", "Chat models are loading. Please try again shortly"));
       }
-
-      let left = Infinity;
-      let top = Infinity;
-      let right = -Infinity;
-      let bottom = -Infinity;
-      for (const el of anchorNodes) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width === 0 && rect.height === 0) continue;
-        left = Math.min(left, rect.left);
-        top = Math.min(top, rect.top);
-        right = Math.max(right, rect.right);
-        bottom = Math.max(bottom, rect.bottom);
+      if (!activeModelProvider || !selectedModel?.remote) {
+        throw new Error(translateUi("请先选择可用的对话模型，再重试翻译", "Select an available chat model before retrying translation"));
       }
-      if (!Number.isFinite(left)) {
-        setTranslationPopoverPos(null);
-        return;
-      }
-      const anchorRect: RectBox = {
-        left,
-        top,
-        right,
-        bottom,
-        width: right - left,
-        height: bottom - top,
-      };
-
-      const containerEl =
-        anchorNodes[0]!.closest<HTMLElement>('[role="log"]') ??
-        anchorNodes[0]!.closest<HTMLElement>(".overflow-y-auto");
-      const viewportBounds: RectBox = {
-        left: 0,
-        top: 0,
-        right: window.innerWidth,
-        bottom: window.innerHeight,
-        width: window.innerWidth,
-        height: window.innerHeight,
-      };
-      let bounds = viewportBounds;
-      if (containerEl) {
-        const cRect = containerEl.getBoundingClientRect();
-        const bLeft = Math.max(viewportBounds.left, cRect.left);
-        const bTop = Math.max(viewportBounds.top, cRect.top);
-        const bRight = Math.min(viewportBounds.right, cRect.right);
-        const bBottom = Math.min(viewportBounds.bottom, cRect.bottom);
-        if (bRight > bLeft && bBottom > bTop) {
-          bounds = {
-            left: bLeft,
-            top: bTop,
-            right: bRight,
-            bottom: bBottom,
-            width: bRight - bLeft,
-            height: bBottom - bTop,
-          };
-        }
-      }
-
-      const popEl = translationPopoverRef.current;
-      const popoverSize = {
-        width: popEl ? popEl.offsetWidth || 260 : 260,
-        height: popEl ? popEl.offsetHeight || 88 : 88,
-      };
-      setTranslationPopoverPos(
-        computeTranslationPopoverPosition(anchorRect, popoverSize, bounds),
-      );
-    };
-
-    let rafId = window.requestAnimationFrame(updatePosition);
-    const timer = window.setTimeout(updatePosition, 140);
-    const schedule = () => {
-      window.cancelAnimationFrame(rafId);
-      rafId = window.requestAnimationFrame(updatePosition);
-    };
-    window.addEventListener("scroll", schedule, true);
-    window.addEventListener("resize", schedule);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(timer);
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener("resize", schedule);
-    };
-  }, [
-    activeTranslationPopover,
-    activeTranslationRecord,
-    activeTranslationRecord?.status,
-    activeTranslationRecord?.translatedText,
-  ]);
-
-  useEffect(() => {
-    if (!activeTranslationPopover) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target) return;
-      if (translationPopoverRef.current?.contains(target)) return;
-      if (target.closest("[data-selection-translate-id]")) return;
-      setActiveTranslationPopover(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setActiveTranslationPopover(null);
-      }
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [activeTranslationPopover]);
+      const result = await translateSelectionText({
+        text: record.selectedText,
+        prefix: record.prefix,
+        suffix: record.suffix,
+        provider_id: activeModelProvider.id,
+        model_id: selectedModel.id,
+        thinking_mode: effectiveThinkingMode,
+      });
+      return result.translated_text;
+    });
   const [pendingFiles, setPendingFiles] = useComposerField<FileRecord[]>(conversationResetKey, "pendingFiles", []);
   const [composerText, setComposerText] = useComposerField(conversationResetKey, "text", "");
   const [composerFiles, setComposerFiles] = useComposerField<PromptInputMessage["files"]>(conversationResetKey, "files", []);
@@ -1030,11 +731,14 @@ export function ChatCanvasPage() {
   }, [conversationResetKey]);
   const dispatchInFlightRef = queueControls.dispatching;
   const autoDispatchBlockedRef = queueControls.blocked;
-  const [queueEdit, setQueueEdit] = useComposerField(conversationResetKey, "queueEdit", { itemId: "", text: "" });
-  const queueEditing = Boolean(queueEdit.itemId);
-  const queueEditItem = pendingSendQueue.find(item => item.id === queueEdit.itemId);
-  const [queueEditSaving, setQueueEditSaving] = useState(false);
-  const queueEditSavingRef = useRef(false);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const {
+    queueEdit, setQueueEdit, queueEditing, queueEditItem, queueEditSaving,
+    handleEditQueued, cancelQueueEdit, saveQueueEdit,
+  } = useQueuedMessageEditor({
+    workspaceId, sessionId, scope: conversationResetKey, viewingScope: viewingComposerScopeRef,
+    textarea: composerTextareaRef, items: pendingSendQueue, setItems: setPendingSendQueue,
+  });
   const visibleComposerText = queueEditing ? queueEdit.text : composerText;
   const composerHasText = composerText.trim().length > 0;
   const composerHasDraft = composerHasText || pendingStickers.length > 0 ||
@@ -1105,14 +809,12 @@ export function ChatCanvasPage() {
       return next;
     });
   }, [conversationResetKey, setComposerFiles, workspaceId]);
-  const [modelSearch, setModelSearch] = useState("");
-  // Collapsed = icon + chevron, open = current mode word + chevron, matching
-  // the ChatGPT composer trigger. Drives the chip content and Ctrl+Shift+M.
+  // The desktop chip and phone top bar share the same configuration and shortcut.
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [composerInstanceKey, setComposerInstanceKey] = useState(0);
   const resumeInFlightRef = useRef<string | null>(null);
-  const resumeRetryCountsRef = useRef(new Map<string, number>());
   const [rejectProposalId, setRejectProposalId] = useState<string | null>(null);
+  const [rejectVersion, setRejectVersion] = useState<number>();
   const [rejectReason, setRejectReason] = useState("");
   const [closeDialogOpen, setCloseDialogOpen] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -1462,8 +1164,6 @@ export function ChatCanvasPage() {
   }, [sessionId, sessionStream]);
   const latestOperationId = useRef(0);
   const optimisticSessionId = useRef<string | null>(null);
-  const retryExpectedVersionRef = useRef(0);
-  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [scrollButtonHost, setScrollButtonHost] = useState<HTMLDivElement | null>(null);
   /** 待发送附件条（PromptInputAttachments）的 DOM 宿主：附件条由 portal 挂到这里，
       使其位于工作台功能条（资料/目标/联网）上方；附件状态仍归 PromptInput 所有。 */
@@ -1592,6 +1292,7 @@ export function ChatCanvasPage() {
       });
     };
     window.addEventListener("resize", scheduleSync);
+    window.visualViewport?.addEventListener('resize', scheduleSync);
     // Re-sync when the pill chrome width changes (model chip, mode switches…).
     const group = el.closest("[data-slot='input-group']");
     let lastGroupWidth = group ? group.getBoundingClientRect().width : -1;
@@ -1622,6 +1323,7 @@ export function ChatCanvasPage() {
     }
     return () => {
       window.removeEventListener("resize", scheduleSync);
+      window.visualViewport?.removeEventListener('resize', scheduleSync);
       observer?.disconnect();
       if (frame) window.cancelAnimationFrame(frame);
     };
@@ -2077,6 +1779,8 @@ export function ChatCanvasPage() {
         // 转写通道兜底（stored / realtime / 异步录音识别）。
         return (
           (provider.provider_type === "qwen" ||
+            provider.provider_type === "dashscope_native" ||
+            provider.provider_type === "openai_responses" ||
             provider.provider_type === "qwen_image_search" ||
             provider.provider_type === "openai_compatible_chat") &&
           isDashscopeProvider(provider)
@@ -2267,7 +1971,7 @@ export function ChatCanvasPage() {
             "searchapi",
             "context_dev",
           ].includes(provider.provider_type) ||
-          (provider.provider_type === "qwen" &&
+          (["qwen", "dashscope_native"].includes(provider.provider_type) &&
             Array.isArray(provider.capabilities.companion_capabilities) &&
             provider.capabilities.companion_capabilities.includes("web_search"))),
     ),
@@ -2275,7 +1979,7 @@ export function ChatCanvasPage() {
   const hasQwenCompanionSearchProvider = Boolean(
     providers.data?.some(
       (provider) =>
-        provider.provider_type === "qwen" &&
+        ["qwen", "dashscope_native"].includes(provider.provider_type) &&
         provider.enabled &&
         provider.remote_capability &&
         Array.isArray(provider.capabilities.companion_capabilities) &&
@@ -2804,405 +2508,11 @@ export function ChatCanvasPage() {
 
   // After refresh (or remount), detect in-flight assistant messages and resume
   // durable event replay so the user can keep receiving the answer.
-  useEffect(() => {
-    if (
-      sessionId === "new" ||
-      !history.isSuccess ||
-      status === "streaming" ||
-      status === "submitted"
-    ) {
-      return;
-    }
-    // A concurrent send for this session is still live — reattach UI controls.
-    if (isSessionStreaming(sessionId)) {
-      const handle = getSessionStream(sessionId);
-      if (handle) {
-        abortRef.current = handle.controller;
-        activeStreamSessionId.current = sessionId;
-        activeMessageId.current = handle.messageId;
-      }
-      setStatus("streaming");
-      return;
-    }
-    const inFlight = [...(history.data ?? [])]
-      .reverse()
-      .find(
-        (message) =>
-          message.role === "assistant" &&
-          message.provider_trace?.transport !== "acp" &&
-          IN_FLIGHT_MESSAGE_STATUSES.includes(
-            message.status as (typeof IN_FLIGHT_MESSAGE_STATUSES)[number],
-          ),
-      );
-    if (!inFlight) return;
-    if (resumeInFlightRef.current === inFlight.id) return;
-    resumeInFlightRef.current = inFlight.id;
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-    activeMessageId.current = inFlight.id;
-    activeStreamSessionId.current = sessionId;
-    registerSessionStream(sessionId, controller, inFlight.id);
-    markSessionRunning(sessionId, true);
-    setStatus("streaming");
-    // Normal cross-device observation attaches silently without showing a
-    // reconnect/resume banner; only actual transport failures surface a notice.
-    setStreamConnectionNotice(null);
-
-    void (async () => {
-      latestOperationId.current += 1;
-      beginStreamStats(inFlight.id, Date.now());
-      const streamSessionId = sessionId;
-      const messagesQueryKey = workspaceQueryKey(
-        workspaceId,
-        "messages",
-        streamSessionId,
-      );
-      let completed = false;
-      let terminalFailure = "";
-      let snapshotSeeded = false;
-      let lastEventId = "";
-      const seenEventIds = new Set<string>();
-      let lastEventSeq = 0;
-      const isViewing = () => viewingSessionIdRef.current === streamSessionId;
-      const upsertQueryMessage = (updated: Message) => {
-        queryClient.setQueryData<Message[]>(messagesQueryKey, (current) => {
-          if (!current?.length) return [updated];
-          let found = false;
-          const next = current.map((item) => {
-            if (item.id !== updated.id) return item;
-            found = true;
-            return updated;
-          });
-          return found ? next : [...next, updated];
-        });
-      };
-      const seedFromSnapshot = (snapshot: MessageSnapshot): boolean => {
-        if (
-          TERMINAL_MESSAGE_STATUSES.includes(
-            snapshot.status as (typeof TERMINAL_MESSAGE_STATUSES)[number],
-          )
-        ) {
-          upsertQueryMessage(snapshot);
-          completed = true;
-          return true;
-        }
-        lastEventId = snapshot.last_event_id ?? "";
-        lastEventSeq = snapshot.last_sequence ?? 0;
-        snapshotSeeded = true;
-        setLocalMessages((current) => {
-          const normalizedStatus =
-            snapshot.status === "pending" ? "streaming" : snapshot.status;
-          const seeded: Message = { ...snapshot, status: normalizedStatus };
-          const existing = current.find((item) => item.id === snapshot.id);
-          if (existing) {
-            return current.map((item) =>
-              item.id === snapshot.id ? seeded : item,
-            );
-          }
-          return [...current, seeded];
-        });
-        return false;
-      };
-      const frameQueue = createStreamRenderQueue(
-        (updates) => {
-          setLocalMessages((current) => {
-            const existing = current.find((item) => item.id === inFlight.id);
-            if (existing) {
-              return current.map((message) =>
-                message.id === inFlight.id
-                  ? applyStreamUpdates(message, updates)
-                  : message,
-              );
-            }
-            return [
-              ...current,
-              applyStreamUpdates(
-                {
-                  ...inFlight,
-                  status: "streaming",
-                },
-                updates,
-              ),
-            ];
-          });
-        },
-        { isViewing },
-      );
-      const consume = (data: Record<string, unknown>) => {
-        recordStreamDelta(inFlight.id, deltaTextOf(data));
-        const eventId =
-          typeof data.event_id === "string" ? data.event_id : "";
-        // Sequence cursor dedupe (dsh event-window style): replay events are
-        // seq-monotonic, so a numeric cursor replaces the ever-growing Set
-        // with O(1) memory; the Set stays only as a fallback for events
-        // without a sequence field.
-        const sequence =
-          typeof data.sequence === "number" ? data.sequence : 0;
-        if (sequence > 0) {
-          if (sequence <= lastEventSeq) return;
-          lastEventSeq = sequence;
-        } else if (eventId && seenEventIds.has(eventId)) {
-          return;
-        } else if (eventId) {
-          seenEventIds.add(eventId);
-        }
-        if (eventId) lastEventId = eventId;
-        const type = streamEventType(data);
-        if (type === "message.completed") completed = true;
-        if (type === "message.failed")
-          terminalFailure = streamEventFailure(data);
-        if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
-        // A resumable interruption parks the message as `interrupted`. Treat it
-        // as a finished generation (stop polling, refresh persisted state) so
-        // the durable message reflected from the server can render its
-        // "已中断（可重试）" affordance; it is not an error.
-        if (type === "message.interrupted") completed = true;
-        handleCompactionStreamEvent(
-          type,
-          typeof data.payload === "object" && data.payload !== null
-            ? (data.payload as Record<string, unknown>)
-            : undefined,
-          streamSessionId,
-        );
-        if ((type || isMessagePart(data.part)) && isViewing()) {
-          setStatus("streaming");
-          setStreamConnectionNotice(null);
-        }
-        frameQueue.push(data);
-      };
-      try {
-        let consecutiveFailures = 0;
-        // Exponential back-off for the replay poll: a steady in-flight stream
-        // whose generator is momentarily idle (between agent steps) should not
-        // hammer the GET events endpoint at a flat 400ms cadence. Each round
-        // that does NOT advance the durable cursor doubles the wait up to 4s;
-        // any new replay event resets it, restoring near-instant delivery when
-        // the stream is productive.
-        let pollDelayMs = 400;
-        while (!controller.signal.aborted) {
-          if (controller.signal.aborted) break;
-          if (!snapshotSeeded) {
-            try {
-              const initialSnapshot = await getMessageSnapshot(
-                streamSessionId,
-                inFlight.id,
-                undefined,
-                { signal: controller.signal },
-              );
-              consecutiveFailures = 0;
-              if (isViewing()) setStreamConnectionNotice(null);
-              if (seedFromSnapshot(initialSnapshot)) break;
-            } catch (error) {
-              if (controller.signal.aborted) throw error;
-              consecutiveFailures += 1;
-              pollDelayMs = Math.min(pollDelayMs * 2, 4_000);
-              if (isViewing()) {
-                setStreamConnectionNotice({
-                  phase:
-                    consecutiveFailures >= DEFAULT_STREAM_RECONNECTS
-                      ? "failed"
-                      : "reconnecting",
-                  attempt: consecutiveFailures,
-                  maxAttempts: DEFAULT_STREAM_RECONNECTS,
-                  detail: streamErrorDetail(error),
-                });
-              }
-              if (consecutiveFailures >= DEFAULT_STREAM_RECONNECTS) {
-                throw error;
-              }
-              await waitForStreamReconnect(
-                Math.max(0, STREAM_RECONNECT_DELAYS_MS.findIndex((delay) => delay >= pollDelayMs)),
-                controller.signal,
-              );
-              continue;
-            }
-          }
-          const lastEventIdBefore = lastEventId;
-          try {
-            const replay = await listSessionMessageEvents(
-              streamSessionId,
-              inFlight.id,
-              {
-                afterEventId: lastEventId || undefined,
-                signal: controller.signal,
-              },
-            );
-            replay.forEach((event) =>
-              consume(event as Record<string, unknown>),
-            );
-            if (consecutiveFailures > 0 && isViewing()) {
-              setStreamConnectionNotice(null);
-            }
-            consecutiveFailures = 0;
-            pollDelayMs =
-              lastEventId !== lastEventIdBefore
-                ? 400
-                : Math.min(pollDelayMs * 2, 4_000);
-          } catch (error) {
-            if (controller.signal.aborted) throw error;
-            if (error instanceof ApiError && error.code === "last_event_not_found") {
-              snapshotSeeded = false;
-              continue;
-            }
-            consecutiveFailures += 1;
-            pollDelayMs = Math.min(pollDelayMs * 2, 4_000);
-            if (isViewing()) {
-              setStreamConnectionNotice({
-                phase:
-                  consecutiveFailures >= DEFAULT_STREAM_RECONNECTS
-                    ? "failed"
-                    : "reconnecting",
-                attempt: consecutiveFailures,
-                maxAttempts: DEFAULT_STREAM_RECONNECTS,
-                detail: streamErrorDetail(error),
-              });
-            }
-            if (consecutiveFailures >= DEFAULT_STREAM_RECONNECTS) {
-              throw error;
-            }
-          }
-          if (completed || terminalFailure) break;
-          // Also re-check persisted status in case the generator finished
-          // without more events (e.g. process restarted mid-stream).
-          // Snapshot only the in-flight message — re-downloading the entire
-          // history on every poll tick was a major multi-session RAM spike.
-          try {
-            const refreshed = await getMessageSnapshot(
-              streamSessionId,
-              inFlight.id,
-              undefined,
-              { signal: controller.signal },
-            );
-            if (
-              refreshed &&
-              TERMINAL_MESSAGE_STATUSES.includes(
-                refreshed.status as (typeof TERMINAL_MESSAGE_STATUSES)[number],
-              )
-            ) {
-              upsertQueryMessage(refreshed);
-              completed = true;
-              break;
-            }
-          } catch {
-            // ignore and keep polling events
-          }
-          await waitForStreamReconnect(
-            Math.max(0, STREAM_RECONNECT_DELAYS_MS.findIndex((delay) => delay >= pollDelayMs)),
-            controller.signal,
-          );
-        }
-        await frameQueue.drain();
-        if (terminalFailure) {
-          const terminalStatus =
-            terminalFailure === "生成已取消。" ? "cancelled" : "failed";
-          upsertQueryMessage({ ...inFlight, status: terminalStatus });
-          clearSessionStream(streamSessionId, controller);
-          markSessionRunning(streamSessionId, false);
-          void queryClient.invalidateQueries({ queryKey: messagesQueryKey });
-          setLocalMessages((current) =>
-            current.filter((message) => message.id !== inFlight.id),
-          );
-          if (isViewing()) {
-            setStatus("error");
-            setStreamConnectionNotice(terminalFailure === "生成已取消。" ? {
-              phase: "failed",
-              attempt: 0,
-              maxAttempts: DEFAULT_STREAM_RECONNECTS,
-              detail: terminalFailure,
-            } : null);
-          } else if (terminalStatus === "failed") {
-            markSessionGenerationFinished(streamSessionId, { viewing: false, error: true });
-          }
-          return;
-        }
-        if (completed) {
-          try {
-            const finalSnapshot = await getMessageSnapshot(
-              streamSessionId,
-              inFlight.id,
-            );
-            upsertQueryMessage(finalSnapshot);
-          } catch {
-            upsertQueryMessage({ ...inFlight, status: "completed" });
-          }
-          // Release the stream handle BEFORE invalidating queries so
-          // readVisibleSessionTimeline does not short-circuit and return
-          // the stale in-flight cache (which would re-trigger this effect).
-          clearSessionStream(streamSessionId, controller);
-          await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
-          void scheduleSessionRefresh(queryClient, workspaceId);
-          // Always drop the optimistic row once the durable message is terminal,
-          // even if the user is currently looking at another session.
-          setLocalMessages((current) =>
-            current.filter((message) => message.id !== inFlight.id),
-          );
-          if (isViewing()) {
-            setStatus("ready");
-            setStreamConnectionNotice(null);
-            markSessionGenerationFinished(streamSessionId, { viewing: true });
-          } else {
-            markSessionGenerationFinished(streamSessionId, { viewing: false });
-          }
-          return;
-        }
-      } catch (error) {
-        // The old latch permanently blocked all later attempts. Retry a failed
-        // replay a bounded number of times with back-off; do not spin forever
-        // when the API/provider is genuinely unavailable.
-        const retryCount = (resumeRetryCountsRef.current.get(inFlight.id) ?? 0) + 1;
-        resumeRetryCountsRef.current.set(inFlight.id, retryCount);
-        if (!controller.signal.aborted && retryCount <= 2) {
-          window.setTimeout(() => {
-            if (resumeInFlightRef.current === inFlight.id) {
-              resumeInFlightRef.current = null;
-            }
-            void queryClient.invalidateQueries({
-              exact: true,
-              queryKey: workspaceQueryKey(
-                workspaceId,
-                "messages",
-                streamSessionId,
-              ),
-            });
-          }, retryCount * 5_000);
-        }
-        markSessionRunning(streamSessionId, false);
-        if (controller.signal.aborted) {
-          if (isViewing()) setStatus("ready");
-          return;
-        }
-        if (isViewing()) {
-          setStatus("error");
-          setStreamConnectionNotice({
-            phase: "failed",
-            attempt: DEFAULT_STREAM_RECONNECTS,
-            maxAttempts: DEFAULT_STREAM_RECONNECTS,
-            detail: streamErrorDetail(error),
-          });
-        } else {
-          markSessionGenerationFinished(streamSessionId, { viewing: false, error: true });
-        }
-      } finally {
-        if (completed || terminalFailure) {
-          resumeRetryCountsRef.current.delete(inFlight.id);
-          if (resumeInFlightRef.current === inFlight.id) {
-            resumeInFlightRef.current = null;
-          }
-        }
-        clearSessionStream(streamSessionId, controller);
-        if (abortRef.current === controller) abortRef.current = null;
-        if (activeMessageId.current === inFlight.id)
-          activeMessageId.current = null;
-        if (activeStreamSessionId.current === streamSessionId)
-          activeStreamSessionId.current = null;
-      }
-    })();
-
-    // Intentionally no abort on unmount/session switch — concurrent sessions
-    // keep replaying until the user stops this session or it finishes.
-    return undefined;
-  }, [history.data, history.isSuccess, queryClient, sessionId, setLocalMessages, status, workspaceId]);
+  const streamScope = {
+    workspaceId, sessionId, queryClient, setLocalMessages, setStatus, abortRef,
+    activeMessageId, activeStreamSessionId, viewingSessionIdRef, latestOperationId,
+  };
+  useSessionReplay(streamScope, { history, status, setStreamConnectionNotice, resumeInFlightRef });
 
   const initialScrolledSessionRef = useRef<string | null>(null);
   const initialScrollRaf2Ref = useRef<number | null>(null);
@@ -3381,14 +2691,9 @@ export function ChatCanvasPage() {
     selectedModelId,
     sessionId,
   ]);
-  const managedTasks = useManagedSessionTasks(sessionId !== "new" && currentSession?.session_kind !== "agent" ? sessionId : null);
-  const currentVoiceTasks = voiceSnapshotForGating.sessionId === sessionId ? voiceSnapshotForGating.tasks : [];
-  const roundTasks = useMemo(() => mergeConversationTasks(managedTasks.tasks, currentVoiceTasks), [managedTasks.tasks, currentVoiceTasks]);
-  const taskRows = useMemo(() => conversationTaskRows(messages, roundTasks), [messages, roundTasks]);
-  const liveTaskIds = useRef(new Set<string>());
-  liveTaskIds.current = new Set(currentVoiceTasks.map(task => task.taskId));
-  const acknowledgeRoundScene = useCallback((taskId:string, anchors:string[], state:"rendered"|"failed"="rendered") =>
-    liveTaskIds.current.has(taskId) ? voiceSessionController.acknowledgeScene(taskId, anchors, state) : managedTasks.rendered(taskId, anchors, state), [managedTasks.rendered]);
+  const { roundTasks, taskRows, acknowledgeRoundScene, hasLiveTask } = useConversationRounds(
+    sessionId, currentSession?.session_kind === "agent", messages, voiceSnapshotForGating,
+  );
   const persistedNodeGraph = useQuery({
     queryKey: workspaceQueryKey(
       workspaceId,
@@ -3493,8 +2798,11 @@ export function ChatCanvasPage() {
     const persisted = history.data ?? [];
     if (!persisted.length) return "0";
     const last = persisted[persisted.length - 1];
-    return `${persisted.length}:${last.id}:${last.status}`;
+    const versions = persisted.map((message) => message.version).join(",");
+    return `${persisted.length}:${last.id}:${last.status}:${versions}`;
   }, [history.data]);
+  const canEstimateContext = contextUsageEnabled && sessionId !== "new" &&
+    generationMode === "text" && Boolean(activeModelProvider);
   const contextUsage = useQuery({
     queryKey: workspaceQueryKey(
       workspaceId,
@@ -3511,11 +2819,7 @@ export function ChatCanvasPage() {
         model_id: selectedModel?.id,
         agent_mode: effectiveAgentMode,
       }),
-    enabled:
-      contextUsageEnabled &&
-      sessionId !== "new" &&
-      generationMode === "text" &&
-      Boolean(activeModelProvider),
+    enabled: canEstimateContext,
     // A new timeline stamp refreshes the estimate without interrupting the open sheet.
     placeholderData: (previous, query) => {
       const key = query?.queryKey;
@@ -3525,33 +2829,21 @@ export function ChatCanvasPage() {
     },
     staleTime: 30_000,
   });
+  // Share the usage invalidation prefix, including manual compaction and SSE replay.
+  const summaryOnly = !canEstimateContext || contextUsage.isError;
+  const summaryQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "context-usage", sessionId, "summary-only", persistedTimelineStamp),
+    queryFn: ({ signal }) => getSessionCompaction(sessionId, signal),
+    enabled: summaryOnly && sessionId !== "new" && Boolean(history.data?.length) &&
+      (!providers.isPending || !contextUsageEnabled || generationMode !== "text"),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const compaction = summaryOnly
+    ? (summaryQuery.isSuccess ? summaryQuery.data : null)
+    : (contextUsage.isPlaceholderData ? null : contextUsage.data?.compaction);
   const [statsSheetSession, setStatsSheetSession] = useState<string | null>(null);
   const statsAvailable = contextUsageEnabled && generationMode === "text" && sessionId !== "new" && Boolean(contextUsage.data);
-  const handleCompactionStreamEvent = useCallback(
-    (
-      type: string | null | undefined,
-      payload: Record<string, unknown> | undefined,
-      targetSessionId: string,
-    ) => {
-      if (type === "context.compaction.started") {
-        toast.info(translateUi("正在压缩上下文以释放空间…", "Compacting context to free up space…"));
-        return;
-      }
-      if (type === "context.compaction.completed") {
-        void queryClient.invalidateQueries({
-          queryKey: workspaceQueryKey(workspaceId, "context-usage", targetSessionId),
-        });
-        const before = typeof payload?.estimated_tokens_before === "number" ? payload.estimated_tokens_before : null;
-        const after = typeof payload?.estimated_tokens_after === "number" ? payload.estimated_tokens_after : null;
-        if (before !== null && after !== null && after < before) {
-          toast.success(translateUi("上下文已自动压缩（{v0}k → {v1}k tok）", "Context compacted automatically ({v0}k → {v1}k tokens)", { v0: String(Math.round(before / 1000)), v1: String(Math.round(after / 1000)) }));
-        } else {
-          toast.success(translateUi("上下文已自动压缩", "Context compacted automatically"));
-        }
-      }
-    },
-    [queryClient, workspaceId, uiLocale()],
-  );
   const autoTitleModel = useMemo(
     () =>
       readChatFeatureModelSetting(
@@ -4391,6 +3683,9 @@ export function ChatCanvasPage() {
     sessionIsClosed ||
     closeSessionMutation.isPending ||
     goalFlow.busy;
+  const canShowSticker = !voiceModeOpen && generationMode === "text";
+  const stickerDisabled = sessionIsClosed || closeSessionMutation.isPending || goalFlow.busy || (goalMode && !effectiveAgentMode);
+  const attachmentDisabled = sessionIsClosed || voiceBlocksComposer || goalFlow.busy || (generationMode === "image" && !imageEditEnabled);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
@@ -5032,6 +4327,7 @@ export function ChatCanvasPage() {
                   activeMessageId.current = data.message_id;
                 }
                 setSessionStreamMessageId(targetSessionId, data.message_id);
+                linkStreamStats(assistant.id, persistedAssistantId, assistant.version);
                 markPersistedId(assistant.id, persistedAssistantId);
               }
               const eventPayload =
@@ -5089,7 +4385,7 @@ export function ChatCanvasPage() {
                     });
                 }
               }
-              handleCompactionStreamEvent(type, eventPayload, targetSessionId);
+              notifyStreamCompaction(queryClient, workspaceId, type, eventPayload, targetSessionId);
               if (type === "message.completed" || type === "message.interrupted") completed = true;
               if (type === "message.failed") {
                 const errorPayload =
@@ -5329,6 +4625,7 @@ export function ChatCanvasPage() {
     [
       queryClient,
       conversationResetKey,
+      autoDispatchBlockedRef,
       longGoalActive,
       stopState.phase,
       activeModelProvider,
@@ -6264,52 +5561,6 @@ export function ChatCanvasPage() {
     [dispatchQueuedSend, sessionId, stopCurrentGeneration, waitForAbortSettle, dispatchInFlightRef, autoDispatchBlockedRef, setPendingSendQueue],
   );
 
-  /** Edit in the existing textarea while leaving the separate draft untouched. */
-  const handleEditQueued = useCallback((item: PendingSendItem) => {
-    if (item.workspaceId !== workspaceId || item.sessionId !== sessionId || item.dispatching || item.saving || queueEditing || queueEditSavingRef.current) return;
-    setQueueEdit({ itemId: item.id, text: item.text });
-    window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
-  }, [workspaceId, sessionId, queueEditing, setQueueEdit]);
-
-  const cancelQueueEdit = useCallback(() => {
-    if (queueEditSavingRef.current) return;
-    setQueueEdit({ itemId: "", text: "" });
-    window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
-  }, [setQueueEdit]);
-
-  const saveQueueEdit = useCallback(async () => {
-    if (!queueEditing || queueEditSavingRef.current) return;
-    const item = queueEditItem;
-    if (!item || item.dispatching || item.saving) {
-      toast.error(translateUi("这条消息已发送或移除，请先复制需要保留的编辑内容。", "This message was sent or removed. Copy any edits you want to keep."));
-      return;
-    }
-    queueEditSavingRef.current = true;
-    setQueueEditSaving(true);
-    try {
-      if (item.serverTurnId && sessionId !== "new") {
-        const saved = await updateQueuedTurn(sessionId, item.serverTurnId, { content: queueEdit.text });
-        // Fence stale polling results before updating the local queue.
-        await queryClient.cancelQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
-        queryClient.setQueryData<Awaited<ReturnType<typeof listQueuedTurns>>>(
-          workspaceQueryKey(workspaceId, "queued-turns", sessionId),
-          current => current ? { ...current, items: current.items.map(entry => entry.id === item.serverTurnId ? saved : entry) } : current,
-        );
-      }
-      setPendingSendQueue(current => current.map(entry => entry.id === item.id ? { ...entry, text: queueEdit.text } : entry));
-      setQueueEdit({ itemId: "", text: "" });
-      if (viewingComposerScopeRef.current === conversationResetKey) {
-        window.requestAnimationFrame(() => composerTextareaRef.current?.focus({ preventScroll: true }));
-      }
-    } catch {
-      toast.error(translateUi("待发消息修改未保存，编辑内容已保留，请重试。", "Edit not saved. Your changes were kept; try again."));
-    } finally {
-      queueEditSavingRef.current = false;
-      setQueueEditSaving(false);
-      if (item.serverTurnId) void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "queued-turns", sessionId) });
-    }
-  }, [queueEditing, queueEditItem, queueEdit.text, sessionId, workspaceId, conversationResetKey, queryClient, setPendingSendQueue, setQueueEdit]);
-
   /** 取消发送：把队列条目丢弃。 */
   const handleCancelQueued = useCallback(async (id: string) => {
     const target = pendingSendQueueRef.current.find((entry) => entry.id === id);
@@ -6375,145 +5626,14 @@ export function ChatCanvasPage() {
     status,
    dispatchInFlightRef, autoDispatchBlockedRef, setPendingSendQueue]);
 
-  const reviewGraphChange = useMutation({
-    mutationFn: ({
-      decision,
-      proposalId,
-      reason,
-    }: {
-      decision: "confirm" | "reject" | "undo";
-      proposalId: string;
-      reason?: string;
-    }) => {
-      if (decision === "confirm") {
-        return confirmGraphChangeSet(sessionId, proposalId);
-      }
-      if (decision === "undo") {
-        return undoGraphChangeSet(sessionId, proposalId);
-      }
-      return rejectGraphChangeSet(sessionId, proposalId, reason);
-    },
-    onSuccess: async (changeSet) => {
-      // The server persists the resolved component snapshot, but updating the
-      // active message cache first keeps the proposal controls from remaining
-      // actionable while the refetch is in flight.
-      const allowedEvents =
-        changeSet.status === "confirmed"
-          ? (["undo"] as string[])
-          : ([] as string[]);
-      queryClient.setQueryData<Message[]>(workspaceQueryKey(workspaceId, "messages", sessionId), (current) =>
-        current?.map((message) => ({
-          ...message,
-          parts: message.parts.map((part) => {
-            const component = part.data;
-            const props = component?.props as Record<string, unknown> | undefined;
-            if (
-              part.type !== "component" ||
-              component?.component_type !== "graph_update_proposal" ||
-              !props ||
-              props.proposal_id !== changeSet.id
-            ) {
-              return part;
-            }
-            return {
-              ...part,
-              data: {
-                ...component,
-                allowed_events: allowedEvents,
-                props: {
-                  ...props,
-                  graph_id: changeSet.graph_id,
-                  status: changeSet.status,
-                  confirmed_revision: changeSet.confirmed_revision,
-                  confirmation_required: false,
-                  can_undo: changeSet.status === "confirmed",
-                  rejection_reason: changeSet.rejection_reason,
-                },
-              },
-            };
-          }),
-        })),
-      );
-      queryClient.setQueryData<Session[]>(workspaceQueryKey(workspaceId, "sessions"), (current) =>
-        current?.map((item) =>
-          item.id === sessionId
-            ? {
-                ...item,
-                // Undo of a create proposal may clear session.graph_id; keep the
-                // cache consistent with the change-set payload either way.
-                graph_id:
-                  changeSet.status === "undone" && !changeSet.graph_id
-                    ? null
-                    : (changeSet.graph_id ?? item.graph_id),
-              }
-            : item,
-        ),
-      );
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) }),
-        queryClient.invalidateQueries({
-          queryKey: workspaceQueryKey(workspaceId, "graph-change-sets", sessionId),
-        }),
-        scheduleSessionRefresh(queryClient, workspaceId),
-        queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "graphs") }),
-        changeSet.graph_id
-          ? queryClient.invalidateQueries({
-              queryKey: workspaceQueryKey(workspaceId, "graph", changeSet.graph_id),
-            })
-          : Promise.resolve(),
-      ]);
-      // 确认 create 提案视作通过审核：拉取已发布的真实图谱并广播到右侧预览。
-      if (
-        goalMode && changeSet.status === "confirmed" &&
-        changeSet.mode === "create" &&
-        changeSet.graph_id
-      ) {
-        try {
-          const publishedGraph = await getGraph(changeSet.graph_id);
-          window.dispatchEvent(
-            new CustomEvent("learngraph:goal-graph-preview", {
-              detail: {
-                scopeKey: conversationResetKey,
-                submittedPrompt: "",
-                title: publishedGraph.title,
-                answers: [],
-                questionCount: 0,
-                phase: "approved",
-                graphNodes: publishedGraph.nodes,
-                graphEdges: publishedGraph.edges,
-              },
-            }),
-          );
-        } catch {
-          // 右侧预览降级：消息内的提案快照仍会展示为已通过审核，不做阻塞。
-        }
-      }
+  const { submitGraphReview, graphReviewPending } = useGraphReview({
+    sessionId, workspaceId, goalMode, conversationResetKey,
+    onResolved: () => {
       setLocalMessages([]);
       setRejectProposalId(null);
       setRejectReason("");
-      toast.success(
-        changeSet.status === "confirmed"
-          ? changeSet.mode === "create"
-            ? translateUi("图谱已通过审核并发布（修订 v{v0}）", "Graph approved and published (revision v{v0})", { v0: String(changeSet.confirmed_revision) })
-            : translateUi("图谱提案已写入修订 v{v0}", "Graph proposal applied as revision v{v0}", { v0: String(changeSet.confirmed_revision) })
-          : changeSet.status === "undone"
-            ? translateUi("图谱提案写入已撤销", "Graph proposal changes reverted")
-            : translateUi("图谱提案已拒绝，正式图谱未被修改", "Proposal rejected. The published graph is unchanged"),
-      );
     },
-    onError: (error) => toast.error(error),
   });
-
-  const graphReviewPendingRef = useRef(false);
-  const submitGraphReview = useCallback((payload: Parameters<typeof reviewGraphChange.mutate>[0]) => {
-    if (graphReviewPendingRef.current) return;
-    graphReviewPendingRef.current = true;
-    const notification = toast.loading(translateUi("正在处理图谱变更…", "Processing graph changes…"));
-    void reviewGraphChange.mutateAsync(payload).catch(() => { /* mutation reports the error */ }).finally(() => {
-      graphReviewPendingRef.current = false;
-      toast.dismiss(notification);
-    });
-  }, [reviewGraphChange, uiLocale()]);
 
   const handleComponentAction = useCallback(
     (action: TrustedComponentAction) => {
@@ -6550,13 +5670,16 @@ export function ChatCanvasPage() {
           toast.error(translateUi("提案缺少有效标识，未执行任何图谱修改。", "This proposal has no valid ID. No graph changes were made."));
           return;
         }
+        const version = typeof action.payload.version === "number" ? action.payload.version : undefined;
         if (action.event === "confirm") {
-          submitGraphReview({ decision: "confirm", proposalId });
+          return submitGraphReview({ decision: "confirm", proposalId, version });
         } else if (action.event === "reject") {
+          setRejectVersion(version);
           setRejectProposalId(proposalId);
           setRejectReason("");
-        } else if (action.event === "undo") {
-          submitGraphReview({ decision: "undo", proposalId });
+        } else if (action.event === "undo" || action.event === "redo") {
+          const revision = typeof action.payload.revision === "number" ? action.payload.revision : undefined;
+          return submitGraphReview({ decision: action.event, proposalId, revision });
         }
         return;
       }
@@ -7023,117 +6146,11 @@ ${detail.text!.trim()}` : detail.text!.trim(),
     };
   }, [conversationResetKey]);
 
-  const dictationEngine = useMemo(() => {
-    const apply = (session: DictationCleanupSession) => {
-      // 新一轮听写开始后,旧会话的迟到整理结果不再写入输入框。
-      if (dictationCleanupSessionRef.current !== session) return;
-      const transcript = (
-        session.cleaned +
-        session.active +
-        session.pending +
-        session.interim
-      ).trim();
-      const nextText = [session.prefix, transcript]
-        .filter(Boolean)
-        .join(session.prefix ? " " : "");
-      setComposerText((current) => {
-        // 停止监听后,如果用户已手动编辑输入框,迟到的整理结果不再覆盖。
-        if (session.recognitionEnded && current !== session.lastRendered)
-          return current;
-        session.lastRendered = nextText;
-        return nextText;
-      });
-    };
-
-    const finish = (session: DictationCleanupSession) => {
-      if (dictationCleanupSessionRef.current === session)
-        setDictationFinalizing(null);
-    };
-
-    async function flush(session: DictationCleanupSession): Promise<void> {
-      if (session.inFlight) return;
-      if (!dictationCleanupActive(session) || !session.pending.trim()) {
-        if (session.pending) {
-          session.cleaned += session.pending;
-          session.pending = "";
-          apply(session);
-        }
-        finish(session);
-        return;
-      }
-      const chunk = session.pending.slice(0, DICTATION_CLEANUP_MAX_CHUNK_CHARS);
-      session.pending = session.pending.slice(chunk.length);
-      session.active = chunk;
-      session.inFlight = true;
-      const contextTail = (
-        (session.prefix ? `${session.prefix} ` : "") + session.cleaned
-      ).slice(-DICTATION_CLEANUP_CONTEXT_CHARS);
-      try {
-        const result = await cleanupDictation({
-          text: chunk,
-          context: contextTail,
-          provider_id: session.providerId,
-          model_id: session.modelId,
-        });
-        session.failures = 0;
-        // 等待期间用户点击了跳过:废弃迟到的整理结果,保留原始转写。
-        // 整段均为语气词时,整理结果可以为空字符串。
-        session.cleaned += session.degraded ? chunk : result.text;
-      } catch {
-        // 失败时保留原始转写,内容永不丢失;连续失败则本次听写降级,
-        // 停止继续发起计费调用。
-        session.cleaned += chunk;
-        session.failures += 1;
-        if (
-          session.failures >= DICTATION_CLEANUP_MAX_FAILURES &&
-          !session.degraded
-        ) {
-          session.degraded = true;
-          toast.message(translateUi("语音智能整理暂不可用", "Dictation cleanup is unavailable"), {
-            description: translateUi("本次听写将保留原始转写。", "The original transcription will be kept."),
-          });
-        }
-      } finally {
-        session.active = "";
-        session.inFlight = false;
-      }
-      apply(session);
-      if (session.pending) void flush(session);
-      else finish(session);
-    }
-
-    return {
-      apply,
-      // 仅在听写结束后调用:一次性整理全部原始转写(超长时按序分段)。
-      polish: (session: DictationCleanupSession) => void flush(session),
-    };
-  }, [setComposerText, uiLocale()]);
-
-  // 听写结束后的共享收尾:有待整理文本且未跳过则进入润色阶段,否则直接
-  // 采用原始转写并收起标签。
-  const finishDictationSession = useCallback(
-    (session: DictationCleanupSession) => {
-      if (dictationCleanupSessionRef.current !== session) return;
-      session.recognitionEnded = true;
-      // 实时听写可能残留未定稿的 partial 文本,并入待整理内容以免丢失。
-      if (session.interim) {
-        session.pending += session.interim;
-        session.interim = "";
-      }
-      if (dictationCleanupActive(session) && session.pending.trim()) {
-        setDictationFinalizing("polishing");
-        dictationEngine.polish(session);
-      } else {
-        if (session.pending) {
-          session.cleaned += session.pending;
-          session.pending = "";
-          dictationEngine.apply(session);
-        }
-        setDictationFinalizing(null);
-      }
-    },
-    [dictationEngine],
+  const dictationEngine = useMemo(
+    () => createDictationCleanup(dictationCleanupSessionRef, setComposerText, setDictationFinalizing),
+    [setComposerText],
   );
+  const finishDictationSession = dictationEngine.finish;
 
   const toggleDictation = useCallback(() => {
     if (isListening) {
@@ -7608,23 +6625,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   }, [isListening, dictationFinalizing, composerText, submitPrompt]);
 
   const skipDictationFinalizing = useCallback(() => {
-    // 跳过收尾:转写阶段丢弃未完成的语音段,润色阶段废弃在途整理结果,
-    // 两种情况都立即采用已有的原始转写。
     providerDictationRef.current?.abort();
     providerDictationRef.current = null;
-    setDictationFinalizing(null);
-    const session = dictationCleanupSessionRef.current;
-    if (!session) return;
-    session.degraded = true;
-    if (session.interim) {
-      session.pending += session.interim;
-      session.interim = "";
-    }
-    if (!session.inFlight && session.pending) {
-      session.cleaned += session.pending;
-      session.pending = "";
-      dictationEngine.apply(session);
-    }
+    dictationEngine.skip();
   }, [dictationEngine]);
 
   const branch = useMutation({
@@ -7669,323 +6672,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       setEditingMessageContent("");
     },
   });
-  const reconcileRetryHistory = async (
-    sourceSessionId: string,
-    messageId: string,
-    minimumVersion: number,
-    statuses: readonly string[],
-  ) => {
-    const sourceMessage = await confirmedSessionMessages(
-      sourceSessionId,
-      messageId,
-      statuses,
-      minimumVersion,
-    );
-    queryClient.setQueryData<Message[]>(
-      workspaceQueryKey(workspaceId, "messages", sourceSessionId),
-      (current) => mergeMessageIntoCache(current, sourceMessage),
-    );
-    if (sessionId !== sourceSessionId) {
-      // Retry versions live on the source session; just invalidate the viewing
-      // session cache rather than re-fetching a full timeline.
-      void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) });
-    }
-    return sourceMessage;
-  };
-  const retry = useMutation<
-    { messageId: string; expectedVersion: number; status: "cancelled" | "completed"; tempId: string },
-    Error,
-    {
-      messageId: string;
-      requestMessageId?: string;
-      sourceSessionId: string;
-      payload: MessageRetryRequest;
-    }
-  >({
-    mutationFn: async ({
-      messageId,
-      requestMessageId,
-      sourceSessionId,
-      payload,
-    }) => {
-      setStatus("submitted");
-      latestOperationId.current += 1;
-      const stamp = Date.now();
-      const tempId = `temp-retry-${stamp}`;
-      const sourceMessage =
-        queryClient
-          .getQueryData<Message[]>(workspaceQueryKey(workspaceId, "messages", sourceSessionId))
-          ?.find((message) => message.id === messageId) ??
-        messages.find((message) => message.id === messageId);
-      const currentVersion = sourceMessage?.version ?? 0;
-      const expectedVersion = currentVersion + 1;
-      retryExpectedVersionRef.current = expectedVersion;
-      const retryMessage: Message = {
-        id: tempId,
-        workspace_id: workspaceId,
-        session_id: sourceSessionId,
-        parent_message_id: requestMessageId ?? messageId,
-        role: "assistant",
-        version: expectedVersion,
-        status: "streaming",
-        content: "",
-        parts: [],
-        provider_trace: sourceMessage ? { optimistic_target_message_id: messageId } : {},
-        created_at: new Date().toISOString(),
-      };
-      const traceId = createUuid();
-      beginStreamStats(tempId, Date.now(), { traceId, start: performance.now(), marks: {} });
-      setLocalMessages((current) => [...current, retryMessage]);
-      const controller = new AbortController();
-      abortRef.current = controller;
-      activeMessageId.current = messageId;
-      activeStreamSessionId.current = sourceSessionId;
-      registerSessionStream(sourceSessionId, controller, messageId);
-      markSessionRunning(sourceSessionId, true);
-      markSessionTouched(sourceSessionId);
-      const isViewingRetry = () =>
-        viewingSessionIdRef.current === sourceSessionId;
-      let completed = false;
-      let terminalFailure = "";
-      let lastEventId = "";
-      let messageVersionId = "";
-      let persistedMessageId = messageId;
-      const seenEventIds = new Set<string>();
-      let lastEventSeq = 0;
-      const frameQueue = createStreamRenderQueue(
-        (updates) =>
-          setLocalMessages((current) =>
-            current.map((message) =>
-              message.id === tempId
-                ? applyStreamUpdates(message, updates)
-                : message,
-            ),
-          ),
-        { isViewing: isViewingRetry },
-      );
-      const consumeRetryEvent = (data: Record<string, unknown>) => {
-        const eventId =
-          typeof data.event_id === "string" ? data.event_id : "";
-        const sequence =
-          typeof data.sequence === "number" ? data.sequence : 0;
-        if (sequence > 0) {
-          if (sequence <= lastEventSeq) return;
-          lastEventSeq = sequence;
-        } else if (eventId && seenEventIds.has(eventId)) {
-          return;
-        } else if (eventId) {
-          seenEventIds.add(eventId);
-        }
-        if (eventId) lastEventId = eventId;
-        if (
-          typeof data.message_version_id === "string" &&
-          data.message_version_id
-        )
-          messageVersionId = data.message_version_id;
-        if (typeof data.message_id === "string") {
-          persistedMessageId = data.message_id;
-          if (isViewingRetry()) activeMessageId.current = data.message_id;
-          setSessionStreamMessageId(sourceSessionId, data.message_id);
-        }
-        const type = streamEventType(data);
-        if (type === "message.completed" || type === "message.interrupted") completed = true;
-        handleCompactionStreamEvent(
-          type,
-          typeof data.payload === "object" && data.payload !== null
-            ? (data.payload as Record<string, unknown>)
-            : undefined,
-          sourceSessionId,
-        );
-        if (type === "message.failed")
-          terminalFailure = translateUi("重新生成失败，可再次重试。", "Regeneration failed. You can retry.");
-        if (type === "message.cancelled") terminalFailure = translateUi("生成已取消。", "Generation canceled.");
-        if ((type || isMessagePart(data.part)) && isViewingRetry())
-          setStatus("streaming");
-        frameQueue.push(data);
-      };
-      try {
-        let streamError: unknown;
-        try {
-          markTurn(tempId, 'dispatch1');
-          for await (const event of retrySessionMessage(
-            sourceSessionId,
-            requestMessageId ?? messageId,
-            payload,
-            { signal: controller.signal, headers: { 'X-Chat-Trace': traceId } },
-          )) {
-            const data = streamData(event.data);
-            markTurn(tempId, 'event1');
-            recordStreamDelta(tempId, deltaTextOf(data));
-            consumeRetryEvent(data);
-          }
-        } catch (error) {
-          if (controller.signal.aborted) throw error;
-          streamError = error;
-        }
-        if (!completed && !terminalFailure && streamError && messageVersionId) {
-          toast.message(translateUi("重试连接中断，正在续接持久事件…", "Retry connection interrupted. Reconnecting to saved events…"));
-          for (let attempt = 0; attempt < 20; attempt += 1) {
-            if (controller.signal.aborted) throw streamError;
-            try {
-              const replay = await listSessionMessageEvents(
-                sourceSessionId,
-                persistedMessageId,
-                {
-                  afterEventId: lastEventId || undefined,
-                  messageVersionId,
-                  signal: controller.signal,
-                },
-              );
-              replay.forEach((event) =>
-                consumeRetryEvent(event as Record<string, unknown>),
-              );
-            } catch {
-              // A transient GET failure is retried without starting a new version.
-            }
-            if (completed || terminalFailure) break;
-            await new Promise((resolve) => window.setTimeout(resolve, 250));
-          }
-        }
-        await frameQueue.drain();
-        if (terminalFailure) throw new Error(terminalFailure);
-        if (!controller.signal.aborted && !completed)
-          throw (
-            streamError instanceof Error
-              ? streamError
-              : new Error(translateUi("重试消息流结束，但没有收到完成事件。", "The retry stream ended without a completion event."))
-          );
-      } catch (error) {
-        if (controller.signal.aborted) {
-          await frameQueue.drain();
-          const confirmed = await reconcileRetryHistory(sourceSessionId, persistedMessageId, expectedVersion, TERMINAL_MESSAGE_STATUSES);
-          completed = confirmed.status === "completed";
-          if (!completed && confirmed.status !== "cancelled") throw new Error(translateUi("生成已停止，但服务端记录为失败或中断；阶段输出已保留。", "Generation stopped, but the server recorded a failure or interruption. Partial output was kept."));
-        }
-        else {
-          await frameQueue.drain();
-          if (isViewingRetry()) {
-            setLocalMessages((current) =>
-              current.map((message) =>
-                message.id === tempId
-                  ? {
-                      ...message,
-                      status: "failed",
-                      parts: [
-                        ...message.parts,
-                        {
-                          id: `retry-error-${stamp}`,
-                          type: "error",
-                          status: "failed",
-                          content:
-                            error instanceof Error ? error.message : translateUi("重试失败", "Retry failed"),
-                        },
-                      ],
-                    }
-                  : message,
-              ),
-            );
-          }
-          throw error;
-        }
-      } finally {
-        clearSessionStream(sourceSessionId, controller);
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          activeMessageId.current = null;
-          activeStreamSessionId.current = null;
-        }
-      }
-      return {
-        messageId: persistedMessageId,
-        expectedVersion,
-        status: completed ? "completed" : "cancelled",
-        tempId,
-      };
-    },
-    onSuccess: async (result, variables) => {
-      markSessionGenerationFinished(variables.sourceSessionId, {
-        viewing: viewingSessionIdRef.current === variables.sourceSessionId,
-      });
-      try {
-        await reconcileRetryHistory(
-          variables.sourceSessionId,
-          result.messageId,
-          result.expectedVersion,
-          [result.status],
-        );
-      } catch {
-        retryExpectedVersionRef.current = 0;
-        if (viewingSessionIdRef.current === variables.sourceSessionId) {
-          setStatus("ready");
-          toast.message(translateUi("回答已更新，消息记录正在后台同步。", "Answer updated. Message history is syncing in the background."));
-        }
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) }),
-          queryClient.invalidateQueries({
-            queryKey: workspaceQueryKey(workspaceId, "messages", variables.sourceSessionId),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: workspaceQueryKey(workspaceId, "message-versions", variables.sourceSessionId),
-          }),
-        ]);
-        return;
-      }
-      if (viewingSessionIdRef.current === variables.sourceSessionId) {
-        setRetryTarget(null);
-        setStatus("ready");
-      }
-      // Drop the optimistic retry row whether or not the user is still viewing
-      // this session — otherwise concurrent retries accumulate in localMessages.
-      setLocalMessages((current) =>
-        current.filter((message) => message.id !== result.tempId),
-      );
-      void queryClient.invalidateQueries({
-        queryKey: workspaceQueryKey(workspaceId, "message-versions", variables.sourceSessionId),
-      });
-      retryExpectedVersionRef.current = 0;
-    },
-    onError: async (error, variables) => {
-      markSessionGenerationFinished(variables.sourceSessionId, {
-        viewing: viewingSessionIdRef.current === variables.sourceSessionId,
-        error: true,
-      });
-      try {
-        await reconcileRetryHistory(
-          variables.sourceSessionId,
-          variables.messageId,
-          retryExpectedVersionRef.current,
-          TERMINAL_MESSAGE_STATUSES,
-        );
-        setLocalMessages((current) =>
-          current.filter(
-            (message) =>
-              message.provider_trace?.optimistic_target_message_id !==
-              variables.messageId,
-          ),
-        );
-      } catch {
-        void Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: workspaceQueryKey(workspaceId, "messages", variables.sourceSessionId),
-          }),
-          queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "messages", sessionId) }),
-        ]);
-      }
-      void queryClient.invalidateQueries({
-        queryKey: workspaceQueryKey(workspaceId, "message-versions", variables.sourceSessionId),
-      });
-      retryExpectedVersionRef.current = 0;
-      setStatus("ready");
-      toast.error(error);
-    },
-    onSettled: async (_result, _error, variables) => {
-      if (variables.requestMessageId) {
-        await queryClient.invalidateQueries({
-          queryKey: workspaceQueryKey(workspaceId, "messages", variables.sourceSessionId),
-        });
-      }
-    },
-  });
+  const retry = useMessageRetry(streamScope, messages, () => setRetryTarget(null));
 
   const mentionMatch = composerText.match(/(^|\s)@([^\s@]*)$/u);
   const mentionQuery = mentionMatch?.[2]?.toLocaleLowerCase() ?? "";
@@ -8780,7 +7467,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
 
   const renderRoundTasks = (tasks:VoiceTask[], sourceText?:string) => {
     if (!tasks.length) return null;
-    const interactive = tasks.some(task => liveTaskIds.current.has(task.taskId));
+    const interactive = hasLiveTask(tasks);
     return (
     <section aria-label={translateUi("本轮产物", "Artifacts from this turn")} className="mt-4 space-y-2" data-task-round={tasks[0].triggerTurnId ?? tasks[0].parentMessageId ?? tasks[0].taskId}>
       {sourceText ? <p className="text-sm text-muted-foreground">{translateUi("关联问题：", "Related question: ")}{sourceText}</p> : null}
@@ -8810,7 +7497,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
   }
 
   return (
-    <div ref={chatCanvasRef} className={cn("chat-canvas-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-chat-pane-tier={chatPaneTier} data-session-id={sessionId}>
+    <div ref={chatCanvasRef} className={cn("chat-canvas-page main-chat-page relative flex h-full min-h-0 flex-col bg-background", isPhoneLayout && "is-phone-chat", showNewChatWelcome && "is-new-chat-welcome")} data-chat-pane-tier={chatPaneTier} data-session-id={sessionId}>
       <WinterView welcome={showNewChatWelcome} />
       {currentSession?.session_kind === "agent" && currentSession.parent_session_id ? <ManagedChildSessionControls sessionId={sessionId} parentId={currentSession.parent_session_id} /> : null}
       {imChannel ? (
@@ -8993,11 +7680,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   message.status === "pending" ||
                   row.tasks.some(task => Boolean(task.focusId) || task.playbackStatus === "speaking") ||
                   editingMessageId === message.id;
-                if (message.role === "user")
-                  return (
+                const messageRow = message.role === "user" ? (
                     <LazyMessageMount
                       eager={eagerMount}
-                      key={rowKey}
                       messageId={message.id}
                       minHeight={72}
                     >
@@ -9032,11 +7717,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       />
                       {renderRoundTasks(row.tasks)}
                     </LazyMessageMount>
-                  );
-                return (
+                ) : (
                   <LazyMessageMount
                     eager={eagerMount}
-                    key={rowKey}
                     messageId={message.id}
                     minHeight={140}
                   >
@@ -9203,6 +7886,18 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                     />
                   </LazyMessageMount>
                 );
+                return (
+                  <Fragment key={rowKey}>
+                    {messageRow}
+                    {compaction?.session_id === sessionId && compaction.last_message_id === message.id ? (
+                      <ContextSummaryDivider
+                        key={compaction.id}
+                        compaction={compaction}
+                        onExpand={conversationScroll.notifyInlineExpansion}
+                      />
+                    ) : null}
+                  </Fragment>
+                );
                   })}
                   </>
                   );
@@ -9310,117 +8005,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         </div>
       ) : null}
 
-      {activeTranslationPopover && activeTranslationRecord ? (
-        <div
-          aria-label={translateUi("划词翻译结果", "Selected text translation")}
-          className="chat-translation-popover"
-          data-placement={translationPopoverPos?.placement ?? "bottom"}
-          ref={translationPopoverRef}
-          role="dialog"
-          style={{
-            left: translationPopoverPos?.left ?? 0,
-            top: translationPopoverPos?.top ?? 0,
-            maxHeight: translationPopoverPos?.maxHeight,
-            visibility:
-              translationPopoverPos && translationPopoverPos.visible
-                ? "visible"
-                : "hidden",
-          }}
-        >
-          <div className="chat-translation-popover__header">
-            <span className="chat-translation-popover__title">
-              <Languages className="size-3.5" />
-              {translateUi("译文", "Translation")}
-            </span>
-            <div className="chat-translation-popover__actions">
-              {activeTranslationRecord.status === "ready" &&
-              activeTranslationRecord.translatedText ? (
-                <Button
-                  aria-label={
-                    translationCopy.copied ? translateUi("译文已复制", "Translation copied") : translateUi("复制译文", "Copy translation")
-                  }
-                  onClick={() =>
-                    void translationCopy.copy(
-                      activeTranslationRecord.translatedText,
-                    )
-                  }
-                  size="icon-xs"
-                  title={translateUi("复制译文", "Copy translation")}
-                  variant="ghost"
-                >
-                  {translationCopy.copied ? (
-                    <Check className="size-3" />
-                  ) : (
-                    <Copy className="size-3" />
-                  )}
-                </Button>
-              ) : null}
-              <Button
-                aria-label={translateUi("移除翻译下划线", "Remove translation underline")}
-                onClick={() => {
-                  removeSelectionTranslation(
-                    sessionId,
-                    activeTranslationRecord.id,
-                  );
-                  setSelectionTranslationMarks(
-                    listSelectionTranslations(sessionId),
-                  );
-                  setActiveTranslationPopover(null);
-                }}
-                size="xs"
-                title={translateUi("移除下划线", "Remove underline")}
-                variant="ghost"
-              >
-                {translateUi("清除", "Clear")}
-              </Button>
-              <Button
-                aria-label={translateUi("关闭翻译浮窗", "Close translation popup")}
-                onClick={() => setActiveTranslationPopover(null)}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <X className="size-3" />
-              </Button>
-            </div>
-          </div>
-          <div className="chat-translation-popover__body">
-            {activeTranslationRecord.status === "loading" ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <LoaderCircle className="size-3.5 animate-spin" />
-                <span>{translateUi("正在翻译…", "Translating…")}</span>
-              </div>
-            ) : activeTranslationRecord.status === "error" ? (
-              <div className="flex flex-col gap-2">
-                <p className="text-xs text-destructive">
-                  {activeTranslationRecord.error || translateUi("翻译失败", "Translation failed")}
-                </p>
-                <Button
-                  className="self-start"
-                  onClick={() =>
-                    void runSelectionTranslation(activeTranslationRecord)
-                  }
-                  size="xs"
-                  variant="outline"
-                >
-                  <RefreshCcw className="size-3" />
-                  {translateUi("重试", "Retry")}
-                </Button>
-              </div>
-            ) : (
-              <p className="select-text whitespace-pre-wrap break-words text-sm leading-relaxed">
-                {activeTranslationRecord.translatedText}
-              </p>
-            )}
-          </div>
-        </div>
-      ) : null}
+      {popover && <SelectionTranslationPopover {...popover} />}
 
       {!isPhoneLayout && <ChatWidthHandles canvasRef={chatCanvasRef} />}
       <div
         className={cn("chat-composer-dock", composerEnlarged && "is-enlarged")}
       >
         {!showNewChatWelcome && !composerEnlarged ? <div className="chat-scroll-button-slot" ref={setScrollButtonHost} /> : null}
-        {showNewChatWelcome ? <h2 className="new-chat-heading">{goalMode ? tx("你想学会什么？", "What do you want to learn?") : tx("从一个问题开始", "Start with a question")}</h2> : null}
+        {showNewChatWelcome && (!isPhoneLayout || goalMode) ? <h2 className="new-chat-heading">{goalMode ? tx("你想学会什么？", "What do you want to learn?") : tx("从一个问题开始", "Start with a question")}</h2> : null}
         {effectiveAgentMode ? (
           <SandboxReadinessNotice workspaceId={workspaceId} />
         ) : null}
@@ -9541,60 +8133,15 @@ ${detail.text!.trim()}` : detail.text!.trim(),
         {draftStorageWarning ? <p role="status" className="text-xs text-muted-foreground">{draftStorageWarning}</p> : null}
         {missingAttachments.length ? <div role="alert" className="flex items-center gap-2 text-xs text-destructive"><span>{translateUi("以下本地附件未能恢复，请重新选择：", "These local attachments could not be restored. Select them again: ")}{missingAttachments.join("、")}</span><Button size="xs" variant="ghost" onClick={() => setMissingAttachments([])}>{translateUi("知道了", "Got it")}</Button></div> : null}
         {pendingSendQueue.length ? (
-          <div aria-label={translateUi("待发送队列", "Send queue")} className="chat-send-queue" role="region">
-            {pendingSendQueue.map((item) => {
-              const attachmentCount =
-                item.files.length + item.pendingFiles.length;
-              return (
-                <div className="chat-send-queue__item" key={item.id}>
-                  <span className="chat-send-queue__badge">{item.dispatching ? translateUi("发送中", "Sending") : item.saving ? translateUi("保存中", "Saving") : translateUi("待发送", "Queued")}</span>
-                  <span className="chat-send-queue__text" title={item.text}>
-                    {attachmentCount ? (
-                      <span className="chat-send-queue__files">
-                        <Paperclip className="size-3" />
-                        {attachmentCount}
-                      </span>
-                    ) : null}
-                    {item.stickers.length ? <span aria-label={translateUi("{v0} 张表情", "{v0} stickers", { v0: String(item.stickers.length) })} className="chat-send-queue__files"><Smile className="size-3" />{item.stickers.length}</span> : null}
-                    {item.text || (attachmentCount || item.longPaste !== null ? translateUi("附件消息", "Attachment message") : translateUi("表情消息", "Sticker message"))}
-                  </span>
-                  {!item.dispatching && !item.saving && <span className="chat-send-queue__actions">
-                    <button
-                      aria-label={queueEdit.itemId === item.id ? translateUi("取消编辑", "Cancel edit") : translateUi("重新编辑", "Edit again")}
-                      aria-pressed={queueEdit.itemId === item.id}
-                      className="chat-send-queue__action"
-                      disabled={queueEditSaving || (queueEditing && queueEdit.itemId !== item.id)}
-                      onClick={() => queueEdit.itemId === item.id ? cancelQueueEdit() : handleEditQueued(item)}
-                      title={queueEdit.itemId === item.id ? translateUi("取消编辑", "Cancel edit") : translateUi("重新编辑", "Edit again")}
-                      type="button"
-                    >
-                      <Pencil className="size-3.5" />
-                    </button>
-                    <button
-                      aria-label={translateUi("打断当前回复并发送", "Interrupt and send")}
-                      className="chat-send-queue__action chat-send-queue__action--send"
-                      disabled={queueEditing || queueEditSaving}
-                      onClick={() => void handleInterruptSend(item)}
-                      title={translateUi("打断当前回复并立即发送", "Interrupt and send now")}
-                      type="button"
-                    >
-                      <Send className="size-3.5" />
-                    </button>
-                    <button
-                      aria-label={translateUi("取消发送", "Cancel sending")}
-                      className="chat-send-queue__action"
-                      disabled={queueEditing || queueEditSaving}
-                      onClick={() => handleCancelQueued(item.id)}
-                      title={translateUi("取消发送", "Cancel sending")}
-                      type="button"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </span>}
-                </div>
-              );
-            })}
-          </div>
+          <SendQueue
+            items={pendingSendQueue}
+            editingId={queueEdit.itemId}
+            saving={queueEditSaving}
+            onEdit={handleEditQueued}
+            onCancelEdit={cancelQueueEdit}
+            onInterrupt={handleInterruptSend}
+            onRemove={handleCancelQueued}
+          />
         ) : null}
         {/* 彩色球：通话状态的视觉指示 + 可拖拽的物理小球（2026-09-15 恢复；
             2026-09-18 改为 canvas 绘制，移植 demo-voice2o2 的「呼吸彩球」）。
@@ -9751,7 +8298,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           level={voiceLevel}
           canceling={holdCanceling}
           finalizing={holdFinalizing || dictationFinalizing === "transcribing"}
-          extraActions={dictationOptions}
+          extraActions={isPhoneLayout ? null : dictationOptions}
           onCancel={() => {
             dictationSendRequestedRef.current = false;
             if (voiceBarActive) { void endHoldDictation(false); return; }
@@ -9862,9 +8409,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           aria-hidden={voiceBarActive || isListening || dictationFinalizing === "transcribing" || undefined}
           accept={composerFileAccept}
           maxFiles={generationMode === "image" ? 4 : undefined}
-          maxFileSize={
-            generationMode === "image" ? 50 * 1024 * 1024 : undefined
-          }
           className={cn(
             "chat-composer",
             (composerExpanded || composerEnlarged) && "is-expanded",
@@ -9917,17 +8461,18 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             </button>
           ) : null}
           {!queueEditing && <ChatComposerStart>
-            <ComposerActionMenu disabledHint={voiceHint}>
-                <DropdownMenuLabel>{translateUi("上下文", "Context")}</DropdownMenuLabel>
-                <PromptInputActionAddAttachments
-                  disabled={
-                    sessionIsClosed ||
-                    voiceBlocksComposer ||
-                    goalFlow.busy ||
-                    (generationMode === "image" && !imageEditEnabled)
-                  }
+            <ComposerActionMenu disabledHint={voiceHint} phone={isPhoneLayout}
+              attachmentDisabled={attachmentDisabled} onAttach={openAttachmentPicker}
+              onPhoto={isPhoneLayout && isNativeApp() ? handleNativePhoto : undefined}>
+                {isPhoneLayout && canShowSticker && <PromptInputActionMenuItem
+                  disabled={stickerDisabled} onSelect={() => window.requestAnimationFrame(() => setStickerPickerOpen(true))}>
+                  <Smile aria-hidden="true" />{tx("表情与颜文字", "Stickers & emoticons")}
+                </PromptInputActionMenuItem>}
+                {!isPhoneLayout && <DropdownMenuLabel>{translateUi("上下文", "Context")}</DropdownMenuLabel>}
+                {!isPhoneLayout && <PromptInputActionAddAttachments
+                  disabled={attachmentDisabled}
                   label={generationMode === "image" ? translateUi("添加参考图片", "Add reference images") : translateUi("添加资料", "Add sources")}
-                />
+                />}
                 {(["goal", "graph"] as const).map((id) => {
                   const command = composerCommands.find(
                     (item) => item.id === id,
@@ -10024,6 +8569,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               aria-label={translateUi("输入消息", "Message")}
               aria-describedby={composerNotice ? `${mentionMenuId}-feedback` : undefined}
               className="chat-composer__textarea"
+              enterKeyHint={isPhoneLayout ? "enter" : "send"}
               id={`${mentionMenuId}-input`}
               disabled={
                 queueEditing ? queueEditSaving :
@@ -10124,9 +8670,10 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                       ? tx("描述你想如何修改参考图片…", "Describe how to edit the reference image…")
                       : tx("描述你想生成的画面…", "Describe the image you want to generate…")
                     : showNewChatWelcome
-                      ? tx("询问 LearnGraph", "Ask LearnGraph")
+                      ? isPhoneLayout && chatPaneTier === 'minimal' ? tx('输入消息', 'Message') : tx("询问 LearnGraph", "Ask LearnGraph")
                       : imChannel
                         ? tx(`在网页端继续追问（不会推送到${imChannel === "wechat" ? "微信" : "飞书"}客户端）…`, `Continue in web (won't push to ${imChannel === "wechat" ? "WeChat" : "Feishu"})…`)
+                        : isPhoneLayout ? tx('输入消息', 'Message')
                         : tx("输入消息，或输入 @ 选择模式 / 文件…", "Message LearnGraph, or type @ for modes / files…")
               }
               ref={composerTextareaRef}
@@ -10149,7 +8696,6 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                const foldStickerIntoMore =
                  !isPhoneLayout && (chatPaneTier === "narrow" || chatPaneTier === "minimal");
                const foldModelIntoMore = !acpSession.isActive && !isPhoneLayout && chatPaneTier === "minimal";
-               const canShowSticker = !voiceModeOpen && generationMode === "text";
                const showMoreMenu =
                  foldModelIntoMore || (foldStickerIntoMore && canShowSticker);
                const modelTriggerAriaLabel =
@@ -10165,28 +8711,36 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                   ? tx("绘图", "Image")
                    : responseMode === "fast"
                     ? tx("极速", "Fast")
-                    : getThinkingLabel(thinkingMode);
-               // Phone top bar is tight: show only the two-character mode word
-               // (极速/思考/智能, or 绘图 for image mode) instead of the full
-               // label + arrow.
-               const phoneModelTriggerLabel =
-                 acpSession.isActive ? tx("模型", "Model") : generationMode === "image"
-                  ? tx("绘图", "Image")
-                   : responseMode === "fast"
-                    ? tx("极速", "Fast")
-                     : effectiveAgentMode
-                      ? tx("智能", "Agent")
-                      : getThinkingLabel(thinkingMode) || tx("思考", "Think");
+                    : effectiveThinkingMode === 'off'
+                      ? effectiveAgentMode ? tx('智能体', 'Agent') : tx('默认', 'Default')
+                      : getThinkingLabel(effectiveThinkingMode);
+               const image = generationMode === 'image';
+               const groups = image ? imageModelGroups : composerTextModelGroups;
+               const providerId = image ? activeImageProvider?.id ?? '' : acpSession.isActive
+                 ? 'acp:' + acpSession.binding!.acp_agent_id : activeModelProvider?.id ?? '';
+               const modelId = image ? selectedImageModel?.id ?? '' : acpSession.isActive ? acpSession.selectedModelId : selectedModelId;
+               const name = groups.find(group => group.id === providerId)?.models.find(model => model.id === modelId)?.label
+                 || (acpSession.isActive ? modelTriggerChipLabel : modelId) || tx('选择模型', 'Select model');
+               const detail = image ? tx('绘图', 'Image') : acpSession.isActive ? acpSession.activeAgent?.display_name ?? 'ACP'
+                 : effectiveAgentMode && effectiveThinkingMode !== 'off' ? `${tx('智能体', 'Agent')} · ${modelTriggerChipLabel}`
+                 : modelTriggerChipLabel;
+               // Both phone and large Android WebViews use ArrowDown for native handoff.
+               const openModelPicker = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+                 if (event.key === 'ArrowDown') { event.preventDefault(); setModelMenuOpen(true); }
+               };
                const modelTriggerButton = isPhoneLayout ? (
                  <Button
                    aria-label={modelTriggerAriaLabel}
+                   title={`${name} · ${detail}`}
                    className="topbar-model-trigger"
                    disabled={modelTriggerDisabled}
+                   onKeyDown={openModelPicker}
                    size="xs"
                    type="button"
-                   variant="outline"
+                   variant="ghost"
                  >
-                   <span>{phoneModelTriggerLabel}</span>
+                   <span className="composer-model-name"><span>{name}</span><ChevronDown aria-hidden="true" className="size-4" /></span>
+                   <small>{detail}</small>
                  </Button>
                ) : (
                  <PromptInputButton
@@ -10194,6 +8748,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    aria-label={modelTriggerAriaLabel}
                    className={foldModelIntoMore ? "chat-composer__hidden-anchor" : "chat-composer__mode"}
                    disabled={modelTriggerDisabled}
+                   onKeyDown={openModelPicker}
                    tabIndex={foldModelIntoMore ? -1 : undefined}
                    tooltip={
                      foldModelIntoMore
@@ -10201,7 +8756,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                        : generationMode === "image"
                       ? tx("绘图模型", "Image model")
                        : {
-                          content: tx("生成配置", "Generation settings"),
+                          content: `${name} · ${detail}`,
                            shortcut: "Ctrl + Shift + M",
                            side: "top",
                          }
@@ -10211,65 +8766,29 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    <ChevronDown aria-hidden="true" className="size-4" />
                  </PromptInputButton>
                );
-               const modelMenu = generationMode === "image" ? (
-                 <DropdownMenu
-                   open={modelMenuOpen}
-                   onOpenChange={(open) => {
-                     setModelMenuOpen(open);
-                     if (!open) setModelSearch("");
-                   }}
-                 >
-                   <DropdownMenuTrigger asChild>
-                     {modelTriggerButton}
-                   </DropdownMenuTrigger>
-                   <FloatingMenuContent
-                     align="end"
-                     className="chat-model-menu flex max-h-[min(68dvh,480px)] w-72 flex-col overflow-hidden"
-                     side={isPhoneLayout ? "bottom" : "top"}
-                   >
-                     <DropdownMenuLabel className="px-2.5 pb-1.5 pt-2 text-[13px] font-semibold text-foreground">
-                       {translateUi("绘图模型", "Image model")}
-                     </DropdownMenuLabel>
-                     <ModelSelector
-                       groups={imageModelGroups}
-                       providerId={activeImageProvider?.id ?? ""}
-                       modelId={selectedImageModel?.id ?? ""}
-                       onSelect={(providerId, modelId) => {
-                         setSelectedImageProviderId(providerId);
-                         setSelectedImageModelId(modelId);
-                       }}
-                       onManageModels={() => {
-                         setModelMenuOpen(false);
-                         navigate(`/w/${workspaceId}/settings/providers`);
-                       }}
-                       searchLabel={translateUi("搜索绘图模型", "Search image models")}
-                       searchPlaceholder={translateUi("搜索绘图模型", "Search image models")}
-                       emptyText={translateUi("暂无已配置的绘图模型", "No image models configured")}
-                       search={modelSearch}
-                       onSearchChange={setModelSearch}
-                     />
-                   </FloatingMenuContent>
-                 </DropdownMenu>
-               ) : (
-                 <GenerationConfigMenu
+               const modelMenu = (
+                 <ComposerModelPicker
                    open={modelMenuOpen}
                    onOpenChange={setModelMenuOpen}
                    trigger={modelTriggerButton}
-                   align="end"
-                   side={isPhoneLayout ? "bottom" : "top"}
-                   layout={isPhoneLayout ? "inline" : "submenu"}
-                   contentClassName="chat-model-menu"
-                   groups={composerTextModelGroups}
-                   providerId={acpSession.isActive ? 'acp:' + acpSession.binding!.acp_agent_id : activeModelProvider?.id ?? ""}
-                   modelId={acpSession.isActive ? acpSession.selectedModelId : selectedModelId}
+                   phone={isPhoneLayout}
+                   image={image}
+                   groups={groups}
+                   providerId={providerId}
+                   modelId={modelId}
                    modelOnly={acpSession.isActive}
                    responseMode={responseMode}
                    thinkingMode={effectiveThinkingMode}
                    thinkingModes={thinkingModes}
                    supportsAgent={supportsAgentMode}
                    thinkingRequired={thinkingRequired}
-                   modelError={Boolean(discoveredModels?.isError)}
+                   modelError={Boolean((image ? discoveredImageModels : discoveredModels)?.isError)}
                    onModelChange={(providerId, modelId) => {
+                     if (image) {
+                       setSelectedImageProviderId(providerId);
+                       setSelectedImageModelId(modelId);
+                       return;
+                     }
                      void (async () => {
                        if (providerId.startsWith('acp:')) {
                          await acpSession.selectModel(providerId.slice(4), modelId);
@@ -10285,17 +8804,17 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    onModeChange={handleComposerModeChange}
                    onThinkingChange={(mode) => {
                      setGenerationMode("text");
+                     // Non-tool models can still set an effort without advertising an agent.
+                     if (!supportsAgentMode && responseMode !== 'agentic') setResponseMode(mode === 'off' ? 'fast' : 'thinking');
                      setThinkingMode(mode);
                    }}
                    onManageModels={() => {
                      setModelMenuOpen(false);
                      navigate(`/w/${workspaceId}/settings/providers`);
                    }}
-                   onRefreshModels={() => void discoveredModels?.refetch()}
-                   modelSearch={modelSearch}
-                   onModelSearchChange={setModelSearch}
+                   onRefreshModels={() => void (image ? discoveredImageModels : discoveredModels)?.refetch()}
                    extraContent={
-                     acpSession.isActive ? (
+                     image ? undefined : acpSession.isActive ? (
                        <ACPSessionBar
                          agents={acpSession.approvedAgents} binding={acpSession.binding}
                          showEngine={false} showModel={false}
@@ -10327,12 +8846,8 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                    {renderedModelMenu}
                    {canShowSticker ? (
                      <StickerPicker
-                       disabled={
-                         sessionIsClosed ||
-                         closeSessionMutation.isPending ||
-                         goalFlow.busy ||
-                         (goalMode && !effectiveAgentMode)
-                       }
+                       disabled={stickerDisabled}
+                       phone={isPhoneLayout}
                        hideTrigger={foldStickerIntoMore}
                        onInsertText={insertComposerExpression}
                        onOpenChange={setStickerPickerOpen}
@@ -10373,12 +8888,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
                          ) : null}
                          {foldStickerIntoMore && canShowSticker ? (
                            <DropdownMenuItem
-                             disabled={
-                               sessionIsClosed ||
-                               closeSessionMutation.isPending ||
-                               goalFlow.busy ||
-                               (goalMode && !effectiveAgentMode)
-                             }
+                             disabled={stickerDisabled}
                             onSelect={() => {
                               window.requestAnimationFrame(() => setStickerPickerOpen(true));
                             }}
@@ -10507,7 +9017,9 @@ ${detail.text!.trim()}` : detail.text!.trim(),
             modelId={selectedModel?.id}
             agentMode={effectiveAgentMode}
             hasMoreHistory={historyHasMoreBefore}
-            onCompacted={() => void contextUsage.refetch()}
+            onCompacted={() => void queryClient.invalidateQueries({
+              queryKey: workspaceQueryKey(workspaceId, "context-usage", sessionId),
+            })}
           />
         ) : null}
         {showNewChatWelcome ? (
@@ -10648,7 +9160,7 @@ ${detail.text!.trim()}` : detail.text!.trim(),
       </Dialog>
       <Dialog
         onOpenChange={(open) => {
-          if (!open && !reviewGraphChange.isPending) {
+          if (!open && !graphReviewPending) {
             setRejectProposalId(null);
             setRejectReason("");
           }
@@ -10664,14 +9176,14 @@ ${detail.text!.trim()}` : detail.text!.trim(),
           </DialogHeader>
           <Textarea
             aria-label={translateUi("拒绝图谱提案的理由", "Reason for rejecting this proposal")}
-            disabled={reviewGraphChange.isPending}
+            disabled={graphReviewPending}
             onChange={(event) => setRejectReason(event.currentTarget.value)}
             placeholder={translateUi("例如：节点粒度太粗，请拆分后重新生成（可不填）", "For example: split the broad nodes into smaller ones (optional)")}
             value={rejectReason}
           />
           <DialogFooter>
             <Button
-              disabled={reviewGraphChange.isPending}
+              disabled={graphReviewPending}
               onClick={() => {
                 setRejectProposalId(null);
                 setRejectReason("");
@@ -10681,18 +9193,19 @@ ${detail.text!.trim()}` : detail.text!.trim(),
               {translateUi("取消", "Cancel")}
             </Button>
             <Button
-              disabled={!rejectProposalId || reviewGraphChange.isPending}
+              disabled={!rejectProposalId || graphReviewPending}
               onClick={() => {
                 if (!rejectProposalId) return;
                 submitGraphReview({
                   decision: "reject",
                   proposalId: rejectProposalId,
+                  version: rejectVersion,
                   reason: rejectReason.trim(),
                 });
               }}
               variant="destructive"
             >
-              {reviewGraphChange.isPending ? translateUi("正在拒绝…", "Rejecting…") : translateUi("确认拒绝", "Confirm rejection")}
+              {graphReviewPending ? translateUi("正在拒绝…", "Rejecting…") : translateUi("确认拒绝", "Confirm rejection")}
             </Button>
           </DialogFooter>
         </DialogContent>

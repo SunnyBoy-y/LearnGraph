@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/api/client'
 import { authStore } from '@/api/auth-store'
@@ -72,6 +73,31 @@ describe('ModelCapabilitiesDialog selection and discovery', () => {
     )
     return { onClose, onConfigureBalance }
   }
+
+  it('reopens local Ollama in its saved format and only patches the protocol when switching back', async () => {
+    const user = userEvent.setup()
+    const provider = buildProvider({ provider_type: 'ollama', base_url: 'http://127.0.0.1:11434/v1',
+      api_key_masked: null, secret_status: 'missing', capabilities: { model_protocol: 'openai_responses' } })
+    vi.mocked(apiClient.get).mockImplementation(async path => path === '/providers/catalog' ? [
+      { provider_type: 'ollama', label: 'Ollama', model_protocols: ['openai_compatible_chat', 'openai_responses'] },
+      { provider_type: 'openai_responses', label: 'OpenAI Responses', requires_secret: true },
+      { provider_type: 'openai_compatible_chat', label: 'OpenAI-compatible Chat', requires_secret: true },
+      { provider_type: 'qwen', label: 'Qwen' },
+    ].map(item => ({ role: 'model', create_allowed: true, ...item })) : { supported: false })
+    const patch = vi.spyOn(apiClient, 'patch').mockResolvedValue(provider)
+    const { onClose } = renderConfiguration(provider)
+    const protocol = screen.getByLabelText('协议类型')
+    await waitFor(() => expect(protocol).toHaveTextContent('OpenAI Responses'))
+    protocol.focus()
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('option', { name: 'Qwen' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('option', { name: 'OpenAI-compatible Chat' }))
+    await user.click(screen.getByRole('button', { name: '保存配置' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(patch).toHaveBeenCalledWith('/providers/provider-a', {
+      model_protocol: 'openai_compatible_chat', base_url: provider.base_url, extra_headers: {},
+    }, expect.anything())
+  })
 
   it('blocks saving when connection URL is invalid and keeps unsaved sections on close', async () => {
     const { onClose } = renderConfiguration()

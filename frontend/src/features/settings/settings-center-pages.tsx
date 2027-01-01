@@ -1,5 +1,6 @@
 import { lazy } from 'react'
 import { PageFrame, PageIntro } from '@/components/shared/page-elements'
+import { useAuth } from '@/features/auth/auth-context-value'
 import { useI18n } from '@/lib/i18n'
 import { SettingsTabs } from './settings-tabs'
 import { SettingsSection } from './settings-primitives'
@@ -20,7 +21,7 @@ const UsagePage = lazy(() => import('./usage-pages').then(m => ({ default: m.Usa
 const VoiceRelayPage = lazy(() => import('./voice-relay-page').then(m => ({ default: m.VoiceRelayPage })))
 const ExtensionsPage = lazy(() => import('./extension-pages').then(m => ({ default: m.ExtensionsPage })))
 const SearchFetchPage = lazy(() => import('./search-fetch-page').then(m => ({ default: m.SearchFetchPage })))
-const AccessManagementPage = lazy(() => import('./control-pages').then(m => ({ default: m.AccessManagementPage })))
+const AccountDirectory = lazy(() => import('./account-directory').then(m => ({ default: m.AccountDirectory })))
 const SessionSharingPage = lazy(() => import('./session-sharing-page').then(m => ({ default: m.SessionSharingPage })))
 const AuditPage = lazy(() => import('./governance-pages').then(m => ({ default: m.AuditPage })))
 const MigrationPage = lazy(() => import('./governance-pages').then(m => ({ default: m.MigrationPage })))
@@ -59,10 +60,11 @@ export function ToolsSettingsPage() {
 
 export function WorkspaceSettingsPage() {
   const { tx } = useI18n()
-  return <PageFrame><PageIntro title={tx("工作区与协作", "Workspace & Collaboration")} description={tx("查看工作区资料，管理成员、分享与权限审计。", "View workspace details and manage members, sharing, and audit logs.")}/>
+  const { isSystemAdmin, userId } = useAuth()
+  return <PageFrame><PageIntro title={tx("工作区与协作", "Workspace & Collaboration")} description={tx("查看工作区资料、会话分享与权限审计。", "View workspace details, sharing, and audit logs.")}/>
     <SettingsTabs items={[
       { id: 'overview', label: tx('工作区概览', 'Overview'), content: <WorkspaceOverview/> },
-      { id: 'members', label: tx('成员与访问', 'Members & access'), content: <AccessManagementPage section="collaboration"/> },
+      ...(isSystemAdmin && userId ? [{ id: 'members', label: tx('用户管理', 'Users'), content: <AccountDirectory key={userId} /> }] : []),
       { id: 'sharing', label: tx('会话与分享', 'Session sharing'), content: <SessionSharingPage/> },
       { id: 'audit', label: tx('权限审计', 'Access audit'), content: <AuditPage/> },
     ]}/></PageFrame>

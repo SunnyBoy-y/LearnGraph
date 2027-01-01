@@ -14,6 +14,7 @@ import type {
   Session,
   SessionAutoTitleRequest,
   SessionActivitySummaryRequest,
+  SessionCompaction,
   SessionContextUsage,
   SessionCreateRequest,
   SessionUpdateRequest,
@@ -191,6 +192,12 @@ export function listSessionMessagesPage(
   )
 }
 
+export function getSessionCompaction(sessionId: string, signal?: AbortSignal) {
+  return apiClient.get<SessionCompaction | null>(
+    `/sessions/${encodeURIComponent(sessionId)}/context-summary`, { signal },
+  )
+}
+
 export function getSessionContextUsage(
   sessionId: string,
   options: { provider_id?: string; model_id?: string; agent_mode?: boolean } = {},
@@ -263,9 +270,10 @@ export function generateSessionSuggestedPrompts(
 export function confirmGraphChangeSet(
   sessionId: string,
   changeSetId: string,
+  version?: number,
 ): Promise<GraphChangeSet> {
   return apiClient.post<GraphChangeSet>(
-    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/confirm`,
+    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/confirm${version ? `?version=${version}` : ''}`,
   )
 }
 
@@ -273,9 +281,10 @@ export function rejectGraphChangeSet(
   sessionId: string,
   changeSetId: string,
   reason = '',
+  version?: number,
 ): Promise<GraphChangeSet> {
   return apiClient.post<GraphChangeSet, { reason: string }>(
-    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/reject`,
+    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/reject${version ? `?version=${version}` : ''}`,
     { reason },
   )
 }
@@ -283,9 +292,20 @@ export function rejectGraphChangeSet(
 export function undoGraphChangeSet(
   sessionId: string,
   changeSetId: string,
+  revision?: number,
 ): Promise<GraphChangeSet> {
   return apiClient.post<GraphChangeSet>(
-    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/undo`,
+    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/undo${revision != null ? `?revision=${revision}` : ''}`,
+  )
+}
+
+export function redoGraphChangeSet(
+  sessionId: string,
+  changeSetId: string,
+  revision: number,
+): Promise<GraphChangeSet> {
+  return apiClient.post<GraphChangeSet>(
+    `/sessions/${encodeURIComponent(sessionId)}/graph-change-sets/${encodeURIComponent(changeSetId)}/redo?revision=${revision}`,
   )
 }
 
@@ -339,7 +359,8 @@ export function streamSessionMessage(
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
   return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest & { client_location?: ClientLocation }>(
     `/sessions/${encodeURIComponent(sessionId)}/messages/stream`,
-    { ...payload, response_locale: getLocale(), client_location: payload.generation_mode === 'image' ? undefined : clientLocation() },
+    { ...payload, response_locale: getLocale(), client_location: payload.generation_mode === 'image' ? undefined : clientLocation(),
+      timezone_name: payload.timezone_name ?? Intl.DateTimeFormat().resolvedOptions().timeZone },
     { ...options, timeoutMs: options.timeoutMs ?? generationConnectTimeout },
   )
 }

@@ -22,7 +22,7 @@ function useWorkspaceOverview() {
     const activeWorkspace = useMemo(() => (workspaces.data ?? []).find((item) => item.id === auth.workspaceId) ??
         null, [workspaces.data, auth.workspaceId]);
     const userId = session?.userId;
-    const workspaceKindLabel = activeWorkspace?.workspace_kind === "organization" ? "组织工作区" : "个人学习区";
+    const workspaceKindLabel = activeWorkspace?.workspace_kind === "organization" ? "共享工作区" : "个人学习区";
     const isOwner = Boolean(userId) &&
         Boolean(activeWorkspace?.owner_user_id) &&
         userId === activeWorkspace?.owner_user_id;

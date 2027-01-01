@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readdirSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Element, Root } from 'hast';
 import data from './fluent-emoji-data.json';
@@ -9,12 +9,14 @@ import { rehypeFluentEmoji } from './rehype-fluent-emoji';
 describe('local Fluent Emoji registry', () => {
   it('resolves the complete pinned image distribution with unique filenames', () => {
     const directory = path.resolve(process.cwd(), 'node_modules/@lobehub/fluent-emoji-3d/assets');
-    const files = readdirSync(directory).filter(name => name.endsWith('.webp'));
+    const files = new Set(readdirSync(directory, { withFileTypes: true })
+      .filter(file => file.isFile() && file.name.endsWith('.webp')).map(file => file.name));
     expect(fluentEmojiCount).toBe(3391);
-    expect(data.entries).toHaveLength(files.length);
+    expect(data.entries).toHaveLength(files.size);
     expect(new Set(data.entries.map(entry => entry[0])).size).toBe(data.entries.length);
+    expect(new Set(data.entries.map(entry => entry[1])).size).toBe(data.entries.length);
     for (const [name, code, glyph] of data.entries) {
-      expect(existsSync(path.join(directory, `${code}.webp`)), code).toBe(true);
+      expect(files.has(`${code}.webp`), code).toBe(true);
       expect(getFluentEmoji(`fluent:${code.replaceAll('_', '-')}`)?.glyph, code).toBe(glyph);
       expect(fluentEmojiFromSource(fluentEmojiSource(getFluentEmoji(`fluent:${name}`)!))?.code).toBe(code);
       expect(getFluentEmoji(`fluent:${name}`)?.code, name).toBe(code);

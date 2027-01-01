@@ -1,5 +1,5 @@
 /**
- * 刷新恢复的两处新契约（本地校验用例；本仓 `**\/*.test.*` 被 .gitignore 忽略）。
+ * 刷新恢复与会话标记契约。
  *
  * 1) `/transcript` 现在也会交回"正在进行"的回合，前端不能把它当成失败回合：
  *    进行中的回合没有答案，但它还在被回答，不能给用户一个"重试"的暗示。
@@ -10,11 +10,29 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import {
   VOICE_RESUME_MAX_AGE_MS,
+  activeVoiceSessionIds,
   clearVoiceSessionResumable,
+  isVoiceSessionActive,
   markVoiceSessionResumable,
   readVoiceSessionResumable,
+  setVoiceSessionActive,
 } from "./voice-session-markers";
 import { emptyTranscriptState, orderedEntries, seedFromServerTurns } from "./voice-transcript";
+
+it("keeps active calls unique and scoped when a workspace hangs up", () => {
+  try {
+    setVoiceSessionActive("first", "same", true);
+    setVoiceSessionActive("first", "same", true);
+    setVoiceSessionActive("second", "same", true);
+    expect(activeVoiceSessionIds("first")).toEqual(["same"]);
+    setVoiceSessionActive("first", "same", false);
+    expect(isVoiceSessionActive("first", "same")).toBe(false);
+    expect(isVoiceSessionActive("second", "same")).toBe(true);
+  } finally {
+    setVoiceSessionActive("first", "same", false);
+    setVoiceSessionActive("second", "same", false);
+  }
+});
 
 describe("刷新后仍在进行的语音回合", () => {
   it("只回显用户提问，不带助手文本、也不标成失败", () => {

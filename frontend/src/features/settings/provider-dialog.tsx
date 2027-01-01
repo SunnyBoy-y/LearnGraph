@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n';
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Check, Plus } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Plus } from "lucide-react";
 import { toast } from '@/lib/notifications';
 import { Button } from "@/components/ui/button";
 import {
@@ -16,7 +16,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { ChevronDown, ChevronRight } from "lucide-react";
 import type {
   Provider,
   ProviderCreateRequest,
@@ -32,6 +31,7 @@ import {
 } from "./speech-provider-config";
 import { Textarea } from "@/components/ui/textarea";
 import { deviceLogin, providerRoleLabel } from "./provider-options";
+import { modelProtocolError, modelProtocolNotice, modelProtocolOptions, modelProtocolUrl, ollamaProtocol, pastedModelEndpoint, suggestedModelType } from "./model-protocols";
 import {
   isValidWsUrl,
   isValidHttpUrl,
@@ -41,6 +41,7 @@ import {
   roleQuickProviders,
   type QuickProtocol,
   isKnownQuickEndpoint,
+  quickProtocol,
 } from "./provider-presets";
 import { QuickBrandIcon, CodexDeviceLoginPanel, CopilotDeviceLoginPanel } from "./provider-device-login";
 
@@ -49,6 +50,7 @@ export function ProviderDialog({
   catalog,
   catalogError,
   catalogPending,
+  existingNames = [],
   initialRole,
   onCreate,
   secretStoreAvailable,
@@ -57,6 +59,7 @@ export function ProviderDialog({
   catalog: ProviderTypeCatalogItem[];
   catalogError?: string;
   catalogPending: boolean;
+  existingNames?: string[];
   initialRole?: ProviderRole;
   onCreate: (payload: ProviderCreateRequest) => Promise<Provider>;
   secretStoreAvailable: boolean;
@@ -108,32 +111,36 @@ export function ProviderDialog({
   const [key, setKey] = useState("");
   const [headersText, setHeadersText] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [showAllVendors, setShowAllVendors] = useState(false);
   const [speechDraft, setSpeechDraft] = useState<SpeechProviderDraft>(() =>
     speechDraftForModel(),
   );
   // DeepSeek is no longer a separate protocol — it is an OpenAI-compatible preset.
   const [deepSeekPresetActive, setDeepSeekPresetActive] = useState(true);
   const [quickPreset, setQuickPreset] = useState<string>("deepseek");
+  const manualProtocol = useRef(false);
 
-  const selected = catalog.find((item) => item.provider_type === type);
+  function suggestedName(base: string) {
+    const taken = new Set(existingNames);
+    if (!taken.has(base)) return base;
+    let index = 2;
+    while (taken.has(`${base} ${index}`)) index++;
+    return `${base} ${index}`;
+  }
+
   const roleTypes = creatable.filter((item) => item.role === role);
   const quickProviders = roleQuickProviders(role, catalog);
   const activeQuickProvider = quickProviders.find((item) => item.id === quickPreset);
+  const preferredType = activeQuickProvider?.providerType ?? (role === "model" ? suggestedModelType(baseUrl, catalog) : "");
+  const protocolOptions = role === "model"
+    ? modelProtocolOptions(catalog, type, preferredType, baseUrl)
+    : roleTypes;
+  const ollamaFormat = ollamaProtocol(catalog, preferredType, type);
+  const selected = catalog.find((item) => item.provider_type === (ollamaFormat ? preferredType : type));
   const customPreset = role === "vision"
     ? roleTypes.find((item) => item.provider_type === "openai_compatible_vision")
     : role === "model" ? compatiblePreset : roleTypes[0];
   const customCard = { id: "compatible", name: translateUi("自定义连接", "Custom connection"), description: translateUi("手动配置", "Manual configuration"), iconUrl: undefined };
-  // Reserve one slot for the custom entry: 8 vendors on desktop, 5 on mobile.
-  const featuredCards = quickProviders.slice(0, 8);
-  if (!showAllVendors && activeQuickProvider && !featuredCards.slice(0, 5).includes(activeQuickProvider)) {
-    const index = featuredCards.indexOf(activeQuickProvider);
-    if (index >= 0) featuredCards.splice(index, 1);
-    featuredCards.splice(4, 0, activeQuickProvider);
-  }
-  const vendorCards = showAllVendors
-    ? [...quickProviders.slice(0, 8), customCard, ...quickProviders.slice(8)]
-    : [...featuredCards.slice(0, 8), customCard];
+  const vendorCards = [...quickProviders.slice(0, 8), customCard, ...quickProviders.slice(8)];
   const isSpeechRole = role === "transcription" || role === "tts";
   const speechModels = speechModelsForRole(catalog, role);
   const selectedSpeechModel = speechModels.find(
@@ -210,17 +217,22 @@ export function ProviderDialog({
       return;
     }
     if (next.provider_type === "openai_compatible_chat") {
-      setName(translateUi("自定义兼容服务", "Custom compatible service"));
+      setName(suggestedName(translateUi("自定义兼容服务", "Custom compatible service")));
       return;
     }
     setName(next.label);
   }
 
   function selectRole(nextRole: ProviderRole) {
+    manualProtocol.current = false;
     setKey("");
     setHeadersText("");
-    setShowAllVendors(false);
     setRole(nextRole);
+    if (nextRole === "model" && compatiblePreset) {
+      applyCatalogItem(compatiblePreset);
+      setQuickPreset("compatible");
+      return;
+    }
     const nextSpeechModels = speechModelsForRole(catalog, nextRole);
     if (nextSpeechModels.length) {
       selectSpeechModel(nextSpeechModels[0]);
@@ -243,19 +255,8 @@ export function ProviderDialog({
       return;
     }
     if (role === "model" && next.role === "model") {
-      const nextProtocol: QuickProtocol =
-        next.provider_type === "anthropic_messages" ? "anthropic" : "openai";
-      if (activeQuickProvider && isKnownQuickEndpoint(activeQuickProvider, baseUrl)) {
-        const nextEndpoint = activeQuickProvider.endpoints?.[nextProtocol];
-        if (nextEndpoint && ["anthropic_messages", "openai_compatible_chat"].includes(nextType)) {
-          setBaseUrl(nextEndpoint);
-        } else if (nextType !== type && !(activeQuickProvider.id === "openai" && nextType === "openai_compatible_chat")) {
-          setKey("");
-          setHeadersText("");
-          applyCatalogItem(next);
-          return;
-        }
-      }
+      manualProtocol.current = true;
+      setBaseUrl(modelProtocolUrl(baseUrl, nextType, catalog));
       setType(next.provider_type);
       return;
     }
@@ -263,6 +264,7 @@ export function ProviderDialog({
   }
 
   function selectQuickProvider(kind: string) {
+    manualProtocol.current = false;
     if (kind !== quickPreset) {
       setKey("");
       setHeadersText("");
@@ -285,7 +287,7 @@ export function ProviderDialog({
       setType(next.provider_type);
       setRole(next.role);
       setBaseUrl(preset.baseUrl);
-      setName(preset.name);
+      setName(suggestedName(preset.name));
       setDeepSeekPresetActive(true);
       return;
     }
@@ -293,14 +295,16 @@ export function ProviderDialog({
     setRole(next.role);
     setDeepSeekPresetActive(false);
     setBaseUrl(preset.baseUrl);
-    setName(preset.name);
+    setName(role === "model" ? suggestedName(preset.name) : preset.name);
     setQuickPreset(preset.id);
   }
 
   // For vendor-neutral "compatible" types the key console only matches while
   // the Base URL still points at the prefilled official endpoint.
   const normalizedBaseUrl = baseUrl.trim().replace(/\/+$/, "");
+  const activeProtocol: QuickProtocol = quickProtocol(type);
   const endpointPreset = activeQuickProvider && isKnownQuickEndpoint(activeQuickProvider, baseUrl)
+    && (role !== "model" || activeQuickProvider.protocol === activeProtocol || activeQuickProvider.endpoints?.[activeProtocol])
     ? activeQuickProvider : undefined;
   const quickKeyUrl = endpointPreset?.keyUrl;
   const specKeyUrl =
@@ -312,8 +316,6 @@ export function ProviderDialog({
   const apiKeyUrl = quickKeyUrl ?? specKeyUrl;
   const isCodex = type === "codex_chatgpt";
   const isCopilot = type === "github_copilot";
-  const activeProtocol: QuickProtocol =
-    type === "anthropic_messages" ? "anthropic" : "openai";
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -333,7 +335,7 @@ export function ProviderDialog({
       return;
     }
     if (trimmedBaseUrl && !baseUrlValid) {
-      toast.error(invalidBaseUrlMessage(trimmedBaseUrl));
+      toast.error(protocolError ?? invalidBaseUrlMessage(trimmedBaseUrl));
       return;
     }
     let extraHeaders: Record<string, string> = {};
@@ -345,10 +347,11 @@ export function ProviderDialog({
       return;
     }
     const capabilities: Record<string, unknown> = {};
+    if (ollamaFormat && type !== selected.provider_type) capabilities.model_protocol = ollamaFormat;
     if (Object.keys(extraHeaders).length) {
       capabilities.extra_headers = extraHeaders;
     }
-    if (deepSeekPresetActive && endpointPreset?.id === "deepseek") {
+    if (isDeepSeekQuick) {
       capabilities.model_family = "deepseek";
     }
     if (endpointPreset?.brandId) {
@@ -378,27 +381,27 @@ export function ProviderDialog({
     });
   }
 
-  const isDeepSeekQuick = deepSeekPresetActive && endpointPreset?.id === "deepseek";
+  const isDeepSeekQuick = deepSeekPresetActive && endpointPreset?.id === "deepseek" && activeProtocol === "openai";
   const trimmedBaseUrl = baseUrl.trim();
+  const protocolError = role === "model" && isValidHttpUrl(trimmedBaseUrl)
+    ? modelProtocolError(trimmedBaseUrl, type, catalog) : null;
   // The backend probe can never issue an endpoint without an http(s) protocol;
   // intercept such URLs before submission instead of surfacing a 500.
   const baseUrlValid =
-    !trimmedBaseUrl || (role === "tts" ? isValidWsUrl(trimmedBaseUrl) : isValidHttpUrl(trimmedBaseUrl));
-  const baseUrlPathHint = missingApiPathHint(trimmedBaseUrl);
+    !trimmedBaseUrl || (!protocolError && (role === "tts" ? isValidWsUrl(trimmedBaseUrl) : isValidHttpUrl(trimmedBaseUrl)));
+  const baseUrlPathHint = type === "gemini_native" ? null : (role === "model" ? modelProtocolNotice(trimmedBaseUrl, type) : null) ?? missingApiPathHint(trimmedBaseUrl);
 
   return (
     <Dialog
       open={open}
       onOpenChange={(open) => {
         if (busy || submitting.current) return;
-        if (open) setShowAllVendors(false);
         setOpen(open);
         if (
           open &&
-          initialRole &&
-          creatable.some((item) => item.role === initialRole)
+          creatable.some((item) => item.role === (initialRole ?? "model"))
         ) {
-          selectRole(initialRole);
+          selectRole(initialRole ?? "model");
         }
       }}
     >
@@ -518,29 +521,21 @@ export function ProviderDialog({
             ) : null}
             {!isSpeechRole ? <>
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <Label>{translateUi("快捷接入", "Quick setup")}</Label>
-                {quickProviders.length > 5 ? (
-                  <button
-                    aria-controls="provider-create-vendors"
-                    aria-expanded={showAllVendors}
-                    className={`flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-muted-foreground hover:text-foreground ${quickProviders.length <= 8 ? "sm:hidden" : ""}`}
-                    onClick={() => setShowAllVendors((current) => !current)}
-                    type="button"
-                  >
-                    {showAllVendors ? translateUi("收起厂商", "Collapse providers") : translateUi("全部厂商", "All providers")}
-                    <ChevronDown aria-hidden="true" className={`size-3.5 ${showAllVendors ? "rotate-180" : ""}`} />
-                  </button>
-                ) : null}
-              </div>
-              <div id="provider-create-vendors" className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                {vendorCards.map((preset, index) => {
+              <Label id="provider-create-vendors-label">{translateUi("快捷接入", "Quick setup")}</Label>
+              {/* Three rows of h-14 cards plus two gap-1.5 spaces. */}
+              <div
+                key={role}
+                role="group"
+                aria-labelledby="provider-create-vendors-label"
+                className="grid max-h-45 grid-cols-2 gap-1.5 overflow-y-auto overscroll-y-contain pr-1 [scrollbar-width:thin] sm:grid-cols-3"
+              >
+                {vendorCards.map((preset) => {
                   const custom = preset.id === "compatible";
                   const active = quickPreset === preset.id;
                   return (
                     <button
                       aria-pressed={active}
-                      className={`${!showAllVendors && !custom && index >= 5 ? "hidden sm:flex" : "flex"} h-14 min-w-0 items-center gap-1.5 rounded-lg border px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/45 hover:bg-muted/35"}`}
+                      className={`flex h-14 min-w-0 items-center gap-1.5 rounded-lg border px-2 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${active ? "border-primary bg-primary/10" : "border-border bg-background hover:border-primary/45 hover:bg-muted/35"}`}
                       disabled={catalogPending || (custom && !customPreset)}
                       key={preset.id}
                       onClick={() => selectQuickProvider(preset.id)}
@@ -572,15 +567,15 @@ export function ProviderDialog({
                 <Input id="provider-name" onChange={(event) => setName(event.target.value)} value={name} />
               </div>
               <div className="min-w-0 space-y-1.5">
-                <Label htmlFor="provider-create-protocol">{translateUi("协议类型", "Protocol")}</Label>
-                <Select disabled={!roleTypes.length} onValueChange={selectType} value={roleTypes.some((item) => item.provider_type === type) ? type : ""}>
+                <Label htmlFor="provider-create-protocol">{deviceLogin(type) ? translateUi("接入方式", "Connection method") : translateUi("协议类型", "Protocol")}</Label>
+                <Select disabled={!protocolOptions.length || deviceLogin(type)} onValueChange={selectType} value={protocolOptions.some((item) => item.provider_type === type) ? type : ""}>
                   <SelectTrigger id="provider-create-protocol" className="w-full">
                     <SelectValue placeholder={translateUi("当前能力下无可用协议", "No protocols available for this capability")}>
-                      <span className="min-w-0 truncate">{roleTypes.find((item) => item.provider_type === type)?.label}</span>
+                      <span className="min-w-0 truncate">{protocolOptions.find((item) => item.provider_type === type)?.label}</span>
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent position="popper" align="start" className="max-w-[calc(100vw-3rem)] sm:max-w-sm">
-                    {roleTypes.map((item) => (
+                    {protocolOptions.map((item) => (
                       <SelectItem key={item.provider_type} value={item.provider_type} textValue={item.label} className="py-1.5 whitespace-normal">
                         <span className="block min-w-0">
                           <span className="block font-medium">{item.label}</span>
@@ -599,7 +594,23 @@ export function ProviderDialog({
               <Input
                 id="provider-url"
                 disabled={deviceLogin(type) || type === "context_dev"}
-                onChange={(event) => setBaseUrl(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setBaseUrl(value);
+                  if (role === "model" && quickPreset === "compatible" && !manualProtocol.current) {
+                    setType(suggestedModelType(value, catalog));
+                  }
+                }}
+                onPaste={(event) => {
+                  const input = event.currentTarget;
+                  if (role !== "model" || input.selectionStart !== 0 || input.selectionEnd !== input.value.length) return;
+                  const endpoint = pastedModelEndpoint(event.clipboardData.getData("text"), protocolOptions, catalog);
+                  if (!endpoint) return;
+                  event.preventDefault();
+                  manualProtocol.current = true;
+                  setBaseUrl(endpoint.baseUrl);
+                  setType(endpoint.type);
+                }}
                 placeholder={
                   isDeepSeekQuick
                     ? "https://api.deepseek.com"
@@ -609,7 +620,7 @@ export function ProviderDialog({
               />
               {trimmedBaseUrl && !baseUrlValid ? (
                 <p className="text-xs text-destructive" role="alert">
-                  {invalidBaseUrlMessage(trimmedBaseUrl)}
+                  {protocolError ?? invalidBaseUrlMessage(trimmedBaseUrl)}
                 </p>
               ) : null}
               {trimmedBaseUrl && baseUrlValid && baseUrlPathHint ? (
@@ -703,9 +714,6 @@ export function ProviderDialog({
                 <p className="text-xs text-muted-foreground">
                   {translateUi("请输入 JSON 对象。Authorization / API Key 请使用上方凭据字段。", "Enter a JSON object. Use the credentials field above for Authorization or API keys.")}
                 </p>
-                {isDeepSeekQuick && type !== "openai_compatible_chat" ? (
-                  <p className="text-xs text-muted-foreground">{translateUi("请确认 DeepSeek 端点支持所选协议。", "Confirm that the DeepSeek endpoint supports the selected protocol.")}</p>
-                ) : null}
                 {selected?.probe_notice ? (
                   <p className="text-xs text-muted-foreground">{translateUi("探测说明：", "Probe notes: ")}{selected.probe_notice}</p>
                 ) : null}

@@ -17,7 +17,6 @@ import {
 } from "lucide-react";
 import { toast } from '@/lib/notifications';
 import { adaptivePollInterval } from '@/lib/network-quality';
-import { ClearableSearchInput } from "@/components/shared/clearable-search-input";
 import { useActionConfirmation } from "@/components/shared/use-action-confirmation";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useListSelection } from "@/lib/list-selection";
@@ -29,14 +28,10 @@ import {
 } from "@/components/ui/tooltip";
 
 import {
-  addMembership,
   authorizeComponent,
   cleanupAllSandboxSessions,
   cleanupSandboxSession,
   destroySandboxPoolInstance,
-  createManagedUser,
-  createOrganization,
-  createRole,
   getCurrentUser,
   getSandboxBootstrapPolicy,
   getSandboxBootstrapSource,
@@ -51,12 +46,7 @@ import {
   listMcpServers,
   listMcpSnapshots,
   listMcpTransportCapabilities,
-  listManagedUsers,
-  listMemberships,
-  listOrganizations,
-  listPermissions,
   listPlugins,
-  listRoles,
   listSandboxProfiles,
   listSandboxSessions,
   listSkills,
@@ -66,9 +56,6 @@ import {
   revokeComponentAuthorization,
   runComponentCheck,
   startSandboxBootstrap,
-  updateManagedUserStatus,
-  updateMembership,
-  updateRole,
   updateSandboxBootstrapPolicy,
   updateSandboxBootstrapSource,
   updateSandboxPreviewConfig,
@@ -81,7 +68,6 @@ import {
   KeyValueGrid,
   LoadingState,
   PageFrame,
-  PageIntro,
   SectionHeading,
   StatePill,
   Surface,
@@ -123,40 +109,12 @@ function QueryFailure({ message }: { message: string }) {
   );
 }
 
-export function AccessManagementPage({ section = "collaboration" }: { section?: "collaboration" | "security" }) {
+export function SessionSecurity() {
   useUiLocale();
   const canLogOut = useCanLogOut();
   const queryClient = useQueryClient();
-  const [organizationChoice, setOrganizationChoice] = useState("");
-  const currentUser = useQuery({ queryKey: ["auth-me"], queryFn: getCurrentUser });
-  const authSessions = useQuery({ queryKey: ["auth-sessions"], queryFn: listAuthSessions, enabled: section === "security" });
-  const organizations = useQuery({
-    queryKey: ["organizations"],
-    queryFn: listOrganizations,
-    enabled: section === "collaboration" && Boolean(currentUser.data),
-  });
-  const permissions = useQuery({
-    queryKey: ["permissions"],
-    queryFn: listPermissions,
-    enabled: section === "collaboration" && Boolean(currentUser.data?.is_system_admin),
-  });
-  const users = useQuery({
-    queryKey: ["managed-users"],
-    queryFn: listManagedUsers,
-    enabled: section === "collaboration" && Boolean(currentUser.data?.is_system_admin),
-  });
-  const selectedOrganizationId =
-    organizationChoice || organizations.data?.[0]?.id || "";
-  const roles = useQuery({
-    queryKey: ["organization-roles", selectedOrganizationId],
-    queryFn: () => listRoles(selectedOrganizationId),
-    enabled: section === "collaboration" && Boolean(selectedOrganizationId),
-  });
-  const memberships = useQuery({
-    queryKey: ["organization-memberships", selectedOrganizationId],
-    queryFn: () => listMemberships(selectedOrganizationId),
-    enabled: section === "collaboration" && Boolean(selectedOrganizationId),
-  });
+  const { userId } = useAuth();
+  const authSessions = useQuery({ queryKey: ["auth-sessions", userId], queryFn: listAuthSessions });
   const revokeSession = useMutation({
     mutationFn: revokeAuthSession,
     onSuccess: () => {
@@ -165,73 +123,8 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
     },
     onError: (error) => toast.error(error),
   });
-  const createOrg = useMutation({
-    mutationFn: createOrganization,
-    onSuccess: (organization) => {
-      setOrganizationChoice(organization.id);
-      toast.success("组织和初始工作区已创建");
-      void queryClient.invalidateQueries({ queryKey: ["organizations"] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const createUser = useMutation({
-    mutationFn: createManagedUser,
-    onSuccess: () => {
-      toast.success("用户已创建");
-      void queryClient.invalidateQueries({ queryKey: ["managed-users"] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const changeUserStatus = useMutation({
-    mutationFn: ({ userId, status }: { userId: string; status: "active" | "disabled" }) =>
-      updateManagedUserStatus(userId, status),
-    onSuccess: () => {
-      toast.success("用户状态已更新");
-      void queryClient.invalidateQueries({ queryKey: ["managed-users"] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const createRoleMutation = useMutation({
-    mutationFn: (payload: { name: string; description: string; permission_keys: string[] }) =>
-      createRole(selectedOrganizationId, payload),
-    onSuccess: () => {
-      toast.success("角色已创建");
-      void queryClient.invalidateQueries({ queryKey: ["organization-roles", selectedOrganizationId] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const updateRoleMutation = useMutation({
-    mutationFn: ({ roleId, payload }: { roleId: string; payload: { description?: string; permission_keys?: string[] } }) =>
-      updateRole(selectedOrganizationId, roleId, payload),
-    onSuccess: () => {
-      toast.success("角色权限已更新");
-      void queryClient.invalidateQueries({ queryKey: ["organization-roles", selectedOrganizationId] });
-      void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const addMembershipMutation = useMutation({
-    mutationFn: (payload: { user_id: string; role_id: string }) =>
-      addMembership(selectedOrganizationId, payload),
-    onSuccess: () => {
-      toast.success("成员已加入组织");
-      void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const updateMembershipMutation = useMutation({
-    mutationFn: ({ membershipId, payload }: { membershipId: string; payload: { role_id?: string; status?: "active" | "revoked" } }) =>
-      updateMembership(selectedOrganizationId, membershipId, payload),
-    onSuccess: () => {
-      toast.success("成员关系已更新");
-      void queryClient.invalidateQueries({ queryKey: ["organization-memberships", selectedOrganizationId] });
-    },
-    onError: (error) => toast.error(error),
-  });
-  const [userSearch, setUserSearch] = useState("");
   const [batchControlBusy, setBatchControlBusy] = useState(false);
   const { confirm: confirmControl, dialog: controlConfirmDialog } = useActionConfirmation();
-  const isSystemAdmin = Boolean(currentUser.data?.is_system_admin);
   const activeSessions = useMemo(
     () => (authSessions.data ?? []).filter((session) => !session.revoked_at),
     [authSessions.data],
@@ -241,43 +134,6 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
     [activeSessions],
   );
   const sessionSelection = useListSelection(revocableSessionIds);
-  const filteredUsers = useMemo(() => {
-    const list = users.data ?? [];
-    const q = userSearch.trim().toLocaleLowerCase();
-    if (!q) return list;
-    return list.filter((user) =>
-      `${user.display_name} ${user.username} ${user.email ?? ""}`
-        .toLocaleLowerCase()
-        .includes(q),
-    );
-  }, [userSearch, users.data]);
-  const manageableUserIds = useMemo(
-    () =>
-      filteredUsers
-        .filter((user) => user.id !== currentUser.data?.id)
-        .map((user) => user.id),
-    [currentUser.data?.id, filteredUsers],
-  );
-  const userSelection = useListSelection(manageableUserIds);
-
-  async function runBatchUserStatus(status: "active" | "disabled", ids: string[]) {
-    if (!ids.length || batchControlBusy) return;
-    setBatchControlBusy(true);
-    try {
-      const results = await Promise.allSettled(
-        ids.map((userId) => updateManagedUserStatus(userId, status)),
-      );
-      const ok = results.filter((r) => r.status === "fulfilled").length;
-      void queryClient.invalidateQueries({ queryKey: ["managed-users"] });
-      const label = status === "active" ? translateUi("启用", "Enable") : translateUi("停用", "Disable");
-      if (ok === ids.length) toast.success(`已${label} ${ok} 个用户`);
-      else if (ok > 0) toast.warning(`已${label} ${ok} 个用户，${ids.length - ok} 个失败`);
-      else toast.error(`批量${label}失败`);
-    } finally {
-      setBatchControlBusy(false);
-    }
-  }
-
   async function runBatchRevokeSessions(ids: string[]) {
     if (!ids.length || batchControlBusy) return;
     setBatchControlBusy(true);
@@ -298,313 +154,16 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
     }
   }
 
-  if (currentUser.isPending || (section === "security" && authSessions.isPending)) {
+  if (authSessions.isPending) {
     return <PageFrame><LoadingState /></PageFrame>;
   }
-  if (currentUser.isError || (section === "security" && authSessions.isError)) {
-    return <PageFrame><ErrorState message={(currentUser.error ?? authSessions.error)?.message ?? "身份信息读取失败"} /></PageFrame>;
+  if (authSessions.isError) {
+    return <PageFrame><ErrorState message={authSessions.error.message} /></PageFrame>;
   }
   return (
-    <PageFrame className={section === "security" ? "!p-0 !gap-0" : undefined}>
+    <PageFrame className="!p-0 !gap-0">
       {controlConfirmDialog}
-      {section === "collaboration" ? <PageIntro
-        eyebrow="Identity and access"
-        title={translateUi("成员与访问", "Members & access")}
-        description="管理组织成员与角色，权限由服务端校验。"
-      /> : null}
-
-      {section === "collaboration" ? <>
-      <Surface className="p-5">
-        <SectionHeading
-          action={isSystemAdmin ? (
-            <details>
-              <summary className="cursor-pointer text-sm font-medium text-primary">新建组织</summary>
-              <OrganizationForm busy={createOrg.isPending} onSubmit={(payload) => createOrg.mutate(payload)} />
-            </details>
-          ) : null}
-          description="组织、角色和 Membership 都是持久化 RBAC 事实，不使用前端临时开关。"
-          title="组织与成员"
-        />
-        {organizations.isError ? <QueryFailure message={organizations.error.message} /> : null}
-        {organizations.data?.length ? (
-          <div className="mt-4">
-            <Label htmlFor="managed-organization">当前组织</Label>
-            <select
-              className="mt-2 h-9 w-full rounded-lg border bg-transparent px-3 text-sm sm:max-w-md"
-              id="managed-organization"
-              onChange={(event) => setOrganizationChoice(event.target.value)}
-              value={selectedOrganizationId}
-            >
-              {organizations.data.map((organization) => (
-                <option key={organization.id} value={organization.id}>
-                  {organization.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : organizations.isSuccess ? (
-          <EmptyState description="创建组织后，才能为其定义角色与成员关系。" title="还没有可管理的组织" />
-        ) : null}
-        {selectedOrganizationId ? (
-          <div className="mt-5 grid gap-5 xl:grid-cols-2">
-            <div className="rounded-xl border bg-card/40 p-4">
-              <SectionHeading
-                action={
-                  isSystemAdmin ? (
-                    <details>
-                      <summary className="cursor-pointer text-xs text-primary">新增角色</summary>
-                      <RoleForm
-                        busy={createRoleMutation.isPending}
-                        onSubmit={(payload) => createRoleMutation.mutate(payload)}
-                        permissions={permissions.data ?? []}
-                      />
-                    </details>
-                  ) : null
-                }
-                title="角色与权限"
-              />
-              {roles.isError ? <QueryFailure message={roles.error.message} /> : null}
-              <div className="mt-4 space-y-2">
-                {roles.data?.map((role) => (
-                  <details className="rounded-lg border bg-background/60 p-3" key={role.id}>
-                    <summary className="flex cursor-pointer list-none items-center gap-2">
-                      <span className="min-w-0 flex-1 font-medium">{role.name}</span>
-                      <Badge variant="secondary">{role.permission_keys.length} {translateUi("权限", "Permissions")}</Badge>
-                      {role.is_system ? <Badge variant="outline">系统</Badge> : null}
-                    </summary>
-                    <p className="mt-2 text-xs text-muted-foreground">{role.description || "无角色说明"}</p>
-                    <div className="mt-3 flex flex-wrap gap-1">
-                      {role.permission_keys.map((permission) => (
-                        <Badge className="font-mono text-[10px]" key={permission} variant="outline">
-                          {permission}
-                        </Badge>
-                      ))}
-                    </div>
-                    {isSystemAdmin ? (
-                      <RoleEditor
-                        busy={updateRoleMutation.isPending}
-                        onSubmit={(payload) => updateRoleMutation.mutate({ roleId: role.id, payload })}
-                        permissions={permissions.data ?? []}
-                        role={role}
-                      />
-                    ) : null}
-                  </details>
-                ))}
-                {roles.isSuccess && !roles.data.length ? (
-                  <p className="py-5 text-sm text-muted-foreground">该组织尚未定义角色。</p>
-                ) : null}
-              </div>
-            </div>
-            <div className="rounded-xl border bg-card/40 p-4">
-              <SectionHeading
-                action={
-                  isSystemAdmin ? (
-                    <details>
-                      <summary className="cursor-pointer text-xs text-primary">添加成员</summary>
-                      <MembershipForm
-                        busy={addMembershipMutation.isPending}
-                        onSubmit={(payload) => addMembershipMutation.mutate(payload)}
-                        roles={roles.data ?? []}
-                        users={users.data ?? []}
-                      />
-                    </details>
-                  ) : null
-                }
-                title="成员关系"
-              />
-              {memberships.isError ? <QueryFailure message={memberships.error.message} /> : null}
-              <div className="mt-4 space-y-2">
-                {memberships.data?.map((membership) => (
-                  <div
-                    className="flex flex-col gap-2 rounded-lg border bg-background/60 p-3 sm:flex-row sm:items-center"
-                    key={membership.id}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium">{membership.display_name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {membership.username} · {membership.role_name}
-                      </p>
-                    </div>
-                    <StatePill status={membership.status} />
-                    {isSystemAdmin ? (
-                      <div className="flex gap-1">
-                        <Button
-                          disabled={updateMembershipMutation.isPending || membership.status === "active"}
-                          onClick={() =>
-                            updateMembershipMutation.mutate({
-                              membershipId: membership.id,
-                              payload: { status: "active" },
-                            })
-                          }
-                          size="xs"
-                          variant="outline"
-                        >
-                          {translateUi("恢复", "Restore")}
-                        </Button>
-                        <Button
-                          disabled={updateMembershipMutation.isPending || membership.status === "revoked"}
-                          onClick={() =>
-                            updateMembershipMutation.mutate({
-                              membershipId: membership.id,
-                              payload: { status: "revoked" },
-                            })
-                          }
-                          size="xs"
-                          variant="ghost"
-                        >
-                          {translateUi("撤销", "Undo")}
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-                {memberships.isSuccess && !memberships.data.length ? (
-                  <p className="py-5 text-sm text-muted-foreground">该组织尚无成员。</p>
-                ) : null}
-              </div>
-            </div>
-          </div>
-        ) : null}
-      </Surface>
-
-      {isSystemAdmin ? (
-        <Surface className="p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <SectionHeading
-              action={
-                <div className="flex flex-wrap items-center gap-3">
-                  {manageableUserIds.length > 0 ? (
-                    <Button
-                      aria-pressed={userSelection.multiSelect}
-                      disabled={batchControlBusy}
-                      onClick={userSelection.toggleMultiSelect}
-                      size="xs"
-                      type="button"
-                      variant={userSelection.multiSelect ? "secondary" : "outline"}
-                    >
-                      <SquareCheck className="size-3.5" />
-                      {userSelection.multiSelect ? translateUi("退出多选", "Exit selection") : translateUi("多选", "Select multiple")}
-                    </Button>
-                  ) : null}
-                  <details>
-                    <summary className="cursor-pointer text-sm font-medium text-primary">创建用户</summary>
-                    <UserForm busy={createUser.isPending} onSubmit={(payload) => createUser.mutate(payload)} />
-                  </details>
-                </div>
-              }
-              description="管理系统用户账号，可启用/停用并授予系统管理员身份。"
-              title="用户目录"
-            />
-          </div>
-          {(users.data?.length ?? 0) > 0 ? (
-            <ClearableSearchInput
-              aria-label="搜索用户"
-              containerClassName="mt-3 max-w-sm"
-              inputClassName="h-8 text-xs"
-              onChange={setUserSearch}
-              placeholder="搜索用户名、显示名称或邮箱…"
-              value={userSearch}
-            />
-          ) : null}
-          {userSelection.multiSelect && manageableUserIds.length > 0 ? (
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border bg-muted/25 px-3 py-2 text-xs">
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  aria-label="全选可管理用户"
-                  checked={userSelection.visibleCheckboxState}
-                  disabled={batchControlBusy}
-                  onCheckedChange={(checked) => userSelection.toggleVisible(checked === true)}
-                />
-                {translateUi("全选当前列表", "Select all listed")}
-              </label>
-              <span className="tabular-nums text-muted-foreground">{translateUi("已选", "Selected ")} {userSelection.selectedCount} 位</span>
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                <Button
-                  disabled={batchControlBusy || !userSelection.selectedCount}
-                  onClick={() => void runBatchUserStatus("active", [...userSelection.selectedIds])}
-                  size="xs"
-                  type="button"
-                  variant="outline"
-                >
-                  批量启用
-                </Button>
-                <Button
-                  disabled={batchControlBusy || !userSelection.selectedCount}
-                  onClick={() =>
-                    confirmControl({
-                      title: `停用选中的 ${userSelection.selectedCount} 位用户？`,
-                      description: "停用后这些用户将无法继续登录工作区，后续可重新启用。",
-                      label: `停用 ${userSelection.selectedCount} 位`,
-                      destructive: true,
-                      run: () => void runBatchUserStatus("disabled", [...userSelection.selectedIds]),
-                    })
-                  }
-                  size="xs"
-                  type="button"
-                  variant="destructive"
-                >
-                  批量停用
-                </Button>
-              </div>
-            </div>
-          ) : null}
-          <div className="mt-4 divide-y overflow-hidden rounded-xl border">
-            {filteredUsers.map((user) => (
-              <div className={`flex flex-col gap-3 bg-card/30 p-4 sm:flex-row sm:items-center ${userSelection.multiSelect && userSelection.selectedIds.has(user.id) ? "bg-primary/5" : ""}`} key={user.id}>
-                {userSelection.multiSelect && user.id !== currentUser.data.id ? (
-                  <Checkbox
-                    aria-label={`选择用户 ${user.display_name}`}
-                    disabled={batchControlBusy}
-                    {...userSelection.checkboxProps(user.id)}
-                  />
-                ) : null}
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium">{user.display_name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {user.username}
-                    {user.email ? ` · ${user.email}` : ""}
-                  </p>
-                </div>
-                <StatePill status={user.status} />
-                <Badge variant="outline">{user.is_system_admin ? "系统管理员" : "普通用户"}</Badge>
-                <Button
-                  disabled={changeUserStatus.isPending || batchControlBusy || user.id === currentUser.data.id}
-                  onClick={() => {
-                    if (user.status === "active") {
-                      confirmControl({
-                        title: `停用用户「${user.display_name}」？`,
-                        description: "停用后该用户无法登录或继续使用当前会话。",
-                        label: "确认停用",
-                        destructive: true,
-                        run: () => changeUserStatus.mutate({ userId: user.id, status: "disabled" }),
-                      });
-                    } else {
-                      changeUserStatus.mutate({ userId: user.id, status: "active" });
-                    }
-                  }}
-                  size="xs"
-                  variant="outline"
-                >
-                  {user.status === "active" ? translateUi("停用", "Disable") : translateUi("启用", "Enable")}
-                </Button>
-              </div>
-            ))}
-            {users.isError ? <QueryFailure message={users.error.message} /> : null}
-            {users.isSuccess && !filteredUsers.length ? (
-              <p className="p-5 text-sm text-muted-foreground">
-                {userSearch.trim() ? "没有匹配的用户记录。" : "暂无用户记录。"}
-              </p>
-            ) : null}
-          </div>
-        </Surface>
-      ) : null}
-
-      {!isSystemAdmin ? (
-        <QueryFailure message="当前身份不是系统管理员。会话管理仍可使用；组织、用户与全局权限管理会按后端授权策略显示可访问内容或明确拒绝。" />
-      ) : null}
-
-      </> : null}
-      {section === "security" ? <div className="grid gap-5">
+      <div className="grid gap-5">
         <Surface className="p-5">
           <SectionHeading
             action={
@@ -694,7 +253,7 @@ export function AccessManagementPage({ section = "collaboration" }: { section?: 
             ) : null}
           </div>
         </Surface>
-      </div> : null}
+      </div>
 
     </PageFrame>
   );
@@ -828,38 +387,6 @@ function AuthSessionRow({
       </div>
     </div>
   );
-}
-
-function OrganizationForm({ busy, onSubmit }: { busy: boolean; onSubmit: (payload: { name: string; workspace_name?: string }) => void }) {
-  useUiLocale();
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); onSubmit({ name: String(data.get("name") ?? "").trim(), workspace_name: String(data.get("workspace_name") ?? "").trim() || undefined }); event.currentTarget.reset(); }
-  return <form className="mt-3 grid gap-2 sm:grid-cols-3" onSubmit={submit}><Input name="name" placeholder="组织名称" required /><Input name="workspace_name" placeholder="初始工作区（可选）" /><Button disabled={busy} size="sm" type="submit">{translateUi("创建", "Create")}</Button></form>;
-}
-
-function UserForm({ busy, onSubmit }: { busy: boolean; onSubmit: (payload: { username: string; email?: string; display_name: string; password: string; is_system_admin: boolean }) => void }) {
-  useUiLocale();
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); onSubmit({ username: String(data.get("username") ?? "").trim(), email: String(data.get("email") ?? "").trim() || undefined, display_name: String(data.get("display_name") ?? "").trim(), password: String(data.get("password") ?? ""), is_system_admin: data.get("is_system_admin") === "on" }); event.currentTarget.reset(); }
-  return <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={submit}><Input name="username" placeholder={translateUi("用户名", "Username")} required /><Input name="display_name" placeholder={translateUi("显示名称", "Display name")} required /><Input name="email" placeholder={translateUi("邮箱（可选）", "Email (optional)")} type="email" /><Input name="password" minLength={12} placeholder="至少 12 位密码" required type="password" /><Label className="flex cursor-pointer items-center gap-2 text-xs"><Checkbox name="is_system_admin" /><span>系统管理员</span></Label><Button disabled={busy} size="sm" type="submit">创建用户</Button></form>;
-}
-
-function RoleForm({ busy, onSubmit, permissions }: { busy: boolean; onSubmit: (payload: { name: string; description: string; permission_keys: string[] }) => void; permissions: Array<{ key: string; description: string }> }) {
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); onSubmit({ name: String(data.get("name") ?? "").trim(), description: String(data.get("description") ?? "").trim(), permission_keys: data.getAll("permission_key").map(String) }); event.currentTarget.reset(); }
-  return <form className="mt-3 space-y-3" onSubmit={submit}><Input name="name" placeholder="角色名称" required /><Input name="description" placeholder="角色说明" /><PermissionChooser permissions={permissions} /><Button disabled={busy} size="sm" type="submit">保存角色</Button></form>;
-}
-
-function RoleEditor({ busy, onSubmit, permissions, role }: { busy: boolean; onSubmit: (payload: { description?: string; permission_keys?: string[] }) => void; permissions: Array<{ key: string; description: string }>; role: { description: string; permission_keys: string[] } }) {
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); onSubmit({ description: String(data.get("description") ?? "").trim(), permission_keys: data.getAll("permission_key").map(String) }); }
-  return <form className="mt-4 space-y-3 border-t pt-3" onSubmit={submit}><Input defaultValue={role.description} name="description" placeholder="角色说明" /><PermissionChooser initial={role.permission_keys} permissions={permissions} /><Button disabled={busy} size="xs" type="submit">更新角色</Button></form>;
-}
-
-function PermissionChooser({ initial = [], permissions }: { initial?: string[]; permissions: Array<{ key: string; description: string }> }) {
-  return <div className="grid gap-2 sm:grid-cols-2">{permissions.map((permission) => <Label className="flex cursor-pointer items-start gap-2 rounded-lg border p-2 text-xs" key={permission.key}><Checkbox className="mt-0.5" defaultChecked={initial.includes(permission.key)} name="permission_key" value={permission.key} /><span><span className="font-mono">{permission.key}</span><span className="mt-0.5 block text-muted-foreground">{permission.description}</span></span></Label>)}{!permissions.length ? <p className="text-xs text-muted-foreground">权限目录需要系统管理员读取后才会显示。</p> : null}</div>;
-}
-
-function MembershipForm({ busy, onSubmit, roles, users }: { busy: boolean; onSubmit: (payload: { user_id: string; role_id: string }) => void; roles: Array<{ id: string; name: string }>; users: Array<{ id: string; display_name: string; username: string }> }) {
-  useUiLocale();
-  function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const data = new FormData(event.currentTarget); onSubmit({ user_id: String(data.get("user_id") ?? ""), role_id: String(data.get("role_id") ?? "") }); event.currentTarget.reset(); }
-  return <form className="mt-3 grid gap-2 sm:grid-cols-3" onSubmit={submit}><select className="h-9 rounded-lg border bg-transparent px-3 text-sm" name="user_id" required><option value="">选择用户</option>{users.map((user) => <option key={user.id} value={user.id}>{user.display_name} · {user.username}</option>)}</select><select className="h-9 rounded-lg border bg-transparent px-3 text-sm" name="role_id" required><option value="">选择角色</option>{roles.map((role) => <option key={role.id} value={role.id}>{role.name}</option>)}</select><Button disabled={busy || !users.length || !roles.length} size="sm" type="submit">{translateUi("添加", "Add")}</Button></form>;
 }
 
 /** Advanced MCP revision panel (transport capabilities, server details, snapshots), embedded in the hub's MCP tab (D-076). */

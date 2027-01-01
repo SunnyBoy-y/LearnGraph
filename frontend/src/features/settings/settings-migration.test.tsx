@@ -224,7 +224,7 @@ describe('settings information architecture', () => {
     renderWithProviders(<MemorySettingsPage/>)
     await screen.findByRole('switch', { name: '工作区共同记忆' })
     expect(listSessions).not.toHaveBeenCalled()
-    expect(getMemoryPolicy).toHaveBeenCalledWith()
+    expect(getMemoryPolicy).toHaveBeenCalledWith(undefined, { headers: { 'X-Workspace-ID': 'ws-a' } })
   })
 
   it('disables both rebuild actions when semantic retrieval is turned off', async () => {
@@ -303,12 +303,12 @@ describe('settings information architecture', () => {
     expect(policy.workspace_learning_enabled).toBe(false)
     expect(screen.getByRole('switch', { name: '记忆整理' })).toBeDisabled()
     expect(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' })).toBeDisabled()
-    expect(screen.getByRole('switch', { name: '自动确认所有记忆' })).toBeDisabled()
+    expect(screen.getByRole('switch', { name: '自动审核记忆' })).toBeDisabled()
     fireEvent.click(master)
     await waitFor(() => expect(screen.getByRole('switch', { name: '工作区读取记忆' })).toBeEnabled())
     expect(screen.getByRole('switch', { name: '工作区读取记忆' })).toBeChecked()
     expect(screen.getByRole('switch', { name: '工作区学习记忆' })).not.toBeChecked()
-    expect(screen.getByRole('switch', { name: '自动确认所有记忆' })).toBeEnabled()
+    expect(screen.getByRole('switch', { name: '自动审核记忆' })).toBeEnabled()
   })
 
   it('shows real counts and the embedding fallback without a second model editor', async () => {
@@ -321,7 +321,7 @@ describe('settings information architecture', () => {
     expect(screen.queryByRole('combobox', { name: 'Embedding Provider' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('switch', { name: '高置信新记忆自动写入 Active Memory' }))
     await waitFor(() => expect(updateMemoryEnhancement).toHaveBeenCalledWith({ extraction: { auto_commit: false } }, { headers: { "X-Workspace-ID": "ws-a" } }))
-    fireEvent.click(screen.getByRole('switch', { name: '自动确认所有记忆' }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动审核记忆' }))
     await waitFor(() => expect(updateMemoryPolicy).toHaveBeenCalledWith({ auto_confirm_all: false }, { headers: { "X-Workspace-ID": "ws-a" } }))
   })
 

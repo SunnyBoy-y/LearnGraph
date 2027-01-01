@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Provider, ProviderBalance } from "@/types/providers";
+import type { Provider, ProviderBalance, ProviderBalanceInfo } from "@/types/providers";
 
 export function ProviderBalanceDialog({
   error,
@@ -30,6 +30,8 @@ export function ProviderBalanceDialog({
 }) {
   useUiLocale();
   const visibleResult = result?.provider_id === target?.id ? result : undefined;
+  // Older DashScope cache entries put the credit limit in granted_balance.
+  const dashscope = visibleResult?.vendor === "dashscope";
   const loading = isPending || (!error && !visibleResult);
 
   return (
@@ -43,7 +45,6 @@ export function ProviderBalanceDialog({
           </DialogTitle>
           <DialogDescription>
             {target?.display_name ?? "Provider"}
-            {translateUi("。余额仅在你主动查询时从已配置的账户读取。", ". Balance is read from the configured account only when you request it.")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 py-1">
@@ -120,10 +121,10 @@ export function ProviderBalanceDialog({
                           )}
                         </p>
                       </div>
-                      {balanceInfo.granted_balance !== null ||
+                      {(!dashscope && balanceInfo.granted_balance !== null) ||
                       balanceInfo.topped_up_balance !== null ? (
                         <dl className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 text-xs">
-                          {balanceInfo.granted_balance !== null ? (
+                          {!dashscope && balanceInfo.granted_balance !== null ? (
                             <div>
                               <dt className="text-muted-foreground">{translateUi("赠送余额", "Promotional balance")}</dt>
                               <dd className="mt-1 font-mono">
@@ -136,7 +137,8 @@ export function ProviderBalanceDialog({
                           ) : null}
                           {balanceInfo.topped_up_balance !== null ? (
                             <div>
-                              <dt className="text-muted-foreground">{translateUi("充值余额", "Paid balance")}</dt>
+                              <dt className="text-muted-foreground">{dashscope
+                                ? translateUi("可用现金余额", "Available cash") : translateUi("充值余额", "Paid balance")}</dt>
                               <dd className="mt-1 font-mono">
                                 {formatProviderBalanceAmount(
                                   balanceInfo.topped_up_balance,
@@ -160,9 +162,6 @@ export function ProviderBalanceDialog({
                   {visibleResult.notice}
                 </p>
               ) : null}
-              <p className="text-xs leading-5 text-muted-foreground">
-                {translateUi("结果不会写入 Provider 配置；关闭后如需更新，请再次主动查询。", "Results are not saved to provider settings. Query again to refresh them.")}
-              </p>
             </>
           ) : null}
         </div>
@@ -182,8 +181,8 @@ export function ProviderBalanceDialog({
   );
 }
 
-function formatProviderBalanceAmount(amount: string, currency: "CNY" | "USD") {
-  return `${currency === "CNY" ? "¥" : "$"}${amount}`;
+function formatProviderBalanceAmount(amount: string, currency: ProviderBalanceInfo["currency"]) {
+  return `${currency === "USD" ? "$" : "¥"}${amount}`;
 }
 
 function formatProviderBalanceTimestamp(value: string) {

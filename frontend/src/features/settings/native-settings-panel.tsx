@@ -137,7 +137,9 @@ function ControlRow({ control, suggestion, disabled, onApply }: {
           : <select id={id} className="h-8 min-w-0 max-w-full rounded-lg border border-input bg-background px-2.5 text-sm text-foreground" value={manual ? value : saved} disabled={disabled}
               onChange={(event) => {
                 const option = control.options.find((item) => String(item.value) === event.target.value);
-                if (option) manual ? edit(String(option.value)) : apply(option.value);
+                if (!option) return;
+                if (manual) edit(String(option.value));
+                else apply(option.value);
               }}>
               {unavailableModel && <option value={value} disabled>当前模型不可用</option>}
               {control.options.map((option) => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}

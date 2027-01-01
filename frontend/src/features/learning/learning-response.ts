@@ -4,10 +4,14 @@ import type { Attempt, Enrollment, LearningPageData } from './node-learning-api'
 
 const activity = z.object({
   title: z.string(), instructions: z.string(), html: z.string().optional(),
+  scene_preview: z.object({body_html: z.string(), styles: z.string()}).optional(),
   variables: z.array(z.object({id: z.string(), label: z.string(), states: z.record(z.string(), z.string()).optional()}).passthrough()),
   actions: z.array(z.object({id: z.string(), label: z.string()}).passthrough()),
 }).passthrough()
-const activityState = z.object({values: z.record(z.string(), z.number()), history: z.array(z.string())}).passthrough()
+const activityState = z.object({values: z.record(z.string(), z.number()), history: z.array(z.string()),
+  attempts: z.array(z.object({action_id: z.string(), outcome: z.enum(['blocked','executed']), values: z.record(z.string(), z.number()),
+    completed: z.boolean(), feedback: z.string(), count: z.number().int().positive().optional()})).optional(),
+}).passthrough()
 const blueprint = z.object({title: z.string(), objectives: z.array(z.string()), estimated_minutes: z.number()}).passthrough()
 const lesson = z.object({
   sections: z.array(z.object({id: z.string(), title: z.string(), body: z.string(), takeaway: z.string()}).passthrough()),

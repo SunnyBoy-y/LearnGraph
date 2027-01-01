@@ -1,6 +1,6 @@
 import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n'
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Layers, Plus } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, Layers, Plus, ThumbsUp, Sprout, Sparkles } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
 
@@ -23,6 +23,10 @@ import { useAuth } from "@/features/auth/auth-context-value";
 import { workspaceQueryKey } from "@/lib/query-keys";
 import { GraphNodeLink } from "./practice-shared";
 import { formatDateTime, formatDay, percent } from "./practice-format";
+import { paperScore } from "./practice-state";
+import { PracticePrint } from "./practice-print";
+import { PracticeText } from "./practice-question";
+import "./practice-studio.css";
 
 export function PracticeReportPage() {
   useUiLocale();
@@ -79,6 +83,8 @@ export function PracticeReportPage() {
   const data = report.data;
   const session = data.session;
   const answeredItems = data.items.filter((item) => item.attempts > 0);
+  const score = paperScore(data.items);
+  const Drawing = score.ratio >= 0.85 ? ThumbsUp : score.ratio < 0.6 ? Sprout : Sparkles;
 
   return (
     <PageFrame className="max-w-[980px]">
@@ -98,6 +104,11 @@ export function PracticeReportPage() {
         title="本次练习完成"
       />
 
+      {!!data.items.length && <div className="pr-score">
+        <div className="pr-stamp" aria-label={`得分 ${score.earned}，满分 ${score.total}`}><b>{score.earned}</b><span> / {score.total}</span></div>
+        <div className="pr-cheer"><Drawing strokeWidth={1.5} size={50}/><span>{score.ratio >= .85 ? "漂亮！这份努力看得见。" : score.ratio < .6 ? "别气馁，先弄懂一道就有进步！" : "离掌握又近了一步，再接再厉！"}</span></div>
+        <div className="flex flex-wrap gap-2"><Button size="sm" asChild><Link to={`/w/${workspaceId}/practice/session/${session.id}`}>回看试卷</Link></Button><PracticePrint session={session} items={data.items}/></div>
+      </div>}
       <Surface className="p-5">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
@@ -347,7 +358,7 @@ export function PracticeReportPage() {
                     : ""}
                 </span>
               </div>
-              <p className="mt-1.5 text-sm">{item.prompt}</p>
+              <div className="mt-1.5 text-sm"><PracticeText text={item.prompt}/></div>
               {item.last_feedback ? (
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
                   {item.last_feedback}

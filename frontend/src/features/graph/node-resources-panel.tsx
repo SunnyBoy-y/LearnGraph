@@ -14,7 +14,9 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { listFiles, uploadFile } from "@/api/files";
+import { uploadFile } from "@/api/files";
+import { MoreFileOptions } from "@/features/resources/more-file-options";
+import { useFileOptions } from "@/features/resources/use-file-options";
 import {
   linkNodeResource,
   listNodeResources,
@@ -138,12 +140,7 @@ export function NodeResourcesPanel({
     staleTime: 10_000,
   });
 
-  const filesQuery = useQuery({
-    queryKey: ["workspace-files-for-node-link"],
-    queryFn: () => listFiles(),
-    enabled: showLinkForm,
-    staleTime: 30_000,
-  });
+  const filesQuery = useFileOptions(workspaceId, showLinkForm);
 
   const linkMutation = useMutation({
     mutationFn: () =>
@@ -279,12 +276,13 @@ export function NodeResourcesPanel({
             onChange={(event) => setSelectedFileId(event.target.value)}
           >
             <option value="">选择文件库中的学习材料…</option>
-            {(filesQuery.data ?? []).map((file) => (
+            {filesQuery.items.map((file) => (
               <option key={file.id} value={file.id}>
                 {file.original_name}
               </option>
             ))}
           </select>
+          <MoreFileOptions query={filesQuery} />
           <div className="node-resources-link-form__row">
             <select
               aria-label="关联类型"

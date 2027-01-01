@@ -9,7 +9,7 @@ export function useActionConfirmation() {
   const dialog = <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) confirm(null); }}>
     <AlertDialogContent>
       <AlertDialogHeader>
-        <AlertDialogTitle>{pending?.title}</AlertDialogTitle>
+        <AlertDialogTitle className="wrap-anywhere">{pending?.title}</AlertDialogTitle>
         <AlertDialogDescription>{pending?.description}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>

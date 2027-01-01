@@ -163,7 +163,10 @@ export function canSendNativeAudio(
   if (!provider || model?.capabilities?.supports_audio_input !== true || !isAudioNameOrMime(name, mime)) return false;
   const type = (mime ?? "").toLowerCase().split(";", 1)[0].trim();
   const format = AUDIO_FORMATS.get(type) ?? fileExtension(name);
-  if (provider.provider_type === "qwen" || provider.provider_type === "openai_compatible_chat") {
+  if (provider.provider_type === "gemini_native") {
+    return [".mp3", ".wav", ".m4a", ".ogg", ".webm"].includes(format);
+  }
+  if (["qwen", "dashscope_native", "openai_compatible_chat"].includes(provider.provider_type)) {
     return format === ".mp3" || format === ".wav";
   }
   if (provider.provider_type !== "openai_responses" || !provider.base_url) return false;

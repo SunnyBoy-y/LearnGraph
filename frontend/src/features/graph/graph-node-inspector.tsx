@@ -2,6 +2,7 @@ import { tx as translateUi, useI18n as useUiLocale } from '@/lib/i18n';
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { listNodeResources } from "@/api/node-resources";
+import { RelationEvidence } from './relation-evidence';
 import { NodeProgressBreakdownCard, NodeResourcesPanel } from "./node-resources-panel";
 import {
   BadgeCheck,
@@ -528,6 +529,7 @@ export function GraphNodeInspector({
             </div>
           ) : tab === "relations" ? (
             <div className="graph-node-panel__relations">
+              <RelationEvidence workspace={node.workspace_id} graph={node.graph_id} node={node.id} />
               {(
                 [
                   { title: "前置 / 上级", entries: upstream },

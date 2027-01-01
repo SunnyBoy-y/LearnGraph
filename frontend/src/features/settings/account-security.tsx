@@ -148,7 +148,7 @@ export function AccountDeletion({ username }: {
                   <p className="text-lg font-semibold">
                     {deletionImpact.data.active_membership_count}
                   </p>
-                  <p className="text-[11px] text-muted-foreground">成员关系</p>
+                  <p className="text-[11px] text-muted-foreground">共享工作区成员资格</p>
                 </div>
                 <div>
                   <p className="text-lg font-semibold">

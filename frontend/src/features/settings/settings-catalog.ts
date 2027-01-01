@@ -1,6 +1,6 @@
 import { tx as translateUi } from '@/lib/i18n'
 /** Audited against the existing forms and API payloads. Metadata never changes persistence keys. */
-export type SettingScope = 'workspace' | 'session' | 'account' | 'device' | 'organization' | 'deployment'
+export type SettingScope = 'workspace' | 'session' | 'account' | 'device' | 'deployment'
 export type SettingsCategory = 'general' | 'conversation' | 'memory' | 'voice' | 'models' | 'tools' | 'experimental' | 'workspace' | 'account' | 'data' | 'about'
 export type SettingMetadata = {
   settingId: string
@@ -46,7 +46,8 @@ export const settingsCatalog: SettingMetadata[] = [
   entry('effective_enabled', '会话当前有效状态', 'memory', '会话记忆', 'session', '会话菜单', '/memory/policy: effective_enabled', 'read-only'),
   entry('extraction.enabled', '记忆整理', 'memory', '记忆整理与写入', 'workspace', '工作区设置 / 记忆弹窗', '/memory/enhancement: extraction.enabled', 'immediate', 'workspace_enabled, workspace_learning_enabled'),
   entry('extraction.auto_commit', '高置信新记忆自动写入', 'memory', '记忆整理与写入', 'workspace', '工作区设置 → 功能模型', '/memory/enhancement: extraction.auto_commit', 'immediate', 'workspace_enabled, workspace_learning_enabled, extraction.enabled'),
-  entry('auto_confirm_all', '自动确认所有记忆', 'memory', '记忆整理与写入', 'workspace', '工作区设置', '/memory/policy: auto_confirm_all', 'immediate', 'workspace_enabled'),
+  entry('auto_confirm_all', '自动审核记忆', 'memory', '记忆整理与写入', 'workspace', '工作区设置', '/memory/policy: auto_confirm_all', 'immediate', 'workspace_enabled'),
+  entry('dream_enabled', '自主复查（Dream）', 'memory', '记忆整理与写入', 'workspace', '工作区设置', '/memory/policy: dream_enabled', 'immediate', 'workspace_enabled'),
   entry('embedding.enabled', '语义检索', 'memory', '检索配置', 'workspace', '工作区设置', '/memory/enhancement: embedding.enabled', 'immediate', '启用的 Provider 与 Embedding 模型；未配置时保持原有默认召回'),
   entry('memory.index-status', '活跃记忆、索引数量与模型缓存状态', 'memory', '索引管理', 'workspace', '工作区设置', '/memory/enhancement', 'read-only'),
   entry('memory.reindex', '重建索引（可同时清理旧缓存）', 'memory', '索引管理', 'workspace', '工作区设置', '/memory/enhancement/reindex', 'operation'),
@@ -78,7 +79,7 @@ export const settingsCatalog: SettingMetadata[] = [
   entry('personal-allowlist', '我的个人白名单', 'tools', '搜索与网页抓取', 'account', '搜索与抓取', 'personal fetch allowlist', 'explicit'),
   entry('fetch-channel', '网页抓取通道', 'tools', '网页抓取', 'workspace', '搜索与抓取', 'fetch channel API'),
   entry('workspace-info', '工作区名称、类型、角色及 ID', 'workspace', '工作区概览', 'workspace', '工作区设置', '/workspaces', 'read-only'),
-  entry('members', '组织、成员、角色、系统用户目录与访问权限', 'workspace', '成员与访问', 'organization', '账户与访问', 'existing control APIs', 'explicit'),
+  entry('members', '全站用户目录、账号详情、封禁与管理员权限', 'workspace', '用户管理', 'deployment', '账户与访问', 'existing control APIs', 'explicit'),
   entry('sharing', '会话分享及共享访问管理', 'workspace', '会话与分享', 'session', '会话与分享', 'existing session share APIs', 'operation'),
   entry('audit', '运行与权限审计（同一份日志）', 'workspace', '权限审计', 'workspace', '权限审计', 'audit APIs', 'operation'),
   entry('profile', '头像、昵称、用户名与用户 ID', 'account', '个人资料', 'account', '工作区设置', 'auth profile APIs', 'explicit'),

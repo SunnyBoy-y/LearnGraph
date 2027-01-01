@@ -6,7 +6,6 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   createPracticeSession,
   getPracticeOverview,
-  getWrongBook,
   listGraphs,
 } from "@/api";
 import { ApiError } from "@/api/client";
@@ -25,6 +24,7 @@ import { workspaceQueryKey } from "@/lib/query-keys";
 import type { PracticeOverview } from "@/types/practice";
 import { PracticeFreeTab } from "./practice-free-tab";
 import { PracticeReportTab } from "./practice-report-tab";
+import { PracticeFeed } from "./practice-feed";
 import { PracticeWrongBookTab } from "./practice-wrong-book-tab";
 import {
   GraphNodeLink,
@@ -33,11 +33,16 @@ import {
   PracticeModelSettingLink,
 } from "./practice-shared";
 import "./practice-center.css";
+import "./practice-studio.css";
 
 const TABS = [
+  { id: "feed", label: "推荐" },
   { id: "today", label: "今日练习" },
   { id: "free", label: "自由练习" },
   { id: "wrong", label: "错题本" },
+  { id: "diagnose", label: "错因复盘" },
+  { id: "papers", label: "试卷" },
+  { id: "saved", label: "收藏" },
   { id: "report", label: "练习统计" },
 ] as const;
 
@@ -349,17 +354,15 @@ function TodayPractice({
 export function PracticeCenterPage() {
   const { workspaceId = "" } = useAuth();
   const [params] = useSearchParams();
-  const tab = TABS.find((item) => item.id === params.get("tab"))?.id ?? "today";
+  const tab = TABS.find((item) => item.id === params.get("tab"))?.id ?? "feed";
   const overview = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "practice-overview"),
     queryFn: getPracticeOverview,
     enabled: tab === "today" || tab === "report",
   });
-  const wrongBook = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "practice-wrong-book"),
-    queryFn: getWrongBook,
-    enabled: false,
-  });
+  if (tab === "feed" || tab === "wrong" || tab === "papers" || tab === "saved") {
+    return <PracticeFeed key={workspaceId} tab={tab}/>;
+  }
   return (
     <PageFrame className="practice-frame">
       <PageIntro
@@ -374,9 +377,6 @@ export function PracticeCenterPage() {
             to={`?tab=${item.id}`}
           >
             {item.label}
-            {item.id === "wrong" && !!wrongBook.data?.total_wrong_questions ? (
-              <span> · {wrongBook.data.total_wrong_questions}</span>
-            ) : null}
           </Link>
         ))}
       </nav>
@@ -398,7 +398,7 @@ export function PracticeCenterPage() {
         )
       ) : null}
       {tab === "free" ? <PracticeFreeTab /> : null}
-      {tab === "wrong" ? <PracticeWrongBookTab /> : null}
+      {tab === "diagnose" ? <PracticeWrongBookTab /> : null}
       {tab === "report" ? <PracticeReportTab overview={overview.data} /> : null}
     </PageFrame>
   );

@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from '@/lib/notifications';
@@ -97,6 +98,9 @@ import {
 } from "./graph-workspace-model";
 import { GraphBookshelf } from "./graph-bookshelf";
 import { GraphNodeInspector, NodeTypeChip } from "./graph-node-inspector";
+import { DraftInspector, DraftPanel, useDraftReview } from './draft-review';
+import { KnowledgeScanPanel } from './knowledge-scan';
+import { BookOpenCheck } from 'lucide-react';
 import { GraphImportButton } from './graph-import-button';
 import { exportGraphArchive } from './graph-transfer';
 
@@ -233,6 +237,21 @@ export function GraphWorkspacePage() {
       seedBooks.find((book) => book.graphId === graphId)?.graphId ??
       graphId)
     : "";
+  const reviewId = searchParams.get('review') || '';
+  const reviewSession = searchParams.get('session') || '';
+  const reviewing = !!(reviewId && reviewSession);
+  const narrowReview = reviewing && !dockedInspector;
+  const discovering = searchParams.get('discover') === '1';
+  const knowledgeOpen = reviewing || discovering;
+  const review = useDraftReview(workspaceId, reviewSession, reviewId, activeGraphId);
+  const showDraftInspector = reviewing && review.inspecting && !!review.draft;
+  function knowledgePanel(target?: 'discover' | { id: string; session_id: string }) {
+    const next = new URLSearchParams(searchParams);
+    for (const key of ['discover', 'review', 'session']) next.delete(key);
+    if (target === 'discover') next.set('discover', '1');
+    else if (target) { next.set('review', target.id); next.set('session', target.session_id); }
+    setSearchParams(next, { replace: true, preventScrollReset: true });
+  }
   useEffect(() => {
     if (activeGraphId)
       window.localStorage.setItem("learngraph:last-graph-id", activeGraphId);
@@ -255,6 +274,7 @@ export function GraphWorkspacePage() {
 
   const effectiveGraph = sourceGraph;
   const activeGraphRevision = effectiveGraph?.revision ?? 0;
+  const staleOverlay = !!review.draft?.overlay && review.draft.current_revision !== activeGraphRevision;
   const books = useMemo(
     () =>
       shelfBooks(graphs.data ?? [], goalBooks, effectiveGraph ?? graph.data),
@@ -407,7 +427,7 @@ export function GraphWorkspacePage() {
   }, [effectiveGraph]);
 
   const filteredWorkbenchGraph = useMemo(() => {
-    if (!workbenchGraph || !effectiveGraph) return workbenchGraph;
+    if (!workbenchGraph || !effectiveGraph || narrowReview) return workbenchGraph;
     if (nodeStateFilter === "all" && nodeTypeFilter === "all") return workbenchGraph;
     const matchedIds = new Set(
       effectiveGraph.nodes
@@ -441,6 +461,7 @@ export function GraphWorkspacePage() {
     };
   }, [
     effectiveGraph,
+    narrowReview,
     nodeStateFilter,
     nodeStatusViews,
     nodeTypeFilter,
@@ -1383,7 +1404,7 @@ export function GraphWorkspacePage() {
             : undefined
         }
       />
-      <section className="graph-workbench-canvas" aria-label="图谱工作台画布">
+      <section className="graph-workbench-canvas" aria-label="图谱工作台画布" data-narrow-review={narrowReview || undefined}>
         <header className="graph-workbench-canvas__header">
           <div className="graph-workbench-heading">
             <div className="graph-workbench-heading__title">
@@ -1454,7 +1475,11 @@ export function GraphWorkspacePage() {
             </div>
           </div>
           <div className="flex max-w-full flex-wrap items-center gap-2">
-            {activeGraph ? (
+            {activeGraph && <Button size={narrowReview ? 'icon-sm' : 'sm'} variant={knowledgeOpen ? 'secondary' : 'outline'}
+              aria-label={narrowReview ? '收起审阅' : undefined}
+              title={knowledgeOpen ? '收起审阅' : '发现跨章节联系'} onClick={() => knowledgePanel(knowledgeOpen ? undefined : 'discover')}>
+              {narrowReview ? <X /> : <><BookOpenCheck className="size-4" />{knowledgeOpen ? '收起审阅' : '发现联系'}</>}</Button>}
+            {!narrowReview && <>{activeGraph ? (
               <Button
                 aria-pressed={planPanelOpen}
                 onClick={() =>
@@ -1569,9 +1594,17 @@ export function GraphWorkspacePage() {
                 <ShieldCheck className="size-4" />
                 去审核
               </Button>
-            ) : null}
+            ) : null}</>}
           </div>
         </header>
+        {reviewing && activeGraph && <DraftPanel key={reviewId} review={review} compact />}
+        {reviewing && staleOverlay && <div role="alert" className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+          当前原图与草案版本不匹配
+          <Button size="xs" variant="outline" disabled={review.pending || graph.isFetching || openedGraph.isFetching} onClick={() => {
+            review.refresh();
+            void (activeGraphId === graphId ? graph : openedGraph).refetch();
+          }}>重新读取</Button>
+        </div>}
         {selectedBook?.isGoalBook ? (
           <div className="graph-workbench-canvas__empty">
             <CircleDot className="size-5" />
@@ -1598,7 +1631,8 @@ export function GraphWorkspacePage() {
           <div
             className={cn(
               "graph-workbench-canvas__body",
-              dockedInspector && (planPanelOpen || (inspectorOpen && selectedNode))
+              (discovering || showDraftInspector) && !dockedInspector && 'graph-knowledge-stacked',
+              dockedInspector && (showDraftInspector || (!reviewing && (discovering || planPanelOpen || (inspectorOpen && selectedNode))))
                 ? "graph-workbench-canvas__body--inspector"
                 : "graph-workbench-canvas__body--full",
             )}
@@ -1794,7 +1828,7 @@ export function GraphWorkspacePage() {
                 </Button>
               </div>
               <div className="graph-workbench-canvas__graph">
-                {activeGraph.nodes.length === 1 &&
+                {!reviewing && activeGraph.nodes.length === 1 &&
                 !nodeSearch.trim() &&
                 nodeStateFilter === "all" &&
                 nodeTypeFilter === "all" ? (
@@ -1829,15 +1863,23 @@ export function GraphWorkspacePage() {
                     key={activeGraphId}
                     allowLayoutSwitch={false}
                     currentId={currentLearningId}
+                    highlightNeighborhood={!reviewing}
                     edges={filteredWorkbenchGraph.edges}
-                    initialFit={openingNodeId && filteredWorkbenchGraph.nodes.some((node) => node.id === openingNodeId) ? "focus" : "view"}
+                    initialFit={!reviewing && openingNodeId && filteredWorkbenchGraph.nodes.some((node) => node.id === openingNodeId) ? "focus" : "view"}
                     initialFocusId={openingNodeId}
                     layout="tree"
                     matchIds={searchMatchIds}
                     multiple={multiSelect}
                     nodes={filteredWorkbenchGraph.nodes}
-                    maxDepth={effectiveDepthLimit}
+                    maxDepth={narrowReview ? undefined : effectiveDepthLimit}
                     planEdges={planPathEdges}
+                    draftOverlay={reviewing && !staleOverlay ? review.draft?.overlay : null}
+                    comparison={review.comparison}
+                    minimumZoom={narrowReview ? 0.12 : undefined}
+                    narrowDraftView={narrowReview}
+                    toolbarMode={narrowReview ? 'minimal' : 'full'}
+                    selectedChange={review.selected}
+                    onSelectChange={review.inspectChange}
                     onCanvasApi={handleCanvasApi}
                     onSelect={selectWorkbenchNode}
                     onOpenExplore={(node) => { selectWorkbenchNode(node); setExplorePanelOpen(true); }}
@@ -1911,7 +1953,12 @@ export function GraphWorkspacePage() {
                 ) : null}
               </div>
             </div>
-            {dockedInspector &&
+            {showDraftInspector ? <aside className="graph-workbench-inspector graph-knowledge-inspector" aria-label="图谱变更明细">
+              <DraftInspector review={review} />
+            </aside> : discovering && !reviewing ? <aside className="graph-workbench-inspector graph-knowledge-inspector" aria-label="发现联系">
+              <KnowledgeScanPanel key={activeGraphId} workspace={workspaceId} graph={activeGraphId} nodes={activeGraph.nodes}
+                selection={multiSelect ? selectedNodeIds : []} onReview={knowledgePanel} onClose={() => knowledgePanel()} />
+            </aside> : !reviewing && dockedInspector &&
             (planPanelOpen || (inspectorOpen && selectedNode)) ? (
               <aside
                 aria-label={planPanelOpen ? translateUi("学习计划", "Learning plan") : "节点详情"}
@@ -1938,7 +1985,7 @@ export function GraphWorkspacePage() {
           </div>
         )}
       </section>
-      {!dockedInspector ? (
+      {!dockedInspector && !knowledgeOpen ? (
         <>
           <Sheet
             onOpenChange={(open) => {

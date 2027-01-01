@@ -161,6 +161,35 @@ describe('ProvidersPage unified single-layout selection', () => {
     })
   })
 
+  it('queries only the DashScope row with a billing reference and shows available cash separately', async () => {
+    const base_url = 'https://dashscope-us.aliyuncs.com/compatible-mode/v1'
+    providerRows = [
+      buildProvider({ id: 'no-ref', display_name: 'No reference', base_url }),
+      buildProvider({ id: 'billing', display_name: 'With reference', base_url, provider_type: 'openai_responses',
+        capabilities: { balance_access_key_reference: 'billing' } }),
+    ]
+    const get = vi.mocked(apiClient.get).getMockImplementation()!
+    vi.mocked(apiClient.get).mockImplementation(async (path, options) => {
+      if (path !== '/providers/billing/balance') return get(path, options)
+      return { provider_id: 'billing', vendor: 'dashscope', vendor_label: '阿里云百炼', is_available: true,
+        balance_infos: [{ currency: 'CNY', total_balance: '1000.19', granted_balance: '1000.00', topped_up_balance: '0.19' }],
+        queried_at: '2026-12-31T00:00:00Z' }
+    })
+    renderProvidersPage()
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: '展开 No reference 连接详情' }))
+    expect(screen.queryByRole('button', { name: '查询余额' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '展开 With reference 连接详情' }))
+    await user.click(await screen.findByRole('button', { name: '查询余额' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('可用现金余额')).toBeVisible()
+    expect(dialog.getByText('¥1000.19')).toBeVisible()
+    expect(dialog.getByText('¥0.19')).toBeVisible()
+    expect(dialog.queryByText('赠送余额')).not.toBeInTheDocument()
+    expect(dialog.queryByText('¥1000.00')).not.toBeInTheDocument()
+    expect(apiClient.get).not.toHaveBeenCalledWith('/providers/no-ref/balance')
+  })
+
   it.each([
     ['search', '搜索'], ['tts', '语音合成'], ['fetch', '网页抓取'], ['unknown', '模型'],
   ])('opens the role deep link before provider queries resolve: %s', async (role, label) => {
@@ -189,7 +218,7 @@ describe('ProvidersPage unified single-layout selection', () => {
     expect(apiClient.get).not.toHaveBeenCalledWith('/acp/agents', expect.anything())
   })
 
-  it('keeps the vendor preview compact and restores the selected vendor when collapsed', async () => {
+  it('keeps all quick providers in one scrollable list without moving the selected card', async () => {
     const user = userEvent.setup()
     const modelType = CATALOG[0]
     vi.mocked(apiClient.get).mockImplementation(async (path: string) => {
@@ -204,12 +233,19 @@ describe('ProvidersPage unified single-layout selection', () => {
     renderProvidersPage()
     await user.click(await screen.findByRole('button', { name: '添加连接' }))
     const dialog = within(screen.getByRole('dialog', { name: '添加连接' }))
-    expect(dialog.queryByRole('button', { name: /OpenRouter/ })).not.toBeInTheDocument()
-    expect(dialog.getByRole('button', { name: /自定义连接/ })).toBeEnabled()
-    await user.click(dialog.getByRole('button', { name: '全部厂商' }))
-    await user.click(dialog.getByRole('button', { name: /OpenRouter/ }))
-    await user.click(dialog.getByRole('button', { name: '收起厂商' }))
-    expect(dialog.getByRole('button', { name: /OpenRouter/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(dialog.queryByRole('button', { name: /全部厂商|收起厂商/ })).not.toBeInTheDocument()
+    const grid = dialog.getByRole('group', { name: '快捷接入' })
+    expect(grid).toHaveClass('overflow-y-auto', 'overscroll-y-contain')
+    const vendors = within(grid)
+    const cards = vendors.getAllByRole('button')
+    expect(cards[8]).toHaveAccessibleName(/自定义连接/)
+    expect(cards[8]).toBeEnabled()
+    expect(vendors.getByRole('button', { name: /MiniMax/ })).toBeEnabled()
+    const openRouter = vendors.getByRole('button', { name: /OpenRouter/ })
+    expect(cards.indexOf(openRouter)).toBeGreaterThan(8)
+    await user.click(openRouter)
+    expect(openRouter).toHaveAttribute('aria-pressed', 'true')
+    expect(vendors.getAllByRole('button')).toEqual(cards)
     expect(dialog.getByLabelText('显示名称')).toHaveValue('OpenRouter')
     expect(dialog.getByRole('combobox', { name: '协议类型' })).toHaveTextContent('Anthropic Messages')
     expect(dialog.getByLabelText(/^Base URL/)).toHaveValue('https://openrouter.ai/api')

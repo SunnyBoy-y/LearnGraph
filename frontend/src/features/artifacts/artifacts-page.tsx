@@ -42,7 +42,9 @@ import {
   updateArtifact,
   updateArtifactVersion,
 } from "@/api/artifacts";
-import { listFiles, uploadFile } from "@/api/files";
+import { uploadFile } from "@/api/files";
+import { MoreFileOptions } from "@/features/resources/more-file-options";
+import { useFileOptions } from "@/features/resources/use-file-options";
 import {
   PageFrame,
   SectionHeading,
@@ -1314,11 +1316,7 @@ function PublishVersionDialog({
   const [selectedFileId, setSelectedFileId] = useState<string>("");
   const [releaseNotes, setReleaseNotes] = useState("");
 
-  const files = useQuery({
-    queryKey: workspaceQueryKey(workspaceId, "files"),
-    queryFn: () => listFiles(),
-    enabled: Boolean(artifact),
-  });
+  const files = useFileOptions(workspaceId, Boolean(artifact));
 
   const uploadMutation = useMutation({
     mutationFn: (file: File) => uploadFile(file),
@@ -1408,14 +1406,15 @@ function PublishVersionDialog({
                 <SelectValue placeholder={files.isPending ? "加载文件中…" : "选择工作区文件"} />
               </SelectTrigger>
               <SelectContent>
-                {files.data?.map((file) => (
+                {files.items.map((file) => (
                   <SelectItem key={file.id} value={file.id}>
                     {file.original_name} · {formatBytes(file.size_bytes)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {files.data?.length === 0 && !files.isPending ? (
+            <MoreFileOptions query={files} />
+            {!files.items.length && files.isSuccess ? (
               <p className="text-xs text-muted-foreground">
                 工作区暂无文件，请先上传一个文件。
               </p>

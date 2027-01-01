@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listSessionMessages, listSessions, listSettings, streamSessionMessage } from "@/api";
+import { listSessionPage } from "@/api/session-browser";
 import { listProviders, discoverProviderModels } from "@/api/providers";
 import { renderWithProviders } from "@/test/render";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -24,7 +25,12 @@ vi.mock("@/api/providers", () => ({ listProviders: vi.fn(), discoverProviderMode
 vi.mock("@/features/auth/auth-context-value", () => ({ useAuth: () => ({ workspaceId: "ws-1", userId: "user-1" }) }));
 vi.mock("@/api/session-browser", () => ({
   getSession: vi.fn(async (id: string) => (await listSessions()).find(item => item.id === id)),
-  listSessionPage: vi.fn(async () => ({ items: (await listSessions()).map(item => ({ ...item, has_children: false })), has_more: false, next_cursor: null, has_previous: false, previous_cursor: null })),
+  listSessionPage: vi.fn(async ({ q }: { q?: string }) => ({
+    // The second session is outside the initial page. Only a completed search can select it.
+    items: (await listSessions()).filter((item, index) => q ? item.title.includes(q) : index === 0)
+      .map(item => ({ ...item, has_children: false })),
+    has_more: false, next_cursor: null, has_previous: false, previous_cursor: null,
+  })),
 }));
 
 function session(id: string, title: string): Session {
@@ -54,6 +60,7 @@ describe("side conversation picker", () => {
     await user.click(picker);
     await user.type(screen.getByLabelText("搜索会话"), "二分");
     await user.click(await screen.findByRole("button", { name: /二分查找.*主会话/ }));
+    expect(vi.mocked(listSessionPage).mock.calls.some(([filters]) => filters?.q === "二分")).toBe(true);
     await waitFor(() => expect(picker).toHaveTextContent("二分查找"));
     expect(screen.queryByLabelText("搜索会话")).not.toBeInTheDocument();
     await waitFor(() => expect(listSessionMessages).toHaveBeenCalledWith("side-1", { compact: false }));

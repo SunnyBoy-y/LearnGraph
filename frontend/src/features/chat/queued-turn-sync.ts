@@ -1,4 +1,8 @@
 import type { QueuedTurnRecord } from "@/api/queued-turns";
+import type { Sticker } from "@/api/stickers";
+import type { PromptInputMessage } from "@/components/ai-elements/prompt-input";
+import type { FileRecord } from "@/types/files";
+import type { MessageCreateRequest } from "@/types/sessions";
 
 export interface SyncableQueuedItem {
   id: string;
@@ -15,6 +19,16 @@ export interface SyncableQueuedItem {
   requireStreamSvg?: boolean;
   imageSize: string;
   queuedAt: number;
+}
+
+/** Local draft captured at enqueue time, including attachments not on the server yet. */
+export interface PendingSendItem extends SyncableQueuedItem {
+  saving?: boolean;
+  files: PromptInputMessage["files"];
+  pendingFiles: FileRecord[];
+  stickers: Sticker[];
+  requireStreamSvg: boolean;
+  imageSize: NonNullable<MessageCreateRequest["image_size"]>;
 }
 
 export function serverTurnToQueueItem<T extends SyncableQueuedItem>(

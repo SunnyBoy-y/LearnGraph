@@ -3,24 +3,14 @@ import { toast } from '@/lib/notifications';
 import { getGraph, listGraphs, updateSession } from "@/api";
 import { sessionDetailKey, updateSessionCaches, useSessionDetail } from "@/lib/session-queries";
 import { workspaceQueryKey } from "@/lib/query-keys";
+import { storeLearningNodeContext, type LearningNodeContext } from "./learning-node-context";
 import type { GraphSummary } from "@/types/graphs";
 import type { Session, SessionUpdateRequest } from "@/types/sessions";
 
-export type LearningNodeContext = {
-  graphId: string;
-  nodeId?: string;
-  nodeLabel?: string;
-  sessionId?: string;
-  learningPackage?: boolean;
-  openKey?: string;
-};
+export type { LearningNodeContext } from "./learning-node-context";
 
 export function publishLearningNodeContext(context: LearningNodeContext) {
-  try {
-    window.sessionStorage.setItem("learngraph:active-learning-node", JSON.stringify(context));
-  } catch {
-    // The event still updates the current chat when storage is unavailable.
-  }
+  storeLearningNodeContext(context);
   window.dispatchEvent(new CustomEvent("learngraph:learning-node-selected", { detail: context }));
 }
 

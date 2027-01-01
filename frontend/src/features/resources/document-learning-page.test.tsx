@@ -4,7 +4,7 @@ import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
-import { listAudioTranscriptions, listDocumentConceptBranches, listDocumentRevisions, listFileChunks, listFiles, transcribeAudioFile } from "@/api/files";
+import { getFile, listAudioTranscriptions, listDocumentConceptBranches, listDocumentRevisions, listFileChunks, transcribeAudioFile } from "@/api/files";
 import { listGoals } from "@/api/goals";
 import { listProviders } from "@/api/providers";
 import { createTestQueryClient, renderWithProviders } from "@/test/render";
@@ -25,7 +25,7 @@ const previewCallbacks = vi.hoisted(() => ({ pageCount: undefined as ((count: nu
 
 vi.mock("@/api/files", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api/files")>()),
-  listFiles: vi.fn(async () => [] as FileRecord[]),
+  getFile: vi.fn(),
   listFileChunks: vi.fn(async () => []),
   listDocumentRevisions: vi.fn(async () => []),
   listDocumentConceptBranches: vi.fn(async () => []),
@@ -94,9 +94,9 @@ describe("document learning workbench", () => {
     const mark = readerVocabularyNotes[1];
     localStorage.setItem(readerMarksKey("preview", englishReadingFile.id), JSON.stringify([mark]));
     const queryClient = createTestQueryClient();
-    queryClient.setQueryData(workspaceQueryKey("preview", "files"), [englishReadingFile]);
-    let complete!: (files: FileRecord[]) => void;
-    vi.mocked(listFiles).mockImplementationOnce(() => new Promise<FileRecord[]>(resolve => { complete = resolve; }));
+    queryClient.setQueryData(workspaceQueryKey("preview", "files", "detail", englishReadingFile.id), englishReadingFile);
+    let complete!: (file: FileRecord) => void;
+    vi.mocked(getFile).mockImplementationOnce(() => new Promise<FileRecord>(resolve => { complete = resolve; }));
     vi.mocked(listFileChunks).mockResolvedValue(englishReadingChunks);
     vi.mocked(listDocumentRevisions).mockResolvedValue([englishReadingRevision]);
     vi.mocked(listProviders).mockResolvedValue([]);
@@ -104,7 +104,8 @@ describe("document learning workbench", () => {
     await screen.findByRole("heading", { name: englishReadingFile.original_name });
     await act(async () => { previewCallbacks.pageCount?.(2); await Promise.resolve(); });
     expect(screen.getByTestId("pdf-preview")).toHaveAttribute("data-reader-page", "1");
-    await act(async () => { complete([{ ...englishReadingFile, sha256: "changed-source" }]); });
+    expect(getFile).toHaveBeenCalledWith(englishReadingFile.id, expect.objectContaining({ signal: expect.anything() }));
+    await act(async () => { complete({ ...englishReadingFile, sha256: "changed-source" }); });
     await screen.findByText("词句来源版本暂不可核对，请在原文中手动定位。");
     expect(screen.getByTestId("pdf-preview")).toHaveAttribute("data-reader-page", "1");
   });
@@ -114,7 +115,7 @@ describe("document learning workbench", () => {
     const key = readerMarksKey("preview", englishReadingFile.id);
     const original = JSON.stringify([mark]);
     localStorage.setItem(key, original);
-    vi.mocked(listFiles).mockResolvedValue([{ ...englishReadingFile, ...(state === "stale" ? { sha256: "changed-source" } : {}) }]);
+    vi.mocked(getFile).mockResolvedValue({ ...englishReadingFile, ...(state === "stale" ? { sha256: "changed-source" } : {}) });
     vi.mocked(listFileChunks).mockResolvedValue(englishReadingChunks);
     vi.mocked(listDocumentRevisions).mockResolvedValue([englishReadingRevision]);
     vi.mocked(listProviders).mockResolvedValue([]);
@@ -139,7 +140,7 @@ describe("document learning workbench", () => {
     const key = readerMarksKey("preview", englishReadingFile.id);
     const original = JSON.stringify([readerVocabularyNotes[0]]);
     localStorage.setItem(key, original);
-    vi.mocked(listFiles).mockResolvedValue([englishReadingFile]);
+    vi.mocked(getFile).mockResolvedValue(englishReadingFile);
     vi.mocked(listGraphs).mockResolvedValue([{ id: "english-graph", title: "English graph" }] as Awaited<ReturnType<typeof listGraphs>>);
     vi.mocked(getGraph).mockResolvedValue({ nodes: [{ id: "english-node", label: "Reading in context" }] } as Awaited<ReturnType<typeof getGraph>>);
     vi.mocked(linkNodeResource).mockRejectedValueOnce(new Error("Link failed"));
@@ -184,7 +185,7 @@ describe("document learning workbench", () => {
     const key = readerMarksKey("preview", englishReadingFile.id);
     const legacy: ReaderMark = { id: "legacy-bookmark", page: 2, kind: "bookmark", text: "Existing bookmark", rects: [] };
     localStorage.setItem(key, JSON.stringify([legacy]));
-    vi.mocked(listFiles).mockResolvedValue([englishReadingFile]);
+    vi.mocked(getFile).mockResolvedValue(englishReadingFile);
     vi.mocked(listFileChunks).mockResolvedValue(englishReadingChunks);
     vi.mocked(listDocumentRevisions).mockResolvedValue([englishReadingRevision]);
     vi.mocked(listProviders).mockResolvedValue([]);
@@ -219,7 +220,7 @@ describe("document learning workbench", () => {
     const note: ReaderMark = { id: "saved-note", page: 3, kind: "note", text: "Exact source", note: "Review the method", rects: [{ x: 0.1, y: 0.35, width: 0.6, height: 0.03 }] };
     const key = readerMarksKey("ws", fileId);
     localStorage.setItem(key, JSON.stringify([note]));
-    vi.mocked(listFiles).mockResolvedValue([{ ...imageFile, id: fileId, original_name: "annotated.pdf", mime_type: "application/pdf", parse_capability: "indexed_qa" }]);
+    vi.mocked(getFile).mockResolvedValue({ ...imageFile, id: fileId, original_name: "annotated.pdf", mime_type: "application/pdf", parse_capability: "indexed_qa" });
     vi.mocked(listFileChunks).mockResolvedValue([]);
     vi.mocked(listDocumentRevisions).mockResolvedValue([]);
     vi.mocked(listDocumentConceptBranches).mockResolvedValue([]);
@@ -248,7 +249,7 @@ describe("document learning workbench", () => {
   });
 
   it("prepares context-first English questions, promotes the current source, and preserves earlier references", async () => {
-    vi.mocked(listFiles).mockResolvedValue([englishReadingFile]);
+    vi.mocked(getFile).mockResolvedValue(englishReadingFile);
     vi.mocked(listFileChunks).mockResolvedValue(englishReadingChunks);
     vi.mocked(listDocumentRevisions).mockResolvedValue([englishReadingRevision]);
     vi.mocked(listProviders).mockResolvedValue([]);
@@ -283,7 +284,7 @@ describe("document learning workbench", () => {
   });
 
   it("keeps English actions out of Chinese selections and disables them before indexing", async () => {
-    vi.mocked(listFiles).mockResolvedValue([englishReadingFile]);
+    vi.mocked(getFile).mockResolvedValue(englishReadingFile);
     vi.mocked(listFileChunks).mockResolvedValue([]);
     vi.mocked(listDocumentRevisions).mockResolvedValue([]);
     renderWithProviders(<Routes><Route element={<DocumentLearningPage />} path="/w/:workspaceId/documents/:fileId" /></Routes>, {
@@ -302,7 +303,7 @@ describe("document learning workbench", () => {
   });
 
   it("uses a chunk's revision for English reading when the revision list is unavailable", async () => {
-    vi.mocked(listFiles).mockResolvedValue([englishReadingFile]);
+    vi.mocked(getFile).mockResolvedValue(englishReadingFile);
     vi.mocked(listFileChunks).mockResolvedValue(englishReadingChunks);
     vi.mocked(listDocumentRevisions).mockResolvedValue([]);
     renderWithProviders(<Routes><Route element={<DocumentLearningPage />} path="/w/:workspaceId/documents/:fileId" /></Routes>, {
@@ -320,7 +321,7 @@ describe("document learning workbench", () => {
   });
 
   it.each([false, true])("keeps saved audio transcripts readable without a stored ASR provider (realtime only: %s)", async (realtimeOnly) => {
-    vi.mocked(listFiles).mockResolvedValue([audioStudyFile]);
+    vi.mocked(getFile).mockResolvedValue(audioStudyFile);
     vi.mocked(listAudioTranscriptions).mockResolvedValue([audioStudyTranscript]);
     vi.mocked(listProviders).mockResolvedValue(realtimeOnly ? [{ ...audioStudyProvider, capabilities: { default_transcription_model_id: "gpt-4o-realtime-preview" } }] : []);
     renderWithProviders(<Routes><Route element={<DocumentLearningPage />} path="/w/:workspaceId/documents/:fileId" /></Routes>, {
@@ -338,7 +339,7 @@ describe("document learning workbench", () => {
   });
 
   it("keeps document-only concepts out of an image workbench", async () => {
-    vi.mocked(listFiles).mockResolvedValue([imageFile]);
+    vi.mocked(getFile).mockResolvedValue(imageFile);
     vi.mocked(listFileChunks).mockResolvedValue([]);
     vi.mocked(listDocumentRevisions).mockResolvedValue([]);
     vi.mocked(listDocumentConceptBranches).mockResolvedValue([]);
@@ -377,7 +378,7 @@ describe("document learning workbench", () => {
       parser_name: "pymupdf",
       parser_version: "1",
     };
-    vi.mocked(listFiles).mockResolvedValue([pdfFile]);
+    vi.mocked(getFile).mockResolvedValue(pdfFile);
     vi.mocked(listFileChunks).mockResolvedValue([]);
     vi.mocked(listDocumentRevisions).mockResolvedValue(indexed ? [{ id: "revision-1" } as Awaited<ReturnType<typeof listDocumentRevisions>>[number]] : []);
     vi.mocked(listDocumentConceptBranches).mockResolvedValue([]);

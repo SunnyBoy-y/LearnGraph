@@ -35,6 +35,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { workspaceQueryKey } from "@/lib/query-keys";
+import { RelationEvidence } from '@/features/graph/relation-evidence';
+import { DraftInspector, RailDraftControls, useRailDraft } from '@/features/graph/draft-review';
 import { useSessionGraphBinding } from "@/lib/session-graph-binding";
 import { NotesLibrary } from "@/features/notes/notes";
 import { type SelectionExplanationOpenDetail } from "@/features/chat/selection-explanation";
@@ -234,7 +236,7 @@ function toRailKnowledgeGraph(
   };
 }
 
-function BoundGraphRail({
+export function BoundGraphRail({
   boundNodeId,
   graphId,
   folderTitle,
@@ -276,6 +278,7 @@ function BoundGraphRail({
   }>();
 
   const graph = graphQuery.data;
+  const rail = useRailDraft(workspaceId, sessionId, graphId, graph?.revision, railVisible && !editing && !graphQuery.isError);
   const currentNode = graph ? findCurrentLearningNode(graph, boundNodeId) : undefined;
   const requestedNode = graph?.nodes.find((node) => node.id === requestedNodeId);
   const openingNode = requestedNode ?? currentNode;
@@ -479,7 +482,7 @@ function BoundGraphRail({
 
   const childNodes = selectedNode
     ? graph.edges
-        .filter((edge) => edge.source_node_id === selectedNode.id)
+        .filter((edge) => edge.relation === 'contains' && edge.source_node_id === selectedNode.id)
         .map((edge) =>
           graph.nodes.find((node) => node.id === edge.target_node_id),
         )
@@ -488,7 +491,7 @@ function BoundGraphRail({
   const parentNode = selectedNode
     ? (() => {
         const edge = graph.edges.find(
-          (item) => item.target_node_id === selectedNode.id,
+          (item) => item.relation === 'contains' && item.target_node_id === selectedNode.id,
         );
         return edge
           ? graph.nodes.find((node) => node.id === edge.source_node_id)
@@ -588,22 +591,24 @@ function BoundGraphRail({
     <section
       aria-label={translateUi("{v0} 右侧图谱", "{v0} right graph", { v0: String(title) })}
       className="bound-graph-rail chat-graph-rail__canvas"
+      data-review-scope={rail?.scope}
     >
       <div className="graph-rail-navigation">
         <div className="graph-rail-heading">
           <div className="graph-rail-heading__identity"><strong title={graph.title || title}>{graph.title || title}</strong>
             {folderTitle ? <span title={folderTitle}>{translateUi("文件夹：", "Folder: ")}{folderTitle}</span> : null}</div>
-          {onSwitchGraph ? <Button size="xs" variant="ghost" onClick={onSwitchGraph}>{translateUi("切换图谱", "Switch graph")}</Button> : null}
+          {rail ? <Button size="xs" variant="ghost" asChild><Link to={rail.href}>{translateUi("完整图谱", "Full graph")}</Link></Button>
+            : onSwitchGraph ? <Button size="xs" variant="ghost" onClick={onSwitchGraph}>{translateUi("切换图谱", "Switch graph")}</Button> : null}
         </div>
-        <div className="graph-rail-navigation__tools">
+        {rail ? <RailDraftControls rail={rail} /> : <div className="graph-rail-navigation__tools">
           <Input aria-label={translateUi("搜索图谱节点", "Search graph nodes")} placeholder={translateUi("搜索节点", "Search nodes")} value={nodeSearch} onChange={event => setNodeSearch(event.target.value)} />
           <Button size="icon-xs" variant="ghost" aria-label={translateUi("回到当前学习节点", "Return to current learning node")} title={translateUi("回到当前学习节点", "Return to current learning node")} onClick={() => {
             const target = currentNode?.id ?? requestedNode?.id ?? pickDefaultLearningNode(graph)?.id;
             if (target) { setSelectedNodeId(target); setNodeSearch(""); setEditing(false); setExplorePanelOpen(false); canvasApi.current?.focusNode(target); }
           }}><Focus className="size-3.5" /></Button>
           <Button size="xs" variant="ghost" asChild><Link to={`/w/${workspaceId}/graphs/${graphId}${currentNode ? `?node=${encodeURIComponent(currentNode.id)}` : ""}`}>{translateUi("完整图谱", "Full graph")}</Link></Button>
-        </div>
-        {nodeSearch.trim() ? <div className="graph-rail-search" aria-label={translateUi("节点搜索结果", "Node search results")}>
+        </div>}
+        {!rail && nodeSearch.trim() ? <div className="graph-rail-search" aria-label={translateUi("节点搜索结果", "Node search results")}>
           <span role="status">{searchMatches.length ? translateUi("{v0} 个匹配节点", "{v0} matching nodes", { v0: String(searchMatches.length) }) : translateUi("没有匹配的节点", "No matching nodes")}</span>
           {searchMatches.slice(0, 30).map(node => <button type="button" key={node.id} onClick={() => {
             setSelectedNodeId(node.id); setNodeSearch(""); setEditing(false); setExplorePanelOpen(false); setValidation(undefined);
@@ -624,8 +629,13 @@ function BoundGraphRail({
         layout="tree"
         maximumZoom={2.4}
         minimumZoom={0.01}
-        initialFit={openingNodeId ? "focus" : "view"}
+        initialFit={!rail && openingNodeId ? "focus" : "view"}
         initialFocusId={openingNodeId}
+        draftOverlay={rail?.review.draft?.overlay}
+        comparison={rail?.review.comparison}
+        narrowDraftView={!!rail}
+        selectedChange={rail?.review.selected}
+        onSelectChange={rail?.review.inspectChange}
         onCanvasApi={receiveCanvasApi}
         showHeading={false}
         toolbarMode="minimal"
@@ -643,7 +653,9 @@ function BoundGraphRail({
         studyOnSelect={false}
         title={graph.title || title}
       /></Suspense>
-      {selectedNode ? (
+      {rail ? (rail.review.inspecting && <div className="h-[min(34dvh,20rem)] min-h-0 border-t pt-1">
+        <DraftInspector review={rail.review} editable={rail.editable} scope={rail.scope} />
+      </div>) : selectedNode ? (
         <div className="bound-graph-rail__inspector">
           <div aria-label={translateUi("会话节点绑定", "Conversation node link")} className="graph-rail-selection" role="status">
             <strong>{selectedNode.label}</strong>
@@ -651,6 +663,7 @@ function BoundGraphRail({
             {currentNode && selectedNode.id !== currentNode.id ? <span className="graph-rail-selection__current">{translateUi("正在学：", "Learning: ")}{currentNode.label}</span> : null}
           </div>
           {selectedNode.description ? <p className="graph-rail-definition">{selectedNode.description}</p> : null}
+          {railVisible && <RelationEvidence workspace={workspaceId} graph={graphId} node={selectedNode.id} />}
           {explorePanelOpen && questions.length ? (
             <NodeExploreChain
               onClose={() => setExplorePanelOpen(false)}

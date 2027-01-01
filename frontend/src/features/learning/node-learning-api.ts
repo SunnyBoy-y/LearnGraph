@@ -3,8 +3,16 @@ import { apiClient } from '@/api/client'
 
 export interface Build { id: string; node_id: string; status: string; stage: string; completed_stages: number; total_stages: number; error?: string; notes: string[]; updated_at?: string; failed_stage?: string | null; failed_item?: string | null; attempts?: number; failure_category?: string; advice?: string | null }
 export interface Policy { enabled: boolean; mode: 'path' | 'all'; image_enabled: boolean; revision: number }
-export interface ActivitySpec { title: string; instructions: string; html?: string; variables: {id: string; label: string; minimum?:number; maximum?:number; unit?:string; states?:Record<string,string>}[]; actions: {id: string; label: string}[] }
-export interface ActivityState { values: Record<string, number>; history: string[]; completed?: boolean; feedback?: string }
+export interface ActivitySpec {
+  title: string; instructions: string; html?: string
+  scene_preview?: {body_html: string; styles: string}
+  variables: {id: string; label: string; minimum?:number; maximum?:number; unit?:string; states?:Record<string,string>}[]
+  actions: {id: string; label: string}[]
+}
+export interface TrainingAction {
+  action_id: string; outcome: 'blocked' | 'executed'; values: Record<string, number>; completed: boolean; feedback: string; count?: number
+}
+export interface ActivityState { values: Record<string, number>; history: string[]; completed?: boolean; feedback?: string; attempts?: TrainingAction[] }
 export interface Question { id: string; kind: string; prompt: string; options: string[]; points: number; critical: boolean }
 export interface Paper { title: string; pass_score: number; practical_points: number; questions: Question[] }
 export interface Manifest { schema_version: number; blueprint: {title: string; objectives: string[]; estimated_minutes: number}; lesson: {sections: {id: string; title: string; body: string; takeaway: string}[]; svg: string; caption: string; html: string}; activity: ActivitySpec | null; exam: Paper; image?: {file_id: string; alt: string} | null; notes: string[]; provenance: string }

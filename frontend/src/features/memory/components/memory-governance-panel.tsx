@@ -27,6 +27,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Checkbox } from '@/components/ui/checkbox'
+import { workspaceResourcePrefix } from '@/lib/query-keys'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import type { MemoryEntry } from '@/types/memory'
@@ -101,19 +103,16 @@ function ScopeAudienceSection({ memory }: { memory: MemoryEntry }) {
   )
 }
 
-export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
+export function MemoryGovernancePanel({ memory, workspaceId, onForgotten }: { memory: MemoryEntry; workspaceId: string; onForgotten: () => void }) {
   const queryClient = useQueryClient()
+  const [suppressFuture, setSuppressFuture] = useState(false)
   const [confirmation, setConfirmation] = useState('')
   const [supersedeOpen, setSupersedeOpen] = useState(false)
   const [replacementTitle, setReplacementTitle] = useState('')
   const [replacementContent, setReplacementContent] = useState('')
 
   async function refreshAll() {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['memory'] }),
-      queryClient.invalidateQueries({ queryKey: ['memory-detail', memory.id] }),
-      queryClient.invalidateQueries({ queryKey: ['memory-pending'] }),
-    ])
+    await queryClient.invalidateQueries({queryKey: workspaceResourcePrefix(workspaceId, 'memory')})
   }
 
   const feedback = useMutation({
@@ -151,9 +150,13 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
   })
 
   const forget = useMutation({
-    mutationFn: () => forgetMemory(memory.id, { confirmation: confirmation.trim() }),
+    mutationFn: () => forgetMemory(memory.id, { confirmation: confirmation.trim(), permanent_suppression: suppressFuture }),
     onSuccess: async () => {
-      toast.success('已永久忘记；外部投影将在后台持续清理')
+      onForgotten()
+      const queryKey = workspaceResourcePrefix(workspaceId, 'memory')
+      await queryClient.cancelQueries({queryKey})
+      queryClient.removeQueries({queryKey, type: 'inactive'})
+      toast.info('已停止使用这项记忆，外部副本将在后台清理')
       await refreshAll()
     },
     onError: (error) => toast.error(error),
@@ -202,7 +205,7 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
       <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
         <p className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
           <TriangleAlert className="size-4 text-destructive" />
-          永久忘记会销毁事件密钥并清除以下投影，无法恢复。请输入“{memory.title}”确认。
+          永久忘记会清除这项记忆及其关联版本，无法恢复。请输入“{memory.title}”确认。
         </p>
         <ul className="mb-3 grid gap-1 text-[10px] text-muted-foreground sm:grid-cols-2">
           {FORGET_CLEANUP_TARGETS.map((target) => (
@@ -215,6 +218,10 @@ export function MemoryGovernancePanel({ memory }: { memory: MemoryEntry }) {
         <p className="mb-2 text-[10px] text-amber-700 dark:text-amber-300">
           外部 Provider 投影删除若失败会持续后台重试；在清理完成前不会提示“成功”。
         </p>
+        <Label className="mb-3 flex items-center gap-2 text-xs">
+          <Checkbox checked={suppressFuture} onCheckedChange={value => setSuppressFuture(value === true)} disabled={forget.isPending} />
+          以后也不再记住这一项
+        </Label>
         <div className="flex flex-col gap-2 sm:flex-row">
           <Input
             aria-label="永久忘记确认标题"

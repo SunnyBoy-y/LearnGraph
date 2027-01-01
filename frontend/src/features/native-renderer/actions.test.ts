@@ -58,6 +58,14 @@ describe('native renderer actions use the existing conversation contract', () =>
     expect(reject.reviewGraph).toHaveBeenCalledWith('s1', 'p1', 'reject', '调整粒度')
   })
 
+  it.each(['undo', 'redo'])('uses the graph revision instead of the draft version for %s', async event => {
+    const env = environment()
+    await dispatchRendererAction(action('graph_update_proposal', event, { proposal_id: 'p1', version: 3, revision: 11 }), env)
+    expect(env.reviewGraph).toHaveBeenCalledWith('s1', 'p1', event, '', undefined, 11)
+    expect(env.refresh).toHaveBeenCalledOnce()
+    expect(env.send).not.toHaveBeenCalled()
+  })
+
   it('preserves code analysis mode and aggregated question summaries', async () => {
     const env = environment()
     await dispatchRendererAction(action('code_trainer', 'submit', { prompt: '检查这段代码' }), env)

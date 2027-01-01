@@ -9,6 +9,7 @@ import { apiClient } from "./client";
 
 export function listExercises(
   options: {
+    personal?: boolean;
     wrongOnly?: boolean;
     nodeId?: string;
     questionType?: string;
@@ -16,6 +17,7 @@ export function listExercises(
   } = {},
 ): Promise<Exercise[]> {
   const query: Record<string, string | boolean> = {};
+  if (options.personal) query.personal = true;
   if (options.wrongOnly) query.wrong_only = true;
   if (options.nodeId) query.node_id = options.nodeId;
   if (options.questionType) query.question_type = options.questionType;
