@@ -1061,6 +1061,7 @@ class FileRecord(Base, TimestampMixin, WorkspaceScopedMixin):
     __table_args__ = (
         Index("ix_files_workspace_status_created_id", "workspace_id", "lifecycle_status", "created_at", "id"),
         Index("ix_files_workspace_sha256", "workspace_id", "sha256"),
+        Index("ix_files_workspace_created_id", "workspace_id", "created_at", "id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     original_name: Mapped[str] = mapped_column(String(255))
@@ -2552,6 +2553,7 @@ class ContentBlob(Base, TimestampMixin, WorkspaceScopedMixin):
     __tablename__ = "content_blobs"
     __table_args__ = (
         UniqueConstraint("workspace_id", "sha256", name="uq_content_blob_workspace_sha256"),
+        Index('ix_content_blobs_object_key', 'object_key'),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     sha256: Mapped[str] = mapped_column(String(64), index=True)

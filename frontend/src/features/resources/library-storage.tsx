@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { BrushCleaning, ChevronDown, ChevronRight, Check, Database, FileCode2, Folder, FolderOpen, LoaderCircle, RotateCw, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { cleanLibrary, scanLibrary, type CleanupFile } from '@/api/file-library';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { BrushCleaning, ChevronDown, ChevronRight, Check, Database, FileCode2, Files, Folder, FolderOpen, LoaderCircle, RotateCw, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { cleanLibrary, restoreLibraryFile, scanLibrary, type CleanupFile } from '@/api/file-library';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import './library-storage.css';
@@ -80,66 +80,99 @@ function total(items: CleanupFile[]) {
   return items.reduce((sum, item) => sum + item.size_bytes, 0);
 }
 
-const groups = [ ['work', 'AI 临时文件'], ['orphan', '无引用缓存'] ] as const;
+const groups = [ ['duplicate', '合并相同文件'], ['redundant', '多余副本'], ['orphan', '无引用缓存'],
+  ['work', 'AI 临时文件'], ['unregistered', '未登记文件 · 请核对'] ] as const;
+
+function FileChoices({items, ids, toggle, bytes}: {items: CleanupFile[]; ids: Set<string>; toggle: (items: CleanupFile[], checked: boolean) => void; bytes: (n: number) => string}) {
+  const [limit, setLimit] = useState(40);
+  return <div className="cleaner-items">{items.slice(0, limit).map(item => <label key={item.id}>
+    <input type="checkbox" checked={ids.has(item.id)} onChange={event => toggle([item], event.target.checked)} />
+    <span className="min-w-0 flex-1 break-all">{item.name}{item.session && <small className="truncate">{item.session}</small>}</span>
+    <span className="shrink-0 tabular-nums">{bytes(item.size_bytes)}</span>
+  </label>)}{items.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(limit + 40)}>显示更多</Button>}</div>;
+}
 
 export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; bytes: (n: number) => string }) {
   const [open, setOpen] = useState(false);
-  const [excluded, setExcluded] = useState(new Set<string>());
+  const [choices, setChoices] = useState(new Map<string, boolean>());
   const [confirming, setConfirming] = useState(false);
-  const scan = useQuery({ queryKey: ['cleanup', workspaceId], queryFn: scanLibrary, enabled: open,
-    retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 });
+  const client = useQueryClient();
+  const scan = useQuery({ queryKey: ['cleanup', workspaceId], queryFn: ({signal}) => scanLibrary(signal), enabled: open,
+    retry: false, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 });
   const clean = useMutation({ mutationFn: cleanLibrary, onSettled: () => setConfirming(false) });
-  const files = scan.data ?? [];
-  const selected = files.filter(item => !excluded.has(item.id)).slice(0, 2000);
+  const repair = useMutation({mutationFn: restoreLibraryFile, onSuccess: () => { void scan.refetch(); }});
+  const files = open && !scan.isFetching ? scan.data?.items ?? [] : [];
+  const missing = open && !scan.isFetching ? scan.data?.missing ?? [] : [];
+  const selected = files.filter(item => choices.get(item.id) ?? (item.kind !== 'unregistered' && item.kind !== 'work')).slice(0, 2000);
+  const merges = selected.filter(item => item.kind === 'duplicate').length;
   const ids = new Set(selected.map(item => item.id));
   function toggle(items: CleanupFile[], checked: boolean) {
-    const next = new Set(excluded);
-    for (const item of items) {
-      if (checked) next.delete(item.id);
-      else next.add(item.id);
-    }
-    setExcluded(next);
+    const next = new Map(choices);
+    for (const item of items) next.set(item.id, checked);
+    setChoices(next);
     setConfirming(false);
   }
   function reset() {
-    clean.reset(); setExcluded(new Set()); setConfirming(false);
+    clean.reset(); repair.reset(); setChoices(new Map()); setConfirming(false);
   }
   const error = scan.error ?? clean.error;
-  const scanning = scan.isFetching || clean.isPending;
+  const scanning = scan.isFetching || clean.isPending || repair.isPending;
   const done = Boolean(clean.data);
   const amount = clean.data?.released_bytes ?? total(selected);
   const [size, unit] = bytes(amount).split(' ');
   const percentage = total(files) ? Math.round(total(selected) / total(files) * 100) : 0;
-  const status = scan.isFetching ? '正在扫描' : clean.isPending ? '正在清理' : error ? '请重新扫描'
-    : done ? '清理完成' : !files.length ? '暂无可清理文件' : confirming ? '确认清理范围' : '扫描完成';
+  const status = scan.isFetching ? '正在扫描' : clean.isPending ? '正在清理' : repair.isPending ? '正在恢复' : error ? '请重新扫描'
+    : done ? '清理完成' : confirming ? '确认清理范围' : missing.length ? '有原件需要恢复' : !files.length ? '暂无可清理文件' : '扫描完成';
   return <>
     <button type="button" className="file-library-origin__tab library-clean-trigger" onClick={() => { reset(); setOpen(true); }}>
       <BrushCleaning className="size-4" />垃圾清理
     </button>
-    <Dialog open={open} onOpenChange={value => { if (!clean.isPending) setOpen(value); }}>
+    <Dialog open={open} onOpenChange={value => {
+      if (clean.isPending || repair.isPending) return;
+      if (!value) void client.cancelQueries({queryKey: ['cleanup', workspaceId]});
+      setOpen(value);
+    }}>
       <DialogContent className="library-cleaner sm:max-w-[530px]">
         <DialogHeader className="px-5 pt-5">
           <DialogTitle className="flex items-center gap-2 text-base"><BrushCleaning size={19} />垃圾清理</DialogTitle>
-          <DialogDescription className="sr-only">扫描并清理超过 7 天的 AI 临时文件和无引用缓存</DialogDescription>
+          <DialogDescription className="sr-only">检查文件占用、重复副本和缺失的原件</DialogDescription>
         </DialogHeader>
         <div className="cleaner-overview" role="status" data-busy={scanning} data-alert={Boolean(error || confirming)}>
           <div className="cleaner-gauge" style={{ background: `conic-gradient(var(--clean-accent) ${scanning ? 28 : done || !files.length ? 100 : percentage}%, var(--clean-track) 0)` }}>
-            <div>{scanning ? <LoaderCircle size={34} className="animate-spin" /> : error || confirming ? <TriangleAlert size={32} /> : done || !files.length ? <Check size={38} /> : <BrushCleaning size={36} />}</div>
+            <div>{scanning ? <LoaderCircle size={34} className="animate-spin" /> : error || confirming || (!done && missing.length > 0) ? <TriangleAlert size={32} /> : done || !files.length ? <Check size={38} /> : <BrushCleaning size={36} />}</div>
           </div>
           <div className="min-w-0">
             <div className="cleaner-status">{status}</div>
-            {scanning ? <p>{clean.isPending ? '正在复核引用并释放空间…' : '正在检查资料库中的文件引用…'}</p>
+            {scanning ? <p>{clean.isPending ? '正在复核引用并释放空间…' : repair.isPending ? '正在核对原件内容…' : '正在检查文件和引用…'}</p>
               : error ? <p>{error.message}</p>
+              : !done && !files.length && missing.length ? <p>请展开下方列表，恢复副本或选择与原件内容一致的文件。</p>
               : <><div className="cleaner-amount">{size} <span>{unit}</span></div>
                 <p>{done ? `已释放空间 · ${clean.data?.count} 项` : `预计释放 · 已选 ${selected.length} / ${files.length} 项`}</p></>}
           </div>
         </div>
-        {!scan.isFetching && !error && !done && files.length > 0 && <fieldset className="cleaner-categories" disabled={clean.isPending || confirming}>
+        {!scan.isFetching && !error && !done && scan.data?.managed_bytes != null && <dl className="cleaner-space">
+          <div><dt>资料库文件大小</dt><dd>{bytes(scan.data.library_bytes ?? 0)}</dd></div>
+          <div><dt>本地文件占用（去重后）</dt><dd>{bytes(scan.data.managed_bytes)}</dd></div>
+        </dl>}
+        {!scan.isFetching && !error && !done && !confirming && missing.length > 0 && <details className="cleaner-missing" open={repair.isError || undefined}>
+          <summary><TriangleAlert size={16}/>缺失原件 · {missing.length} 项<ChevronDown size={15}/></summary>
+          {missing.map(item => <div key={item.id}>
+            <span>{item.name}<small>{bytes(item.size_bytes)} · {item.references} 处目录引用</small></span>
+            {item.recoverable ? <Button size="sm" variant="outline" disabled={scanning} onClick={() => repair.mutate({id:item.id})}>恢复副本</Button>
+              : <label className="cleaner-replace">选择原件<input type="file" aria-label={`选择原件：${item.name}`} disabled={scanning} onChange={event => {
+                  const file = event.target.files?.[0]; event.target.value = '';
+                  if (file) repair.mutate({id:item.id, file});
+                }} /></label>}
+          </div>)}
+          {repair.error && <p role="alert">{repair.error.message}</p>}
+        </details>}
+        {repair.isSuccess && !scanning && !done && <p className="cleaner-note" role="status"><Check size={16}/>原件已恢复，原有引用可继续使用。</p>}
+        {!scan.isFetching && !error && !done && !confirming && files.length > 0 && <fieldset className="cleaner-categories" disabled={scanning}>
           {groups.map(([kind, label]) => {
             const items = files.filter(item => item.kind === kind);
             if (!items.length) return null;
             const count = items.filter(item => ids.has(item.id)).length;
-            const Icon = kind === 'work' ? FileCode2 : Database;
+            const Icon = kind === 'work' ? FileCode2 : kind === 'duplicate' || kind === 'redundant' ? Files : Database;
             return <div key={kind} className="cleaner-group">
               <input type="checkbox" aria-label={label} checked={count === items.length}
                 ref={node => { if (node) node.indeterminate = count > 0 && count < items.length; }} onChange={event => toggle(items, event.target.checked)} />
@@ -148,25 +181,22 @@ export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; by
                 <span className="min-w-0 flex-1">{label}<small>已选 {count} / {items.length} 项</small></span>
                 <span className="tabular-nums">{bytes(total(items))}</span><ChevronDown size={15} />
               </summary>
-              <div className="cleaner-items">{items.map(item => <label key={item.id}>
-                <input type="checkbox" checked={ids.has(item.id)} onChange={event => toggle([item], event.target.checked)} />
-                <span className="min-w-0 flex-1 break-all">{item.name}{item.session && <small className="truncate">{item.session}</small>}</span>
-                <span className="shrink-0 tabular-nums">{bytes(item.size_bytes)}</span>
-              </label>)}</div></details>
+              <FileChoices items={items} ids={ids} toggle={toggle} bytes={bytes}/></details>
             </div>;
           })}
         </fieldset>}
         {clean.data?.pending ? <p className="px-5 text-sm">{clean.data.pending} 个文件待回收</p> : null}
-        {confirming ? <p className="px-5 text-sm text-destructive">将永久删除所选的 {selected.length} 个文件，清理后无法恢复。</p>
-          : <p className="cleaner-note"><ShieldCheck size={16} />只清理超过 7 天的文件，保留上传资料、发布产物和回退记录。{files.length > 2000 && '每次最多清理 2,000 项。'}</p>}
+        {confirming ? <p className="px-5 text-sm" role="alert">{merges > 0 && `合并 ${merges} 份副本，保留原有文件和引用。`}
+          {selected.length > merges && <span className="text-destructive">将永久删除 {selected.length - merges} 项，清理后无法恢复。</span>}</p>
+          : <p className="cleaner-note"><ShieldCheck size={16} />{files.length > 0 && !done ? '只列出超过 7 天的清理项。未登记文件和 AI 临时文件需手动勾选。' : '本地占用仅统计托管的上传文件和内容文件，不含数据库。'}{files.length > 2000 && '每次最多清理 2,000 项。'}</p>}
         <DialogFooter className="cleaner-actions">
           <Button variant="outline" disabled={scanning} onClick={() => {
             if (confirming) setConfirming(false);
             else { reset(); void scan.refetch(); }
           }}>{confirming ? '返回' : <><RotateCw className="size-4" />重新扫描</>}</Button>
-          {!error && !scan.isFetching && !done && files.length > 0 ? <Button variant={confirming ? 'destructive' : 'default'} disabled={!selected.length || clean.isPending}
+          {!error && !scan.isFetching && !done && files.length > 0 ? <Button variant={confirming && merges < selected.length ? 'destructive' : 'default'} disabled={!selected.length || scanning}
             onClick={() => confirming ? clean.mutate([...ids]) : setConfirming(true)}>{clean.isPending ? '清理中…' : confirming ? '确认清理' : `清理所选 · ${bytes(amount)}`}</Button>
-            : <Button onClick={() => setOpen(false)}>关闭</Button>}
+            : <Button disabled={repair.isPending} onClick={() => { void client.cancelQueries({queryKey: ['cleanup', workspaceId]}); setOpen(false); }}>关闭</Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

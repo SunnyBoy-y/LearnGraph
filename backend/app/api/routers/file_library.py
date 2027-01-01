@@ -1,21 +1,22 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, UploadFile, status
 
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.domain.schemas.common import ActionResponse
 from app.domain.schemas.file_library import (
     CleanupRequest, FolderView, FolderWrite, LibraryMove, OrganizationPlan, OrganizationRequest,
 )
-from app.domain.schemas.files import FilePageView, FileView
+from app.domain.schemas.files import FilePageView, FileStatisticsView, FileView
 from app.services.library_cleanup import LibraryCleanup
+from app.services.storage_inventory import StorageInventory
 from app.services.file_library import FileLibraryService
 from app.services.file_browser import FileBrowser
 
 router = APIRouter(prefix="/library", tags=["file-library"])
 
 
-@router.get("/page", response_model=FilePageView)
+@router.get("/page", response_model=FilePageView, response_model_exclude_none=True)
 def library_page(db: DB, context: CurrentWorkspace,
                  page: Annotated[int, Query(ge=1)] = 1,
                  page_size: Annotated[int, Query(ge=1, le=200)] = 20,
@@ -24,9 +25,16 @@ def library_page(db: DB, context: CurrentWorkspace,
                  origin: Literal["all", "learning", "conversation", "generated", "other"] = "all",
                  category: Literal["all", "image", "document", "spreadsheet", "powerpoint", "pdf", "audio", "video", "archive", "other"] = "all",
                  sort: Literal["recent", "oldest", "name-asc", "name-desc", "size-desc", "size-asc"] = "recent",
-                 directory: Annotated[str, Query(max_length=100)] = ""):
+                 directory: Annotated[str, Query(max_length=100)] = "", include_stats: bool = True):
     return FileBrowser(db, context).page(page=page, page_size=page_size, q=q, status=status,
-        origin=origin, category=category, sort=sort, directory=directory)
+        origin=origin, category=category, sort=sort, directory=directory, include_stats=include_stats)
+
+
+@router.get("/stats", response_model=FileStatisticsView)
+def library_statistics(db: DB, context: CurrentWorkspace,
+                       origin: Literal["all", "learning", "conversation", "generated", "other"] = "all",
+                       directory: Annotated[str, Query(max_length=100)] = ""):
+    return FileBrowser(db, context).statistics(origin=origin, directory=directory)
 
 
 @router.get("/folders", response_model=list[FolderView])
@@ -66,8 +74,15 @@ def apply_organization(payload: OrganizationPlan, db: DB, context: CurrentWorksp
 
 
 @router.get('/cleanup')
-def scan_cleanup(db: DB, context: CurrentWorkspace, settings: AppSettings):
-    return LibraryCleanup(db, context, settings).scan()
+def scan_cleanup(db: DB, context: CurrentWorkspace, settings: AppSettings, details: bool = False):
+    cleaner = LibraryCleanup(db, context, settings)
+    return cleaner.report() if details else cleaner.scan()
+
+
+@router.post('/restore/{token}')
+def restore_object(token: str, db: DB, context: CurrentWorkspace, settings: AppSettings,
+                   file: UploadFile | None = None):
+    return StorageInventory(LibraryCleanup(db, context, settings)).scan().restore(token, file)
 
 
 @router.post('/cleanup')

@@ -13,6 +13,8 @@ class StoredObject:
 
 
 class ObjectStoragePort(Protocol):
+    def store_blob(self, workspace_id: str, digest: str, data: bytes) -> str: ...
+
     async def store(
         self,
         workspace_id: str,

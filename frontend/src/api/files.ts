@@ -43,14 +43,21 @@ export function listFiles(options?: {
 }
 
 export type FilePageOptions = {
-  page?: number; page_size?: number; q?: string; status?: string;
+  page?: number; page_size?: number; q?: string; status?: string; include_stats?: boolean;
   origin?: string; category?: string; sort?: string; directory?: string;
 };
-export type FilePage = {
-  items: FileRecord[]; total_count: number; page: number; page_size: number;
+export type FileStatistics = {
   counts: Record<string, number>; origin_counts: Record<string, number>; total_bytes: number;
   directories: Array<{ id: string; title: string; kind: 'project' | 'session'; count: number }>;
 };
+export type FilePage = Partial<FileStatistics> & {
+  items: FileRecord[]; total_count: number; page: number; page_size: number;
+};
+export function listFileStatistics(options: Pick<FilePageOptions, 'origin' | 'directory'> = {}, request: ApiRequestOptions = {}): Promise<FileStatistics> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(options)) if (value) params.set(key, value);
+  return apiClient.get<FileStatistics>('/files/library/stats?' + params.toString(), request);
+}
 export function listFilePage(options: FilePageOptions = {}, request: ApiRequestOptions = {}): Promise<FilePage> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(options)) {

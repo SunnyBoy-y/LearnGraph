@@ -319,3 +319,27 @@ def test_same_upload_reuses_physical_file(client, library):
     again = upload(client, headers, 'repeat.txt', b'same data')
     assert first['id'] == again['id']
     assert len(list((get_settings().storage_root / workspace).glob('*repeat.txt'))) == 1
+
+
+def test_restore_original_is_content_checked_and_scoped_to_workspace(client, library, register_user, auth_headers):
+    from app.core.config import get_settings
+
+    headers, workspace = library
+    record = upload(client, headers, 'recover.txt', b'exact original')
+    before = client.get(f'{ROOT}/cleanup?details=true', headers=headers).json()
+    path, = (get_settings().storage_root / workspace).glob('*recover.txt')
+    path.unlink()
+    report = client.get(f'{ROOT}/cleanup?details=true', headers=headers).json()
+    missing, = report['missing']
+    assert not missing['recoverable'] and not report['items']
+    assert report['managed_bytes'] == before['managed_bytes'] - len(b'exact original')
+    url = f"{ROOT}/restore/{missing['id']}"
+    token, other, _, _ = register_user('restore_other')
+    original = {'file': ('renamed.txt', b'exact original')}
+    assert client.post(url, headers=auth_headers(token, other), files=original).status_code == 409
+    assert client.post(url, headers=headers, files={'file': ('recover.txt', b'wrong original')}).status_code == 422
+    assert not path.exists()
+    assert client.post(url, headers=headers, files=original).json() == {'status': 'restored'}
+    assert client.get(f'{ROOT}/cleanup?details=true', headers=headers).json() == before
+    assert client.get(f"/api/v1/files/{record['id']}/content", headers=headers).content == b'exact original'
+    assert client.post(url, headers=headers, files=original).status_code == 409

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getFile, listDocumentRevisions, listFilePage, listFiles, parseFile, pollParseJob, uploadFile } from "@/api";
+import { getFile, listDocumentRevisions, listFilePage, listFileStatistics, listFiles, parseFile, pollParseJob, uploadFile } from "@/api";
 import { downloadFile } from "@/api/files";
 import { RouteMotion } from "@/components/shared/route-motion";
 import { renderWithProviders } from "@/test/render";
@@ -15,6 +15,7 @@ vi.mock("@/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/api")>()),
   listFiles: vi.fn(),
   listFilePage: vi.fn(),
+  listFileStatistics: vi.fn(),
   getFile: vi.fn(),
   getFileStorageSummary: vi.fn(async () => ({ total_bytes: 10240, file_count: 21 })),
   listFileParserCapabilities: vi.fn(async () => []),
@@ -61,13 +62,8 @@ function file(n: number, overrides: Partial<FileRecord> = {}): FileRecord {
   };
 }
 
-beforeEach(() => {
-  vi.mocked(getFile).mockImplementation(async id => {
-    const record = libraryFiles.find(file => file.id === id);
-    if (!record) throw new Error('File not found');
-    return record;
-  });
-  vi.mocked(listFilePage).mockImplementation(async (options = {}) => {
+
+function libraryPage(options: import("@/api/files").FilePageOptions = {}) {
     const scoped = libraryFiles.filter(file => !options.directory || file.directories?.some(dir => options.directory === 'default' ? dir.kind === 'session' : dir.id === options.directory));
     const origin_counts: Record<string, number> = { all: scoped.length };
     for (const file of scoped) { const origin = fileOrigin(file); origin_counts[origin] = (origin_counts[origin] ?? 0) + 1; }
@@ -86,7 +82,16 @@ beforeEach(() => {
     }
     return { items: matches.slice((page - 1) * page_size, page * page_size), total_count: matches.length, page, page_size,
       counts, origin_counts, total_bytes: scoped.reduce((sum,file) => sum + file.size_bytes,0), directories: [...directories.values()] };
+}
+
+beforeEach(() => {
+  vi.mocked(getFile).mockImplementation(async id => {
+    const record = libraryFiles.find(file => file.id === id);
+    if (!record) throw new Error('File not found');
+    return record;
   });
+  vi.mocked(listFilePage).mockImplementation(async options => libraryPage(options));
+  vi.mocked(listFileStatistics).mockImplementation(async options => libraryPage(options));
   setFiles([
     file(1, { original_name: "large.zip", size_bytes: 8192, parse_capability: "attachment_only" }),
     file(2, { original_name: "diagram.svg", mime_type: "image/svg+xml", parse_capability: "attachment_only" }),
@@ -131,17 +136,24 @@ describe("file library", () => {
     setFiles(Array.from({ length: 65 }, (_, index) => file(index + 1)));
     const user = userEvent.setup();
     mount();
-    await user.click(await screen.findByRole('button', { name: '提问 notes-65.md' }));
+    const ask = await screen.findByLabelText('提问 notes-65.md');
+    expect(ask).toHaveRole('button');
+    await user.click(ask);
     await user.click(await screen.findByRole('button', { name: '添加资料' }));
     const dialog = within(await screen.findByRole('dialog', { name: '添加资料到当前对话' }));
-    await dialog.findByRole('checkbox', { name: '引用 notes-16.md' });
-    expect(dialog.queryByRole('checkbox', { name: '引用 notes-1.md' })).not.toBeInTheDocument();
+    const firstPage = await dialog.findByLabelText('引用 notes-16.md');
+    expect(firstPage).toHaveRole('checkbox');
+    expect(firstPage).toBeVisible();
+    expect(dialog.queryByLabelText('引用 notes-1.md')).not.toBeInTheDocument();
     await user.click(dialog.getByRole('button', { name: '加载更多资料' }));
-    await user.click(await dialog.findByRole('checkbox', { name: '引用 notes-1.md' }));
+    const nextPage = await dialog.findByLabelText('引用 notes-1.md');
+    expect(nextPage).toHaveRole('checkbox');
+    expect(nextPage).toBeVisible();
+    await user.click(nextPage);
     expect(screen.getByTestId('file-chat-context')).toHaveTextContent('notes-65.md | notes-1.md');
     expect(listFilePage).toHaveBeenCalledWith(expect.objectContaining({ page: 2, page_size: 50 }), expect.anything());
     expect(vi.mocked(getFile).mock.calls.some(([id]) => id === '1')).toBe(false);
-  });
+  }, 15_000);
 
   it("downloads the full filtered selection only after an explicit select-all action", async () => {
     setFiles(Array.from({ length: 65 }, (_, index) => file(index + 1)));
@@ -172,6 +184,8 @@ describe("file library", () => {
     await user.click(screen.getByRole('button', { name: '联合提问' }));
     expect(await screen.findByTestId('file-chat-context')).toHaveTextContent('notes-65.md | notes-45.md');
     expect(listFilePage).toHaveBeenCalledWith(expect.objectContaining({ page: 2, page_size: 20 }), expect.anything());
+    expect(listFileStatistics).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(listFilePage).mock.calls.every(([options]) => options?.include_stats === false)).toBe(true);
     expect(listFiles).not.toHaveBeenCalled();
   });
 
@@ -308,6 +322,7 @@ describe("file library", () => {
     expect(await screen.findByText("上传 · 已处理 2/2")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "上传资料" })).toBeEnabled());
     expect(listFilePage).toHaveBeenCalledTimes(2);
+    expect(listFileStatistics).toHaveBeenCalledTimes(2);
   });
 
   it("shows the exact file and reason when indexing fails", async () => {

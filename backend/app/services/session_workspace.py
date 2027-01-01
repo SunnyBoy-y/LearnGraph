@@ -7,7 +7,7 @@ import mimetypes
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
@@ -23,6 +23,32 @@ from app.providers.remote.sandbox import validate_agent_workspace_path
 from app.providers.storage_factory import object_storage_provider
 from app.repositories.audit import AuditRepository
 from app.services.session_file_scope import resolve_session_file_scope
+from app.services.object_lifecycle import available, find_blob, find_file, serialize_storage, track_created
+
+
+def recount_paths(db, workspace, digests):
+    """Count live directory paths only. Publications/checkpoints are separate GC roots."""
+    if not digests:
+        return
+    count = select(func.count()).select_from(SessionWorkspaceEntry).where(
+        SessionWorkspaceEntry.workspace_id == ContentBlob.workspace_id,
+        SessionWorkspaceEntry.blob_sha256 == ContentBlob.sha256,
+    ).correlate(ContentBlob).scalar_subquery()
+    db.execute(update(ContentBlob).where(
+        ContentBlob.workspace_id == workspace, ContentBlob.sha256.in_(digests),
+    ).values(ref_count=count))
+
+
+def detach_session_paths(db, workspace, session_ids):
+    from sqlalchemy import delete
+    serialize_storage(db)
+    scope = (SessionWorkspaceEntry.workspace_id == workspace,
+             SessionWorkspaceEntry.chat_session_id.in_(session_ids))
+    hashes = list(db.scalars(select(SessionWorkspaceEntry.blob_sha256).where(*scope).distinct()))
+    if hashes:
+        db.execute(delete(SessionWorkspaceEntry).where(*scope))
+        for start in range(0, len(hashes), 500):
+            recount_paths(db, workspace, hashes[start:start + 500])
 
 
 class BlobStore:
@@ -51,28 +77,27 @@ class BlobStore:
         mime_type: str = "application/octet-stream",
     ) -> ContentBlob:
         digest = hashlib.sha256(data).hexdigest()
-        existing = self.db.scalar(
-            select(ContentBlob).where(
-                ContentBlob.workspace_id == self.workspace_id,
-                ContentBlob.sha256 == digest,
-            )
-        )
-        if existing is not None:
-            existing.ref_count = int(existing.ref_count or 0) + 1
+        serialize_storage(self.db)
+        existing = find_blob(self.db, self.workspace_id, digest)
+        if existing is not None and available(self.storage, existing):
             if mime_type and existing.mime_type == "application/octet-stream":
                 existing.mime_type = mime_type
+                self.db.flush()
+            return existing
+        file = find_file(self.db, self.workspace_id, digest)
+        if file is not None and available(self.storage, file):
+            object_key = file.object_key
+        else:
+            object_key = self.storage.store_blob(self.workspace_id, digest, data)
+            track_created(self.db, self.storage, object_key)
+            if file is not None:
+                file.object_key = object_key
+                file.size_bytes = len(data)
+        if existing is not None:
+            existing.object_key = object_key
+            existing.size_bytes = len(data)
             self.db.flush()
             return existing
-
-        object_key = f"blobs/{self.workspace_id[:8]}/{digest[:2]}/{digest}"
-        root = Path(self.settings.storage_root).expanduser().resolve()
-        target = (root / object_key).resolve()
-        if root not in target.parents and target != root:
-            raise AppError(400, "invalid_object_key", "Blob path escapes storage root")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.is_file():
-            target.write_bytes(data)
-
         blob = ContentBlob(
             id=new_id(),
             workspace_id=self.workspace_id,
@@ -80,7 +105,7 @@ class BlobStore:
             object_key=object_key.replace("\\", "/"),
             size_bytes=len(data),
             mime_type=mime_type or "application/octet-stream",
-            ref_count=1,
+            ref_count=0,
         )
         self.db.add(blob)
         self.db.flush()
@@ -110,7 +135,7 @@ class BlobStore:
 
         Dedup rules (workspace-scoped):
         - same name + same sha256 → return the existing first record
-        - same sha256 + different name → keep both (new name, shared object)
+        - same sha256 + different name → keep distinct paths and reuse the record
         - same name + different sha256 → auto-suffix name with (1)/(2)/…
         """
 
@@ -130,9 +155,9 @@ class BlobStore:
         # can back many session paths, but only one downloadable logical record.
         # Reuse it regardless of display name rather than violating that unique
         # constraint when identical bytes appear at different GitHub paths.
-        existing = self.db.scalar(
-            select(FileRecord).where(FileRecord.object_key == blob.object_key)
-        )
+        existing = self.db.scalar(select(FileRecord).where(
+            FileRecord.workspace_id == self.workspace_id, FileRecord.object_key == blob.object_key,
+        ))
         if existing is not None:
             return existing
 
@@ -271,6 +296,7 @@ class SessionWorkspaceService:
                 SessionWorkspaceEntry.path == safe_path,
             )
         )
+        previous = entry.blob_sha256 if entry is not None else None
         if entry is None:
             entry = SessionWorkspaceEntry(
                 id=new_id(),
@@ -298,6 +324,8 @@ class SessionWorkspaceService:
             entry.source = source
             entry.updated_at = utc_now()
         self.db.flush()
+        if previous != blob.sha256:
+            recount_paths(self.db, self.workspace_id, {previous, blob.sha256} - {None})
         self.audit.record(
             actor_id=self.actor_id,
             action="sandbox.workspace.entry_put",
@@ -363,16 +391,21 @@ class SessionWorkspaceService:
         should commit after seeding.
         """
 
-        name = Path(file.original_name).name[:200] or f"{file.sha256[:12]}.bin"
         if role not in {"input", "work", "output"}:
             raise AppError(422, "invalid_workspace_role", "Workspace role must be input, work, or output")
+        serialize_storage(self.db)
+        file = self.db.scalar(select(FileRecord).where(
+            FileRecord.id == file.id, FileRecord.workspace_id == self.workspace_id,
+            FileRecord.lifecycle_status == 'active', FileRecord.storage_status == 'stored',
+        ).execution_options(populate_existing=True))
+        if file is None:
+            raise AppError(404, 'file_not_found', '文件不存在或无权访问。')
+        name = Path(file.original_name).name[:200] or f"{file.sha256[:12]}.bin"
         mime = file.mime_type or "application/octet-stream"
-        blob = self.db.scalar(
-            select(ContentBlob).where(
-                ContentBlob.workspace_id == self.workspace_id,
-                ContentBlob.sha256 == file.sha256,
-            )
-        )
+        blob = find_blob(self.db, self.workspace_id, file.sha256)
+        if not available(self.blobs.storage, file) and (blob is None or blob.object_key == file.object_key
+                                                       or not available(self.blobs.storage, blob)):
+            raise AppError(409, 'original_missing', '原文件缺失，请重新上传原件后再添加。')
         if blob is None:
             # Chat attachments already have a durable FileRecord/object key.
             # Register that object directly instead of reading and duplicating
@@ -384,13 +417,12 @@ class SessionWorkspaceService:
                 object_key=file.object_key,
                 size_bytes=file.size_bytes,
                 mime_type=mime,
-                ref_count=1,
+                ref_count=0,
             )
             self.db.add(blob)
             self.db.flush()
-        else:
-            blob.ref_count = int(blob.ref_count or 0) + 1
-            self.db.flush()
+        elif blob.object_key != file.object_key and not available(self.blobs.storage, blob) and available(self.blobs.storage, file):
+            blob.object_key = file.object_key
         # Prefer the caller's FileRecord id so chat attachments stay linked.
         file_id = file.id if file.sha256 == blob.sha256 else None
         if file_id is None:
@@ -426,6 +458,7 @@ class SessionWorkspaceService:
             else:
                 entry = occupied
 
+        previous = entry.blob_sha256 if entry is not None else None
         if entry is None:
             entry = SessionWorkspaceEntry(
                 id=new_id(),
@@ -453,9 +486,11 @@ class SessionWorkspaceService:
             entry.updated_at = utc_now()
         from app.services.desktop_projects import session_project_root, write_session_file
         if materialize_native and session_project_root(self.db, self.settings, self.workspace_id, chat_session_id) is not None:
-            data = self.blobs.storage.read_bytes(file.object_key, limit_bytes=self.settings.max_upload_bytes)
+            data = self.blobs.storage.read_bytes(blob.object_key, limit_bytes=self.settings.max_upload_bytes)
             write_session_file(self.db, self.settings, self.workspace_id, chat_session_id, safe_path, data)
         self.db.flush()
+        if previous != blob.sha256:
+            recount_paths(self.db, self.workspace_id, {previous, blob.sha256} - {None})
         self.audit.record(
             actor_id=self.actor_id,
             action="sandbox.workspace.entry_linked",
@@ -515,11 +550,16 @@ class SessionWorkspaceService:
         }
 
     def delete_entry(self, chat_session_id: str, path: str) -> None:
+        serialize_storage(self.db)
         entry = self.get_entry(chat_session_id, path)
+        digests = set()
         for version in self.db.scalars(
             self._entry_query(chat_session_id).where(SessionWorkspaceEntry.path == entry.path)
         ).all():
+            digests.add(version.blob_sha256)
             self.db.delete(version)
+        self.db.flush()
+        recount_paths(self.db, self.workspace_id, digests)
         self.audit.record(
             actor_id=self.actor_id,
             action="sandbox.workspace.entry_deleted",

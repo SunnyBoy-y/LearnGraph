@@ -41,6 +41,7 @@ from app.domain.schemas.workflow import (
 from app.repositories.audit import AuditRepository
 from app.services.authorization import AuthorizationService
 from app.services.project_activity import touch_project_activity
+from app.services.session_workspace import detach_session_paths
 
 
 def now() -> datetime:
@@ -355,6 +356,7 @@ class WorkflowService:
                 if message_ids:
                     self.db.execute(delete(CompositeDraft).where(CompositeDraft.workspace_id == self.workspace_id, CompositeDraft.target_message_id.in_(message_ids)))
                 self.db.execute(delete(Message).where(Message.workspace_id == self.workspace_id, Message.session_id.in_(session_ids)))
+                detach_session_paths(self.db, self.workspace_id, session_ids)
                 self.db.execute(delete(ChatSession).where(ChatSession.workspace_id == self.workspace_id, ChatSession.id.in_(session_ids)))
             actions = (
                 self.db.execute(delete(ActionItem).where(ActionItem.workspace_id == self.workspace_id, ActionItem.project_id == project_id)).rowcount or 0
@@ -968,6 +970,7 @@ class WorkflowService:
                 .values(parent_session_id=None)
             ).rowcount or 0
         )
+        detach_session_paths(self.db, self.workspace_id, session_ids)
         self.db.execute(
             delete(ChatSession).where(
                 ChatSession.workspace_id == self.workspace_id,

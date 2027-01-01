@@ -1418,8 +1418,8 @@ def _apply_sqlite_subapp_persistence_migration() -> None:
 # Current schema revision identifier.  Bump this whenever an additive or
 # destructive migration is applied (via apply_schema_migrations) so the startup
 # check catches stale databases before they cause data integrity issues.
-CURRENT_SCHEMA_REVISION = "v1.33.0"
-CURRENT_SCHEMA_DESCRIPTION = "ACP agent configurations and session bindings"
+CURRENT_SCHEMA_REVISION = "v1.35.0"
+CURRENT_SCHEMA_DESCRIPTION = "Index authorized file pages by creation time and identity"
 
 
 def _compute_schema_checksum() -> str:

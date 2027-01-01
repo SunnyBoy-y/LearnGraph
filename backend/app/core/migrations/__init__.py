@@ -14,7 +14,7 @@ from app.domain.models import SubAppInteractionEvent, utc_now
 from app.core.migrations.native_billing import apply_native_billing_migration
 from app.core.migrations.scheduled_automation import apply_scheduled_automation
 from app.core.migrations.session_browser import apply_session_browser
-from app.core.migrations.file_library import apply_file_library
+from app.core.migrations.file_library import apply_file_library, apply_file_page_index, reconcile_blob_paths
 from app.core.migrations.chat_goal_checkpoint import apply_chat_goal_checkpoint
 from app.core.migrations.document_chunk_revisions import apply_document_chunk_revisions
 
@@ -813,6 +813,8 @@ MIGRATIONS = (
     SchemaMigration("v1.32.0", "Queued chat request fingerprints and dispatch leases", _queued_turn_leases),
     SchemaMigration("v1.33.0", "ACP agent configurations and session bindings", _acp_tables),
     SchemaMigration("v1.34.0", "Scope immutable document chunk ordinals to each revision", apply_document_chunk_revisions),
+    SchemaMigration("v1.35.0", "Index authorized file pages by creation time and identity", apply_file_page_index),
+    SchemaMigration("v1.36.0", "Recount live workspace paths for content blobs", reconcile_blob_paths),
 )
 
 # Two previously shipped images used v1.21.0 for unrelated migrations.

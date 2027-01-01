@@ -9,7 +9,8 @@ from app.providers.ports.model import ProviderStreamEvent
 from app.services.chat import ChatService
 
 
-def test_image_block_stream_replay_library_and_channel(client, register_user, auth_headers, monkeypatch):
+@pytest.mark.parametrize('express', [False, True])
+def test_image_block_stream_replay_library_and_channel(client, register_user, auth_headers, monkeypatch, express):
     from app.api.routers import chat as router
     from app.services import rich_media
     from app.services.im_channels import _extract_ui_image_media_and_sources
@@ -32,7 +33,12 @@ def test_image_block_stream_replay_library_and_channel(client, register_user, au
         actual_reasoning_effort = None
         def stream_chat(self, messages, **kwargs):
             text = ('湖景简介。\n:::ui lake-doc\n' + json.dumps(declaration, ensure_ascii=False) + '\n:::\n接着介绍游览路线。')
-            yield ProviderStreamEvent('text_delta', content=text)
+            if express:
+                prompt = '\n'.join(msg.content or '' for msg in messages if msg.role == 'system')
+                assert 'image_block#lake' in prompt
+                text = '湖景简介。\n:::ui lake-doc express\nimage_block#lake image_layout=figure max_images=1: 宁波 东钱湖\n:::\n接着介绍游览路线。'
+            for index in range(0, len(text), 7):
+                yield ProviderStreamEvent('text_delta', content=text[index:index + 7])
             yield ProviderStreamEvent('completed', finish_reason='stop')
 
     def factory(db, context, settings, **kwargs):
@@ -63,14 +69,16 @@ def test_image_block_stream_replay_library_and_channel(client, register_user, au
     assert len(resources) == 1 and calls == ['宁波 东钱湖']
     assert downloads == [None, 'https://photo.example/']
     part = resources[0]['payload']['part']
-    slot = part['data']['blocks'][0]['image_items'][0]
+    block = part['data']['blocks'][0]
+    slot = block if express else block['image_items'][0]
     assert slot['resource_state'] == 'ready'
-    image = slot['media']
+    image = slot['media'][0] if express else slot['media']
     assert (image['width'], image['height']) == (24, 18)
     history = client.get(f'/api/v1/sessions/{sid}/messages', headers=headers).json()['items']
     answer = next(msg for msg in history if msg['id'] == events[-1]['message_id'])
     final = next(p for p in answer['parts'] if p['id'] == part['id'])
-    assert final['data']['blocks'][0]['image_items'][0]['media'] == image
+    final_block = final['data']['blocks'][0]
+    assert (final_block['media'][0] if express else final_block['image_items'][0]['media']) == image
     # A second connection resumes from before the image arrived, using the
     # same durable message and part IDs rather than creating another answer.
     resource_index = events.index(resources[0])

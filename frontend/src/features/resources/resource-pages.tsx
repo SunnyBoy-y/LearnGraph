@@ -54,6 +54,7 @@ import {
   listFileParserCapabilities,
   getFile,
   listFilePage,
+  listFileStatistics,
   listSourceRecords,
   parseFile,
   pollParseJob,
@@ -346,7 +347,12 @@ function SourcesPageContent() {
   const [dropActive, setDropActive] = useState(false);
   const directory = params.get("directory") ?? "";
   const pageOptions = { page: filePage, page_size: pageSize, q: debouncedFileSearch, status: fileFilter,
-    category: typeFilter, origin: originFilter, sort: fileSort, directory };
+    category: typeFilter, origin: originFilter, sort: fileSort, directory, include_stats: false };
+  const statisticsQuery = useQuery({
+    queryKey: workspaceQueryKey(workspaceId, "files", "statistics", { origin:originFilter, directory }),
+    queryFn: ({ signal }) => listFileStatistics({ origin:originFilter, directory }, { signal }),
+    staleTime: 30_000,
+  });
   const pageQuery = useQuery({
     queryKey: workspaceQueryKey(workspaceId, "files", "page", pageOptions),
     queryFn: ({ signal }) => listFilePage(pageOptions, { signal }),
@@ -379,7 +385,7 @@ function SourcesPageContent() {
   const pickerFiles = useInfiniteQuery({
     queryKey: workspaceQueryKey(workspaceId, "files", "picker", debouncedPickerSearch),
     initialPageParam: 1,
-    queryFn: ({ signal, pageParam }) => listFilePage({ q: debouncedPickerSearch, page: pageParam, page_size: 50 }, { signal }),
+    queryFn: ({ signal, pageParam }) => listFilePage({ q: debouncedPickerSearch, page: pageParam, page_size: 50, include_stats: false }, { signal }),
     getNextPageParam: last => last.page * last.page_size < last.total_count ? last.page + 1 : undefined,
     enabled: addChatFilesOpen && debouncedPickerSearch === addChatFileQuery,
   });
@@ -841,11 +847,11 @@ function SourcesPageContent() {
   }, [activeFileIds, batchParse.isPending, currentIndexItems]);
   const libraryRecords = pageQuery.data?.items;
   const fileById = useMemo(() => new Map(files.data?.map((file) => [file.id, file])), [files.data]);
-  const originCounts = pageQuery.data?.origin_counts ?? {};
-  const counts = pageQuery.data?.counts ?? {};
+  const originCounts = statisticsQuery.data?.origin_counts ?? {};
+  const counts = statisticsQuery.data?.counts ?? {};
   const filteredFiles = libraryRecords ?? [];
   const selectedFiles = [...selectedFileIds].flatMap(id => fileById.get(id) ?? []);
-  const storageBytes = pageQuery.data?.total_bytes ?? 0;
+  const storageBytes = statisticsQuery.data?.total_bytes ?? 0;
 
   if (files.isPending)
     return (
@@ -853,10 +859,10 @@ function SourcesPageContent() {
         <LoadingState />
       </PageFrame>
     );
-  if (files.isError && !pageQuery.data)
+  if ((files.isError && !pageQuery.data) || (statisticsQuery.isError && !statisticsQuery.data))
     return (
       <PageFrame>
-        <ErrorState message={files.error.message} />
+        <ErrorState message={(files.error ?? statisticsQuery.error)?.message ?? translateUi("资料加载失败", "Unable to load files")} />
       </PageFrame>
     );
   const hasActiveFilters =
@@ -1224,7 +1230,7 @@ function SourcesPageContent() {
                 ))}
               </nav>
               <div className="ml-auto flex shrink-0 items-center">
-                <LibraryCleanup workspaceId={workspaceId} bytes={bytes} />
+                <LibraryCleanup key={workspaceId} workspaceId={workspaceId} bytes={bytes} />
               </div>
             </div>
 
@@ -1294,7 +1300,7 @@ function SourcesPageContent() {
 
             {/* 数量、排序、视图切换合并在同一行 */}
             <div className="file-library-controls">
-              <span aria-label={`共 ${totalEntries} 个文件，占用 ${bytes(storageBytes)}`} className="file-library-stats min-w-0 truncate">
+              <span aria-label={`共 ${totalEntries} 个文件，文件大小合计 ${bytes(storageBytes)}`} title="文件大小合计，去重后的本地占用可在垃圾清理中查看" className="file-library-stats min-w-0 truncate">
                 <HardDrive aria-hidden="true" className="size-3.5 shrink-0" />
                 <span className="truncate">
                   {totalEntries} {translateUi("个文件", " files")}
@@ -1453,7 +1459,7 @@ function SourcesPageContent() {
             <LibraryBatchProgress title="上传" items={uploadItems} onDismiss={() => setUploadItems([])} />
             <LibraryBatchProgress title="批量索引" items={indexItems} onDismiss={() => setIndexItems([])} />
             <div ref={listTop} className="scroll-mt-3">
-              <LibraryDirectories files={files.data} directories={pageQuery.data?.directories} search={fileSearch} view={viewMode} current={directory} navigate={id => {
+              <LibraryDirectories files={files.data} directories={statisticsQuery.data?.directories} search={fileSearch} view={viewMode} current={directory} navigate={id => {
                   setSelectedFileIds(new Set());
                   updateParams({ directory: id, origin: "", status: "", type: "", q: "", page: "1" });
                 }} />

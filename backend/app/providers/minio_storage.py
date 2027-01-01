@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from io import BytesIO
 import os
 from collections.abc import AsyncIterator, Iterator
 from tempfile import SpooledTemporaryFile
@@ -72,6 +73,21 @@ class MinioObjectStorageProvider:
 
     def delete(self, object_key: str) -> None:
         self.client.remove_object(self.bucket, object_key)
+
+    def has_size(self, object_key: str, expected: int) -> bool:
+        from minio.error import S3Error
+        try:
+            return self.client.stat_object(self.bucket, object_key).size == expected
+        except S3Error as exc:
+            if exc.code in {'NoSuchKey', 'NoSuchObject', 'NotFound'}:
+                return False
+            raise
+
+    def store_blob(self, workspace_id: str, digest: str, data: bytes) -> str:
+        key = f"tenants/{safe_filename(workspace_id)}/blobs/{digest}.{uuid4().hex}"
+        self.client.put_object(self.bucket, key, BytesIO(data), len(data),
+                               metadata={"sha256": digest, "workspace-id": workspace_id})
+        return key
 
     def iter_bytes(
         self,

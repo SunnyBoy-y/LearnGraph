@@ -70,6 +70,21 @@ class LocalObjectStorageProvider:
     def delete(self, object_key: str) -> None:
         self._resolve(object_key).unlink(missing_ok=True)
 
+    def store_blob(self, workspace_id: str, digest: str, data: bytes) -> str:
+        # A unique generation keeps a late rollback from unlinking a retry.
+        key = f"blobs/{safe_filename(workspace_id)}/{digest[:2]}/{digest}.{uuid4().hex}"
+        target = self._resolve(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as output:
+            try:
+                output.write(data)
+                output.flush()
+            except BaseException:
+                output.close()
+                target.unlink(missing_ok=True)
+                raise
+        return key
+
     def read_text(self, object_key: str, limit_bytes: int = 2 * 1024 * 1024) -> str:
         path = self._resolve(object_key)
         if path.stat().st_size > limit_bytes:

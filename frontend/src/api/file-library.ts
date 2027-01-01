@@ -35,13 +35,28 @@ export const applyLibraryOrganization = (items: OrganizationEntry[]) => apiClien
 
 export interface CleanupFile {
   id: string;
-  kind: 'work' | 'orphan';
+  kind: 'work' | 'orphan' | 'unregistered' | 'duplicate' | 'redundant';
   size_bytes: number;
   name: string;
   session: string | null;
 }
 
-export const scanLibrary = () => apiClient.get<CleanupFile[]>(`${root}/cleanup`);
+export interface StorageReport {
+  items: CleanupFile[];
+  missing: Array<{id: string; name: string; size_bytes: number; references: number; recoverable: boolean}>;
+  managed_bytes: number | null;
+  library_bytes: number | null;
+}
+
+export async function scanLibrary(signal: AbortSignal): Promise<StorageReport> {
+  const result = await apiClient.get<StorageReport | CleanupFile[]>(`${root}/cleanup?details=true`, {signal, timeoutMs: 120_000});
+  return Array.isArray(result) ? { items: result, missing: [], managed_bytes: null, library_bytes: null } : result;
+}
+export function restoreLibraryFile({id, file}: {id: string; file?: File}) {
+  const form = new FormData();
+  if (file) form.set('file', file);
+  return apiClient.upload(`${root}/restore/${encodeURIComponent(id)}`, form, {timeoutMs: 120_000});
+}
 export const cleanLibrary = (ids: string[]) => apiClient.post<{
   count: number; released_bytes: number; pending: number;
 }>(`${root}/cleanup`, { ids }, { timeoutMs: 120_000 });

@@ -22,6 +22,7 @@ from app.core.errors import AppError
 from app.domain.models import (
     Evidence,
     AudioTranscription,
+    ChatSession,
     FileRecord,
     FileReference,
     FileTextChunk,
@@ -32,6 +33,7 @@ from app.domain.models import (
     Message,
     MessagePartRecord,
     MessageVersion,
+    SessionWorkspaceEntry,
     SourceRecord,
     utc_now,
 )
@@ -60,6 +62,7 @@ from app.services.document_parsers import (
     parser_capabilities,
 )
 from app.services.file_references import FileReferenceService
+from app.services.object_lifecycle import available, find_blob, find_file, retire_unshared, serialize_storage, track_created
 from app.services.billing import BillingQuote, BillingService
 from app.services.dictation import is_realtime_transcription_model
 
@@ -158,13 +161,13 @@ class FileService:
                 "invalid_file_lookup",
                 "lookup requires original_name and a 64-char lowercase hex sha256",
             )
-        return self.db.scalar(
-            select(FileRecord).where(
-                FileRecord.workspace_id == self.workspace_id,
-                FileRecord.sha256 == digest,
-                FileRecord.lifecycle_status == "active",
-            )
-        )
+        record = find_file(self.db, self.workspace_id, digest)
+        if record is None or not available(self.storage, record):
+            return None
+        blob = find_blob(self.db, self.workspace_id, digest)
+        if blob is not None and not available(self.storage, blob):
+            return None  # Need the actual bytes to repair a broken workspace link.
+        return record
 
     def total_storage_bytes(self) -> int:
         """Sum of logical FileRecord sizes in this workspace (UI occupancy)."""
@@ -879,18 +882,33 @@ class FileService:
         commit: bool = True,
         deduplicate: bool = True,
     ) -> FileRecord:
-        # Ordinary artifacts and renamed uploads share content identity.
-        # A verified original import can require a separate provenance record.
-        existing_same = self.db.scalar(
-            select(FileRecord).where(
-                FileRecord.workspace_id == self.workspace_id,
-                FileRecord.sha256 == stored.sha256,
-                FileRecord.lifecycle_status == "active",
-            )
-        ) if deduplicate else None
+        track_created(self.db, self.storage, stored.object_key)
+        try:
+            return self._register_upload(original_name, content_type, stored, source, commit, deduplicate)
+        except BaseException:
+            if commit:
+                self.db.rollback()
+            raise
+
+    def _register_upload(self, original_name, content_type, stored, source, commit, deduplicate):
+        serialize_storage(self.db)
+        blob = find_blob(self.db, self.workspace_id, stored.sha256)
+        existing_same = find_file(self.db, self.workspace_id, stored.sha256) if deduplicate else None
+        object_key = stored.object_key
+        if blob is not None and available(self.storage, blob) and deduplicate:
+            # A private workspace object may already exist without a library row.
+            if not self.db.scalar(select(FileRecord.id).where(FileRecord.object_key == blob.object_key)):
+                object_key = blob.object_key
         if existing_same is not None:
-            if stored.object_key != existing_same.object_key:
-                self.storage.delete(stored.object_key)
+            if not available(self.storage, existing_same):
+                existing_same.object_key = object_key
+            object_key = existing_same.object_key
+        if blob is not None and not available(self.storage, blob):
+            blob.object_key = object_key
+            blob.size_bytes = stored.size_bytes
+        if object_key != stored.object_key:
+            self.storage.delete(stored.object_key)
+        if existing_same is not None:
             self.audit.record(
                 actor_id=self.actor_id,
                 action="file.upload.deduped",
@@ -916,24 +934,6 @@ class FileService:
             stored.sha256,
         )
         if resolved_name is None:
-            # Reuse an active racing upload only when content deduplication
-            # is permitted. Deleted identities must never be revived here.
-            raced = self.db.scalar(
-                select(FileRecord).where(
-                    FileRecord.workspace_id == self.workspace_id,
-                    FileRecord.sha256 == stored.sha256,
-                    FileRecord.original_name == Path(original_name).name[:255],
-                    FileRecord.lifecycle_status == "active",
-                )
-            ) if deduplicate else None
-            if raced is not None:
-                if stored.object_key != raced.object_key:
-                    self.storage.delete(stored.object_key)
-                if commit:
-                    self.db.commit()
-                else:
-                    self.db.flush()
-                return raced
             resolved_name = Path(original_name).name[:255]
 
         extension = Path(resolved_name).suffix.casefold()
@@ -953,7 +953,7 @@ class FileService:
             FileRecord(
                 workspace_id=self.workspace_id,
                 original_name=resolved_name,
-                object_key=stored.object_key,
+                object_key=object_key,
                 mime_type=content_type or "application/octet-stream",
                 size_bytes=stored.size_bytes,
                 sha256=stored.sha256,
@@ -1083,20 +1083,6 @@ class FileService:
                     "This workspace has reached its storage quota; delete files or raise the quota",
                 )
 
-        if sha256:
-            existing = self.lookup_by_name_and_hash(original_name=uploaded_name, sha256=sha256)
-            if existing is not None:
-                return {
-                    "upload_id": "",
-                    "filename": existing.original_name,
-                    "total_size": existing.size_bytes,
-                    "chunk_size": chunk_size,
-                    "total_chunks": max(1, math.ceil(existing.size_bytes / chunk_size)),
-                    "uploaded_chunks": [],
-                    "already_exists": True,
-                    "existing_file": existing,
-                }
-
         total_chunks = max(1, math.ceil(total_size / chunk_size))
         if total_chunks > 2048:
             raise AppError(400, "too_many_chunks", "Chunk count exceeds limit (2048); use a larger chunk_size")
@@ -1214,15 +1200,15 @@ class FileService:
             assembled_chunks(),
             self.settings.max_upload_bytes,
         )
-        expected_sha = meta.get("expected_sha256")
-        if expected_sha and stored.sha256 != expected_sha:
-            await run_in_threadpool(self.storage.delete, stored.object_key)
-            raise AppError(
-                400,
-                "upload_checksum_mismatch",
-                "Assembled file SHA-256 does not match the declared checksum",
-            )
         try:
+            expected_sha = meta.get("expected_sha256")
+            if expected_sha and stored.sha256 != expected_sha:
+                await run_in_threadpool(self.storage.delete, stored.object_key)
+                raise AppError(
+                    400,
+                    "upload_checksum_mismatch",
+                    "Assembled file SHA-256 does not match the declared checksum",
+                )
             record = await run_in_threadpool(self._finalize_stored_upload,
                 original_name=meta["filename"],
                 content_type=meta.get("content_type") or "application/octet-stream",
@@ -1330,6 +1316,15 @@ class FileService:
         )
         for reference in explicit:
             add(reference.target_type, reference.target_id)
+
+        for session, project in self.db.execute(
+            select(ChatSession.id, ChatSession.project_id)
+            .join(SessionWorkspaceEntry, SessionWorkspaceEntry.chat_session_id == ChatSession.id)
+            .where(ChatSession.workspace_id == self.workspace_id,
+                   SessionWorkspaceEntry.workspace_id == self.workspace_id,
+                   SessionWorkspaceEntry.file_id == file_id).distinct()
+        ):
+            add('project' if project else 'session', project or session)
 
         for goal in self.db.scalars(
             select(Goal).where(Goal.workspace_id == self.workspace_id)
@@ -1568,10 +1563,7 @@ class FileService:
         delete_file_preview(self.settings, self.workspace_id, record)
         # A workspace path or checkpoint can still depend on the original
         # upload after its downloadable library record is removed.
-        from app.domain.models import ContentBlob
-        linked = self.db.scalar(select(ContentBlob.id).where(ContentBlob.object_key == record.object_key))
-        if not linked:
-            self.storage.delete(record.object_key)
+        retire_unshared(self.db, self.storage, record.object_key)
         self.db.execute(
             text(
                 "DELETE FROM document_chunks_fts "

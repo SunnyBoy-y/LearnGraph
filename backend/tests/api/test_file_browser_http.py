@@ -19,3 +19,12 @@ def test_library_page_http_contract_filters_and_counts(client, register_user, au
     assert response.status_code == 200, response.text
     assert response.json()["total_count"] == 1 and response.json()["page"] == 1
     assert client.get("/api/v1/files/library/page", headers=headers, params={"page_size": 201}).status_code == 422
+    light = client.get("/api/v1/files/library/page", headers=headers, params={"page":2,"include_stats":False})
+    assert light.status_code == 200, light.text
+    assert light.json()["total_count"] == 105
+    assert len(light.json()["items"]) == 20
+    assert "counts" not in light.json()
+    stats = client.get("/api/v1/files/library/stats", headers=headers)
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["counts"]["all"] == 105
+    assert stats.json()["total_bytes"] == sum(range(1,106))

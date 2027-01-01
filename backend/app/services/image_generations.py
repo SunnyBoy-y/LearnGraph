@@ -15,6 +15,7 @@ from app.providers.storage_factory import object_storage_provider
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import FileRepository, ImageGenerationTaskRepository
 from app.services.file_references import FileReferenceService
+from app.services.object_lifecycle import retire_unshared, track_created
 
 
 _IMAGE_EXTENSIONS = {
@@ -169,20 +170,10 @@ class ImageGenerationService:
             task.completed_at = utc_now()
         else:
             task.status = "running"
+        if old_object_key and old_object_key != stored.object_key:
+            retire_unshared(self.db, self.storage, old_object_key)
         self.db.commit()
         self.db.refresh(record)
-        if old_object_key and old_object_key != stored.object_key:
-            try:
-                self.storage.delete(old_object_key)
-            except Exception:
-                self.audit.record(
-                    actor_id=self.actor_id,
-                    action="image.preview_cleanup_pending",
-                    resource_type="file",
-                    resource_id=record.id,
-                    outcome="failed",
-                )
-                self.db.commit()
         return record
 
     def fail(self, task: ImageGenerationTask, code: str, message: str) -> None:
@@ -232,7 +223,9 @@ class ImageGenerationService:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(store())
+            stored = asyncio.run(store())
+            track_created(self.db, self.storage, stored.object_key)
+            return stored
         raise RuntimeError(
             "ImageGenerationService must persist artifacts from a synchronous worker"
         )

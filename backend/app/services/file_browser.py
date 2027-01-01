@@ -28,7 +28,8 @@ class FileBrowser:
         self.db, self.context = db, context
         self.workspace = context.workspace_id
         self.auth = AuthorizationService(db, context.principal)
-        if db.get_bind().dialect.name == "sqlite":
+        sqlite = db.get_bind().dialect.name == "sqlite"
+        if sqlite:
             connection = db.connection().connection.driver_connection
             connection.create_function("lg_file_lower", 1, lambda value: (value or "").lower(), deterministic=True)
             connection.create_collation("LG_LIBRARY_NAME", lambda left, right: (_natural_name(left) > _natural_name(right)) - (_natural_name(left) < _natural_name(right)))
@@ -62,11 +63,22 @@ class FileBrowser:
             (or_(FileRecord.source.in_(GENERATED_SOURCES), has_generated), "generated"),
             (or_(FileRecord.source.in_(ATTACHMENT_SOURCES), and_(FileRecord.source == "upload", has_attachment)), "conversation"),
             (FileRecord.source.in_(("upload", "library_upload")), "learning"), else_="other")
-        name, mime = self.lower(FileRecord.original_name), func.lower(FileRecord.mime_type)
+        # All extension literals are ASCII. Keep Unicode case folding for the
+        # user's search, not a Python callback for every suffix on every row.
+        name, mime = func.lower(FileRecord.original_name), func.lower(FileRecord.mime_type)
         def extensions(*values):
+            if sqlite:
+                suffixes = {}
+                for value in values:
+                    suffixes.setdefault(len(value) + 1, []).append("." + value)
+                return or_(*(func.substr(name, -length).in_(options) for length, options in suffixes.items()))
             return or_(*(name.endswith("." + value, autoescape=True) for value in values))
+        archives = ("zip", "rar", "7z", "tar", "gz")
+        audio = ("mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "silk", "amr")
+        video = ("mp4", "webm", "mov", "mkv", "m4v")
+        images = ("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif")
         self.category = case(
-            (extensions("zip", "rar", "7z", "tar", "gz"), "archive"),
+            (extensions(*archives), "archive"),
             (extensions("xls", "csv", "tsv", "ods"), "spreadsheet"),
             (extensions("ppt", "odp"), "powerpoint"),
             (extensions("doc", "odt", "rtf"), "document"),
@@ -77,18 +89,25 @@ class FileBrowser:
             (or_(extensions("xlsx"), mime.contains("spreadsheetml")), "spreadsheet"),
             (mime.in_(("application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint")), "other"),
             (mime.in_(("text/csv", "application/csv", "text/tab-separated-values")), "spreadsheet"),
-            (or_(mime.startswith("audio/"), extensions("mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "silk", "amr")), "audio"),
-            (or_(mime.startswith("video/"), extensions("mp4", "webm", "mov", "mkv", "m4v")), "video"),
-            (or_(mime.startswith("image/"), extensions("png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif")), "image"),
+            (or_(mime.startswith("audio/"), extensions(*audio)), "audio"),
+            (or_(mime.startswith("video/"), extensions(*video)), "video"),
+            (or_(mime.startswith("image/"), extensions(*images)), "image"),
             (or_(mime.startswith("text/"), mime.in_(("application/json", "application/ld+json", "application/xml", "application/rtf", "application/xhtml+xml")),
                  extensions("txt", "md", "markdown", "mdx", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "cfg", "conf", "log", "html", "htm", "xhtml",
                             "bash", "bat", "c", "cc", "cjs", "cpp", "cs", "css", "dart", "go", "h", "hpp", "java", "js", "jsx", "kt", "kts", "less", "lua", "mjs", "php", "pl", "pm", "ps1", "py", "pyi", "r", "rb", "rs", "scala", "scss", "sh", "sql", "svelte", "swift", "ts", "tsx", "vue", "zsh")), "document"),
             else_="other")
+        attachment = self.category.in_(("image", "audio", "video", "archive"))
+        if sqlite:
+            # Skip the full precedence rules for ordinary documents. A candidate
+            # still needs classification, e.g. a PDF with an image MIME type.
+            candidate = or_(extensions(*archives, *audio, *video, *images),
+                            mime.startswith("audio/"), mime.startswith("video/"), mime.startswith("image/"))
+            attachment = and_(candidate, attachment)
         self.status = case(
             (FileRecord.parse_status.in_(("queued", "running", "processing")), "processing"),
             (FileRecord.parse_status == "indexed", "indexed"), (FileRecord.parse_status == "failed", "failed"),
             (FileRecord.parse_status == "processor_required", "unavailable"),
-            (or_(FileRecord.parse_capability == "attachment_only", self.category.in_(("image", "audio", "video", "archive"))), "attachment"), else_="pending")
+            (or_(FileRecord.parse_capability == "attachment_only", attachment), "attachment"), else_="pending")
         self._locations = None
 
     def locations(self):
@@ -120,27 +139,47 @@ class FileBrowser:
         self._locations = session_locations.union_all(project_locations).subquery()
         return self._locations
 
-    def page(self, *, page=1, page_size=20, q="", status="all", origin="all", category="all", sort="recent", directory=""):
+    def _scope(self, directory=""):
         scope = list(self.file_scope)
         if directory:
             locations = self.locations()
             predicate = locations.c.kind == "session" if directory == "default" else and_(
                 locations.c.kind == directory.partition(":")[0], locations.c.id == directory.partition(":")[2])
             scope.append(exists(select(1).select_from(locations).where(locations.c.file_id == FileRecord.id, predicate)).correlate(FileRecord))
-        origin_counts = dict(self.db.execute(select(self.origin, func.count()).where(*scope).group_by(self.origin)).all())
+        return scope
+
+    def statistics(self, *, origin="all", directory=""):
+        scope = self._scope(directory)
+        origin_rows = self.db.execute(select(self.origin, func.count(), func.sum(FileRecord.size_bytes))
+                                      .where(*scope).group_by(self.origin)).all()
+        origin_counts = {key: count for key, count, _ in origin_rows}
         origin_counts["all"] = sum(origin_counts.values())
-        total_bytes = self.db.scalar(select(func.coalesce(func.sum(FileRecord.size_bytes), 0)).where(*scope))
+        total_bytes = sum(size or 0 for _, _, size in origin_rows)
         if origin != "all":
             scope.append(self.origin == origin)
         counts = dict(self.db.execute(select(self.status, func.count()).where(*scope).group_by(self.status)).all())
         counts["all"] = sum(counts.values())
+        locations = self.locations()
+        dirs = self.db.execute(select(locations.c.id, locations.c.title, locations.c.kind, func.count(func.distinct(locations.c.file_id))).join(
+            FileRecord, FileRecord.id == locations.c.file_id).where(*self.file_scope).group_by(locations.c.id, locations.c.title, locations.c.kind)).all()
+        return dict(counts=counts, origin_counts=origin_counts, total_bytes=int(total_bytes or 0),
+                    directories=[dict(id=f"{kind}:{key}", title=title, kind=kind, count=count)
+                                 for key, title, kind, count in dirs])
+
+    def page(self, *, page=1, page_size=20, q="", status="all", origin="all", category="all", sort="recent", directory="", include_stats=True):
+        metadata = self.statistics(origin=origin, directory=directory) if include_stats else {}
+        scope = self._scope(directory)
+        if origin != "all":
+            scope.append(self.origin == origin)
         if q.strip():
             scope.append(self.lower(FileRecord.original_name).contains(q.strip().lower(), autoescape=True))
         if status != "all":
             scope.append(self.status == status)
         if category != "all":
             scope.append(self.category == category)
-        total = self.db.scalar(select(func.count()).select_from(FileRecord).where(*scope)) or 0
+        total = metadata.get("counts", {}).get(status, 0)
+        if not include_stats or q.strip() or category != "all":
+            total = self.db.scalar(select(func.count()).select_from(FileRecord).where(*scope)) or 0
         page = max(1, min(page, max(1, (total + page_size - 1) // page_size)))
         order = {"recent": FileRecord.created_at.desc(), "oldest": FileRecord.created_at.asc(),
                  "size-desc": FileRecord.size_bytes.desc(), "size-asc": FileRecord.size_bytes.asc(),
@@ -167,9 +206,4 @@ class FileBrowser:
                     selected = (matching or fallback)[0]
                     item.source_session_id, item.source_session_title = selected[1], selected[2]
             attach_directories(self.db, self.context, self.auth, items, rows, readable)
-        locations = self.locations()
-        dirs = self.db.execute(select(locations.c.id, locations.c.title, locations.c.kind, func.count(func.distinct(locations.c.file_id))).join(
-            FileRecord, FileRecord.id == locations.c.file_id).where(*self.file_scope).group_by(locations.c.id, locations.c.title, locations.c.kind)).all()
-        return dict(items=items, total_count=total, page=page, page_size=page_size, counts=counts,
-                    origin_counts=origin_counts, total_bytes=int(total_bytes or 0), directories=[
-                        dict(id=f"{kind}:{key}", title=title, kind=kind, count=count) for key, title, kind, count in dirs])
+        return dict(items=items, total_count=total, page=page, page_size=page_size, **metadata)

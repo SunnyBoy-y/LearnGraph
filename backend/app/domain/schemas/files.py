@@ -48,15 +48,22 @@ class FileDirectorySummary(FileDirectory):
     count: int
 
 
+class FileStatisticsView(BaseModel):
+    counts: dict[str, int]
+    origin_counts: dict[str, int]
+    total_bytes: int
+    directories: list[FileDirectorySummary]
+
+
 class FilePageView(BaseModel):
     items: list[FileView]
     total_count: int
     page: int
     page_size: int
-    counts: dict[str, int]
-    origin_counts: dict[str, int]
-    total_bytes: int
-    directories: list[FileDirectorySummary]
+    counts: dict[str, int] | None = None
+    origin_counts: dict[str, int] | None = None
+    total_bytes: int | None = None
+    directories: list[FileDirectorySummary] | None = None
 
 
 class FileBatchSelection(BaseModel):
