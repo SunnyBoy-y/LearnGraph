@@ -9,6 +9,7 @@ import {
   CalendarDays,
   CircleDot,
   Database,
+  Download,
   GitCompareArrows,
   Layers,
   LayoutGrid,
@@ -96,6 +97,8 @@ import {
 } from "./graph-workspace-model";
 import { GraphBookshelf } from "./graph-bookshelf";
 import { GraphNodeInspector, NodeTypeChip } from "./graph-node-inspector";
+import { GraphImportButton } from './graph-import-button';
+import { exportGraphArchive } from './graph-transfer';
 
 export type { OpenLearningProjectDetail } from "./graph-workspace-model";
 export { GraphBookshelf } from "./graph-bookshelf";
@@ -1450,7 +1453,7 @@ export function GraphWorkspacePage() {
               )}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             {activeGraph ? (
               <Button
                 aria-pressed={planPanelOpen}
@@ -1474,6 +1477,7 @@ export function GraphWorkspacePage() {
               <BookOpen className="size-4" />
               书架
             </Button>
+            <GraphImportButton />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button aria-label="更多图谱操作" size="icon-sm" variant="outline">
@@ -1481,6 +1485,11 @@ export function GraphWorkspacePage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
+                {activeGraph ? <DropdownMenuItem onSelect={() => {
+                  void getGraph(activeGraph.id).then(latest => exportGraphArchive([latest], latest.title)).catch(error => toast.error(error));
+                }}>
+                  <Download className="size-4" />导出图谱（JSON）
+                </DropdownMenuItem> : null}
                 {activeGraph && !selectedBook?.isGoalBook ? (
                   <DropdownMenuItem
                     onSelect={() => startBookLearning(books.find((book) => book.graphId === activeGraph.id) ?? {

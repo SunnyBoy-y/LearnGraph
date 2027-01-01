@@ -43,7 +43,9 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Graph } from "@/types/graphs";
-import { type ShelfBook, shelfStatus, downloadJsonFile, shelfRecency } from "./graph-workspace-model";
+import { type ShelfBook, shelfStatus, shelfRecency } from "./graph-workspace-model";
+import { GraphImportButton } from './graph-import-button';
+import { exportGraphArchive } from './graph-transfer';
 
 /** 三个纯矢量模板（paper/midnight/sunrise）没有实拍底图，用调色板色块当缩略图。 */
 const TEMPLATE_SWATCHES = {
@@ -216,9 +218,9 @@ export function GraphBookshelf({
   async function exportBook(book: ShelfBook) {
     try {
       const graph = await getGraph(book.graphId!);
-      downloadJsonFile(`${book.title.replace(/[\\/:*?"<>|]/g, "_")}.json`, graph);
-    } catch {
-      toast.error("无法导出图谱");
+      await exportGraphArchive([graph], book.title);
+    } catch (error) {
+      toast.error(error instanceof Error ? error : '无法导出图谱');
     }
   }
 
@@ -238,8 +240,12 @@ export function GraphBookshelf({
         toast.error("无法导出选中的图谱");
         return;
       }
-      downloadJsonFile(`learngraph-graphs-${exported.length}.json`, exported);
-      toast.success(`已导出 ${exported.length} 本图谱`);
+      await exportGraphArchive(exported);
+      const failed = selectedExportableBooks.length - exported.length;
+      if (failed) toast.warning(`已导出 ${exported.length} 本图谱，${failed} 本读取失败`);
+      else toast.success(`已导出 ${exported.length} 本图谱`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error : '无法导出图谱');
     } finally {
       setBatchBusy(false);
     }
@@ -286,7 +292,10 @@ export function GraphBookshelf({
             <Link className="rounded-md px-2.5 py-1 text-muted-foreground transition-colors hover:text-foreground" to={`/w/${workspaceId}/capabilities`}>{translateUi("能力成长", "Learning growth")}</Link>
           </nav>
         </div>
-        <Button onClick={onStartGoal} size="sm"><BookPlus className="size-4" />新建学习意向</Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <GraphImportButton />
+          <Button onClick={onStartGoal} size="sm"><BookPlus className="size-4" />新建学习意向</Button>
+        </div>
       </header>
       <div className="graph-library__toolbar">
         <ClearableSearchInput

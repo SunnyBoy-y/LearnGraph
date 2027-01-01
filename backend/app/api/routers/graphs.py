@@ -8,6 +8,8 @@ from sqlalchemy import func, select
 from app.api.deps import AppSettings, CurrentWorkspace, DB
 from app.providers.factory import model_provider_for_workspace
 from app.domain.schemas.common import ActionResponse
+from app.domain.schemas.graph_transfer import GraphArchive
+from app.services.graph_transfer import import_graphs
 from app.domain.memory_event_models import LearningNodeState
 from app.domain.models import Graph, GraphNode
 from app.core.errors import AppError
@@ -145,6 +147,16 @@ def list_graphs(db: DB, context: CurrentWorkspace, settings: AppSettings) -> lis
         })
         for item in graph_items
     ]
+
+
+@router.post("/import", response_model=list[GraphSummary], status_code=201)
+def import_graph_archive(
+    payload: GraphArchive, db: DB, context: CurrentWorkspace,
+) -> list[GraphSummary]:
+    context.require_permission("workspace.write")
+    return [GraphSummary.model_validate(graph) for graph in import_graphs(
+        db, context.workspace_id, context.principal.user_id, payload,
+    )]
 
 
 @router.patch("/{graph_id}/cover", response_model=GraphCoverView)

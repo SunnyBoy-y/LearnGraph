@@ -19,6 +19,11 @@ import type {
 } from '@/types/graphs'
 
 import { apiClient } from './client'
+import type { GraphArchive } from '@/features/graph/graph-transfer'
+
+export function importGraphArchive(archive: GraphArchive): Promise<GraphSummary[]> {
+  return apiClient.post<GraphSummary[], GraphArchive>('/graphs/import', archive)
+}
 
 export function listGraphs(): Promise<GraphSummary[]> {
   return apiClient.get<GraphSummary[]>('/graphs')
