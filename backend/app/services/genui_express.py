@@ -18,7 +18,7 @@ _LAYOUT_TYPES = {
 _VISUAL_TYPES = {"chart", "table", "graph", "diagram", "timeline", "metric"}
 _CONTENT_TYPES = {
     "paragraph", "heading", "caption", "list", "quote", "code", "math", "divider",
-    "image", "image_group", "gallery", "svg", "simulation", "interactive",
+    "image", "image_group", "gallery", "image_block", "svg", "simulation", "interactive",
     "rail_item", "icon",
 }
 _ALL_NODE_TYPES = _LAYOUT_TYPES | _VISUAL_TYPES | _CONTENT_TYPES
@@ -30,7 +30,7 @@ _ALLOWED_DOC_PROPS = {
 _ALLOWED_NODE_ATTRS = {
     "id", "parent", "parent_id", "text", "label", "level", "columns",
     "align", "width", "weight", "image_variant", "fit",
-    "language", "query", "query_alternatives", "alt",
+    "language", "query", "query_alternatives", "alt", "image_layout", "max_images", "aspect_ratio",
     "caption", "svg", "display_mode", "engine", "inline", "values", "icon", "item_status",
     # Visual props shorthand on chart/table/graph/timeline/metric nodes
     "title", "description", "chart_type", "unit", "source_note",
@@ -554,7 +554,7 @@ class ExpressUIParser:
                     node["label"] = _unescape_text(content)
                 else:
                     node.setdefault("text", _unescape_text(content))
-            elif node_type in {"image", "image_group", "gallery"}:
+            elif node_type in {"image", "image_group", "gallery", "image_block"}:
                 node.setdefault("query", _unescape_text(content))
             elif node_type == "svg":
                 node.setdefault("svg", _unescape_text(content))
@@ -602,7 +602,7 @@ class ExpressUIParser:
             node.text.strip()
             or (node.type == "caption" and bool(node.caption.strip()))
             or (node.type == "svg" and bool(node.svg))
-            or (node.type in {"image", "image_group", "gallery"} and (node.query or node.fallback_svg))
+            or (node.type in {"image", "image_group", "gallery", "image_block"} and (node.query or node.fallback_svg))
             or node.type in {"simulation", "interactive", "icon"}
             or (node.visual and any(node.visual.get(key) for key in ("rows", "nodes", "items")))
             for node in snapshot.blocks

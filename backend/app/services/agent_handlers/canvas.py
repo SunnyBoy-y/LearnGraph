@@ -4,41 +4,75 @@ import math
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from app.core.errors import AppError
 from app.domain.models import (
+    Message,
     MessagePartRecord,
+    MessageVersion,
 )
 
 if TYPE_CHECKING:
     from app.services.agent_runtime import AgentToolRuntime
 
 
+def _read_chart(db, workspace_id: str, session_id: str, chart_id: str, node_id: str) -> dict:
+    # Only read the active version of a saved answer in the authorized conversation.
+    part = db.scalar(select(MessagePartRecord).join(
+        MessageVersion, MessageVersion.id == MessagePartRecord.message_version_id,
+    ).join(Message, Message.id == MessageVersion.message_id).where(
+        Message.workspace_id == workspace_id, Message.session_id == session_id, Message.role == "assistant",
+        MessageVersion.workspace_id == workspace_id, MessageVersion.version == Message.version,
+        MessagePartRecord.workspace_id == workspace_id, MessagePartRecord.status == "completed",
+        MessagePartRecord.part_type.in_(["chart", "ui"]),
+        or_(MessagePartRecord.id == chart_id,
+            (MessagePartRecord.part_type == "chart") & (MessagePartRecord.data["chart_id"].as_string() == chart_id)),
+    ).limit(1)) if session_id and chart_id else None
+    missing = AppError(404, "chart_not_found", "Completed chart not found in this conversation")
+    if part is None or not isinstance(part.data, dict):
+        raise missing
+    data = part.data
+    if part.part_type == "chart" and not node_id:
+        return {**data, "data_verified": False, "data_kind": data.get("data_kind") or "unverified"}
+    if data.get("state") != "completed" or data.get("preview"):
+        raise missing
+    if data.get("component") == "document":
+        blocks = [b for b in data.get("blocks", []) if b.get("type") == "chart"
+                  and b.get("state", "completed") == "completed" and (not node_id or b.get("id") == node_id)]
+        if len(blocks) > 1:
+            raise AppError(422, "chart_node_required", "Specify the chart node_id from the document")
+        if not blocks or not isinstance(blocks[0].get("visual"), dict):
+            raise missing
+        node_id, data = blocks[0]["id"], blocks[0]["visual"]
+    elif data.get("component") != "chart" or node_id:
+        raise missing
+    props, rows = data.get("props", {}), data.get("rows", [])
+    if not rows or not props.get("columns"):
+        raise missing
+    return {
+        "chart_id": part.id, "node_id": node_id or None, "chart_type": props.get("chart_type") or "line",
+        "title": props.get("title", ""), "labels": [row["label"] for row in rows],
+        "series": [{"name": col["label"], "values": [row["values"].get(col["key"]) for row in rows]}
+                   for col in props["columns"]],
+        "unit": props.get("unit", ""), "source_note": props.get("source_note", ""),
+        "time_range": props.get("time_range", ""), "data_kind": props.get("data_kind") or "unverified",
+        "data_verified": False,
+    }
+
+
 def chart(
     runtime: AgentToolRuntime,
     name: str,
     arguments: dict[str, Any],
+    *, chat_session_id: str,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     if name == "read_chart":
         chart_id = str(arguments.get("chart_id") or "").strip()
-        part = next(
-            (
-                item
-                for item in runtime.extensions.db.scalars(
-                    select(MessagePartRecord).where(
-                        MessagePartRecord.workspace_id == runtime.workspace_id,
-                        MessagePartRecord.part_type == "chart",
-                    )
-                ).all()
-                if isinstance(item.data, dict) and item.data.get("chart_id") == chart_id
-            ),
-            None,
-        )
-        if part is None:
-            raise AppError(404, "chart_not_found", "Chart was not found")
+        node_id = str(arguments.get("node_id") or "").strip()
+        data = _read_chart(runtime.extensions.db, runtime.workspace_id, chat_session_id, chart_id, node_id)
         return runtime._success(
-            dict(part.data or {}),
+            data,
             {"tool": name, "chart_id": chart_id},
             [],
         )
@@ -147,6 +181,9 @@ def chart(
             if isinstance(note, str) and note.strip():
                 entry["note"] = note.strip()[:500]
             sources.append(entry)
+    data_kind = arguments.get("data_kind", "unverified")
+    if data_kind not in ("provided", "example", "unverified"):
+        raise AppError(422, "invalid_chart_data", "Invalid chart origin")
     data = {
         "chart_id": str(uuid4()),
         "chart_type": chart_type,
@@ -158,7 +195,11 @@ def chart(
         "summary": summary,
         "source": "agent_structured_data",
         "sources": sources,
-        "data_verified": bool(sources),
+        "data_kind": data_kind,
+        "source_note": str(arguments.get("source_note") or "").strip()[:500],
+        "time_range": str(arguments.get("time_range") or "").strip()[:120],
+        "unit": str(arguments.get("unit") or "").strip()[:48],
+        "data_verified": False,
     }
     runtime.audit.record(
         actor_id=runtime.actor_id,

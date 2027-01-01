@@ -36,6 +36,51 @@ it("drops unsafe attributes, foreign elements, invalid parents and duplicate IDs
 const part = (id: string, type: MessagePart["type"], sequence: number, data: MessagePart["data"] = {}, content = ""): MessagePart =>
   ({ id, type, status: "completed", sequence, data, content });
 
+describe("controlled diagram", () => {
+  const width = {kind: "slider", name: "w", label: "宽度", min: 0, max: 10, step: 1, value: 8,
+    bind: [{target: "box", attr: "width", expr: ["w", 10, "*"]}], output: {label: "比值", expr: [40, "w", "/"]}};
+  const diagram = (id: string, controls: unknown[]) => part(id, "svg", 1, {view_box: viewBox, title: "面积", controls,
+    nodes: [group, box], state: "complete", svg_markup: '<svg viewBox="0 0 320 180"><rect width="80" height="40"/></svg>'});
+
+  it("updates the existing node and exports its current geometry without editing the source message", () => {
+    const original = diagram("resize", [width]);
+    const {container, rerender} = render(<UnifiedArtifactCard part={{...diagram("resize", []), status:"streaming"}} />);
+    const rect = container.querySelector('[data-svg-node="box"]');
+    rerender(<UnifiedArtifactCard part={original} />);
+    const slider = screen.getByRole("slider", {name: "宽度"});
+    fireEvent.change(slider, {target:{value: "10"}});
+    expect(container.querySelector('[data-svg-node="box"]')).toBe(rect);
+    expect(rect).toHaveAttribute("width", "100");
+    expect(screen.getByText("4.00")).toBeInTheDocument();
+    expect(box.attrs.width).toBe("80");
+    fireEvent.click(screen.getByRole("button", {name: "查看源码 面积"}));
+    expect(container.querySelector("pre")).toHaveTextContent('width="100"');
+    fireEvent.click(screen.getByRole("button", {name: "预览 面积"}));
+    fireEvent.change(screen.getByRole("slider"), {target:{value: "0"}});
+    expect(container.querySelector('[data-svg-node="box"]')).toHaveAttribute("width", "80");
+    expect(screen.getByText(/已显示原图/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {name:"重置"}));
+    expect(screen.getByRole("slider")).toHaveValue("8");
+    expect(screen.getByText("5.00")).toBeInTheDocument();
+  });
+
+  it("uses local controls, keeps other message IDs independent and ignores unsafe saved bindings", () => {
+    const show = {kind:"toggle", name:"show", value:1, min:0, max:1, step:1, label:"显示", bind:[{target:"box", attr:"visible", expr:["show"]}]};
+    const steps = {...show, kind:"steps", label:"讲解", name:"phase", value:0, options:["起点", "终点"],
+      bind:[{target:"group", attr:"highlight", expr:["phase", 1, "=="]}]};
+    const {container, rerender} = render(<UnifiedArtifactCard part={diagram("visibility", [show, steps])}/>);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(container.querySelector('[data-svg-node="box"]')).toHaveAttribute("opacity", "0");
+    expect(container.querySelector('[data-svg-node="group"]')).toHaveAttribute("opacity", "0.28");
+    fireEvent.click(screen.getByRole("button", {name:"下一步"}));
+    expect(container.querySelector('[data-svg-node="group"]')).not.toHaveAttribute("opacity");
+    rerender(<UnifiedArtifactCard part={diagram("separate", [show, {...width, bind:[{target:"box", attr:"onclick", expr:[1]}]}])}/>);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(container.querySelector('[data-svg-node="box"]')).not.toHaveAttribute("onclick");
+  });
+});
+
 it("preserves live and stored diagram placement between adjacent Markdown", () => {
   const diagram = part("diagram", "svg", 3, { block_id: "s123_flow", layout: "block", state: "complete", view_box: viewBox });
   const text = part("answer", "text", 0, { kind: "final_answer" }, "图前\n[[artifact:block_id:s123_flow]]\n图后");

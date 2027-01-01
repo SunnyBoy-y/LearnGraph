@@ -690,6 +690,7 @@ def tool_definitions() -> list[dict]:
     schema["required"] = ["op"]
     return [{"type": "function", "function": {
         "name": "ui_stream", "description": (
+            "Prefer inline :::ui declarations for one-shot answer content. Use this tool for revisions, data bindings or complex layouts. Never publish the same visual twice. "
             "Stream native interactive chart/graph/timeline/table/metric, image_block, or composable document blocks among your text. "
             "For standalone native images use component=image_block (or type=image_block inside document) with image_layout=gallery|bento|image_text|comparison|figure|thumbnail, optional aspect_ratio=16:9|4:3|1:1|auto, fit=cover|contain, and either a block-level props.query (+ optional max_images) or upsert.image_items=[{id,query,title?,description?,tag?,image_id?}]. "
             "Choose image_layout by semantics: gallery for general multi-photo overview (default), bento for high-impact hero+2 details (use sparingly), image_text for multiple items introduced sequentially, comparison for side-by-side visual differences, figure (fit=contain) for diagrams/technical/paper figures, thumbnail for compact inline identification beside text. Never search images when they add no visual value (code, math, simple facts). Never fabricate image URLs. "
@@ -744,7 +745,7 @@ def tool_definitions() -> list[dict]:
             "Revise copies only that block into this answer and preserves the original history. Omit component on revise. "
             "component is mount-only; complete takes only op, block_id and base_revision, with no component, props or upsert. "
             "Do not output raw HTML/JS. props: title, icon?, description, chart_type=line|bar, "
-            "columns=[{key,label}], unit, source_note, density=compact|comfortable|editorial, width=reading|full, toc:boolean, interaction=auto|static|explore, background=auto|paper|warm|cool|dark, graph_layout=flow|mindmap, data_kind=provided|example, time_range. "
+            "columns=[{key,label}], unit, source_note, density=compact|comfortable|editorial, width=reading|full, toc:boolean, interaction=auto|static|explore, background=auto|paper|warm|cool|dark, graph_layout=flow|mindmap, data_kind=provided|example|unverified, time_range. "
             "data_ref={part_id,path:[field or array index]} resolves a saved completed tool output in this conversation; never guess part IDs. "
             "upsert.rows=[{id,label,values:{columnKey:number}}] "
             "for chart, scalar values for table; nodes=[{id,label,description,group}], "

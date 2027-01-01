@@ -12,10 +12,19 @@ const document = () => snapshot("document", {blocks:[
   {id:"steps",type:"step_list"},
   {id:"one",parent_id:"steps",type:"rail_item",label:"确认",text:"统一口径"},
   {id:"two",parent_id:"steps",type:"rail_item",label:"分析",text:"拆分数据"},
-  {id:"flow",type:"diagram",visual:{props:{title:"链路"},...chain}},
+  {id:"flow",type:"diagram",visual:{props:{title:"链路"},...structuredClone(chain)}},
 ]});
 
 describe("presentation simplifier", () => {
+  it("preserves uncertainty in chart exports without adding warnings to ordinary tables", () => {
+    const data = {props: {title:"对比", columns:[{key:"v", label:"数值"}], source_note:"待确认"},
+      rows: [{id:"item", label:"一月", values:{v:12}}]};
+    expect(documentMarkdown(snapshot("chart", data))).toContain("数据未核实");
+    expect(documentMarkdown(snapshot("table", data))).not.toContain("数据未核实");
+    const doc = snapshot("document", {blocks:[{id:"trend", type:"chart", visual:data}]});
+    expect(documentMarkdown(doc)).toContain("数据未核实");
+    expect(documentMarkdown(doc)).toContain("待确认");
+  });
   it("orders a connected chain and retains branches, cycles, disconnected graphs and large graphs as canvas", () => {
     expect(linearChain(snapshot("graph",chain))?.map(n=>n.id)).toEqual(["a","b"]);
     const variants = [
@@ -55,10 +64,13 @@ describe("presentation simplifier", () => {
     complementary.blocks![1].text="另一种解释";
     expect(simplifyDocument(complementary)).toHaveLength(4);
   });
-  it("exposes compact node explanations locally without canvas tools", () => {
-    render(<StreamUI partId="compact" data={snapshot("graph",chain)}/>);
+  it("exposes compact node explanations locally without canvas tools", async () => {
+    const {container}=render(<StreamUI partId="compact" data={snapshot("graph",chain)}/>);
+    expect(container.querySelector('.stream-ui__linear')).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
-    fireEvent.keyDown(screen.getByRole("button",{name:"确认"}), {key:"Enter"});
+    const user = userEvent.setup();
+    screen.getByRole("button",{name:"确认"}).focus();
+    await user.keyboard('{Enter}');
     expect(screen.getByText("统一口径")).toBeInTheDocument();
     expect(screen.queryByRole("slider")).toBeNull();
   });

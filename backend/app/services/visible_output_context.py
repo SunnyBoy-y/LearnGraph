@@ -107,7 +107,7 @@ def _summary(part, *, include_ui):
                     record["truncated"] = True
                     break
     elif kind == "chart":
-        record.update(_fields(data, ("title", "chart_type", "unit", "data_kind", "source_note")))
+        record.update(_fields(data, ("title", "chart_id", "chart_type", "unit", "data_kind", "source_note", "time_range")))
         labels, series = data.get("labels"), data.get("series")
         if isinstance(labels, list) and labels and all(isinstance(label, str) for label in labels[:_MAX_ITEMS]) and isinstance(series, list):
             valid = [item for item in series[:4] if isinstance(item, dict) and isinstance(item.get("name"), str)
@@ -134,7 +134,7 @@ def _summary(part, *, include_ui):
             return None
         record["component"] = component
         props = data.get("props") if isinstance(data.get("props"), dict) else {}
-        record.update(_fields(props, ("title", "description", "unit", "data_kind", "source_note")))
+        record.update(_fields(props, ("title", "description", "unit", "data_kind", "source_note", "time_range")))
         if component == "graph":
             record["nodes"] = _records(data.get("nodes"), ("id", "label", "description"))
             record["edges"] = _records(data.get("edges"), ("source", "target", "label"))

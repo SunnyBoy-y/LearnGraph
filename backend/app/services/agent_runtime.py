@@ -1475,7 +1475,7 @@ class AgentToolRuntime:
                     chat_session_id=chat_session_id,
                 )
             if name in {"create_chart", "read_chart"}:
-                return canvas_tools.chart(self, name, arguments)
+                return canvas_tools.chart(self, name, arguments, chat_session_id=chat_session_id)
             if name == "search_web":
                 from app.services.web_evidence import provider_label
                 result, sources = self._search(arguments, allowed_domains)

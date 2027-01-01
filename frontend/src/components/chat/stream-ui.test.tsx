@@ -154,7 +154,7 @@ describe("stream UI", () => {
     });
   });
 
-  it.each([false, true])("omits graph footer narration and gesture hints while preserving explain actions (embedded=%s)", async (embedded) => {
+  it.each([false, true])("keeps provenance and explain actions without graph gesture hints (embedded=%s)", async (embedded) => {
     const onAction = vi.fn();
     const sourceNote = "按用户确认的 6 节点文字骨架绘制；难度假设为高一入门。";
     const data = {
@@ -177,9 +177,7 @@ describe("stream UI", () => {
     expect(screen.queryByText("函数概念与基本性质")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "函数概念" })).toBeInTheDocument();
     expect(screen.queryByText(/拖动画布移动/)).not.toBeInTheDocument();
-    expect(screen.queryByText(sourceNote)).not.toBeInTheDocument();
-    expect(screen.queryByText("示例数据")).not.toBeInTheDocument();
-    expect(screen.queryByText("高一入门")).not.toBeInTheDocument();
+    expect(screen.getByText(`示例数据 · ${sourceNote} · 高一入门`)).toBeInTheDocument();
     expect(container.querySelector(".stream-ui__footer > span")).toBeNull();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "更多操作：高中函数知识图谱" }));
@@ -199,7 +197,8 @@ describe("stream UI", () => {
 
   it.each(["chart", "table", "metric", "timeline"])("preserves source notes on %s components", (component) => {
     render(<StreamUI data={{ ...snapshot(component), state: "completed" }} partId={`source-note-${component}`} />);
-    expect(screen.getByText("虚构示例数据")).toBeInTheDocument();
+    const origin = ["chart", "metric"].includes(component) ? "数据未核实 · " : "";
+    expect(screen.getByText(`${origin}虚构示例数据`)).toBeInTheDocument();
   });
 
   it("filters tables and sorts numbers numerically", async () => {

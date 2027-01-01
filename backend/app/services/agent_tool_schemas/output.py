@@ -262,7 +262,7 @@ def chart_tool_definitions() -> list[dict[str, Any]]:
     return [
         function_definition(
             "create_chart",
-            "Create a readable, durable pie, line, or bar chart with per-series colors and structured source data. Charts with real-world data MUST pass authoritative sources (title + URL from search_web/fetch_web_page results); never invent numbers.",
+            "Use for standalone pie charts or durable charts with structured citations. Prefer inline declarations for ordinary charts; never duplicate one. For real-world data pass authoritative sources from search results. Mark illustrative data example and supplied inputs provided; citations alone do not verify values.",
             {
                 "type": {"type": "string", "enum": ["pie", "line", "bar"]},
                 "title": {"type": "string", "minLength": 1, "maxLength": 240},
@@ -301,6 +301,10 @@ def chart_tool_definitions() -> list[dict[str, Any]]:
                 },
                 "show_legend": {"type": "boolean"},
                 "show_values": {"type": "boolean"},
+                "data_kind": {"type": "string", "enum": ["provided", "example", "unverified"]},
+                "source_note": {"type": "string", "maxLength": 500},
+                "time_range": {"type": "string", "maxLength": 120},
+                "unit": {"type": "string", "maxLength": 48},
                 "sources": {
                     "type": "array",
                     "maxItems": 8,
@@ -327,13 +331,14 @@ def chart_tool_definitions() -> list[dict[str, Any]]:
         ),
         function_definition(
             "read_chart",
-            "Read the exact structured data and summary of a chart previously created in this workspace.",
+            "Read a saved chart in this conversation. Pass chart_id or the visible chart/document part_id as chart_id. For documents with multiple charts, pass the child chart block ID as node_id. Null is missing, never zero.",
             {
                 "chart_id": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 36,
-                }
+                },
+                "node_id": {"type": "string", "minLength": 1, "maxLength": 100},
             },
             required=["chart_id"],
         ),

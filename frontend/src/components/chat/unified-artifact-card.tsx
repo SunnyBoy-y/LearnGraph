@@ -15,6 +15,9 @@ import {
 import { fileStreamUrl } from "@/api/files";
 import { FullscreenPreview } from "@/components/chat/fullscreen-preview";
 import { nativeSvgSource, parseViewBoxAspectRatio, SVGBlock } from "@/components/chat/svg-block";
+import { DiagramInputs } from "@/components/chat/svg-controls";
+import { adjustDiagram, diagramControls, type DiagramValues } from "@/genui/svg-controls";
+import { StreamUIStateScope, useStreamUIState } from "@/lib/stream-ui-local-state";
 import { extractSvgMetricsFromMarkup, type SvgMetrics } from "@/components/chat/svg-readability";
 import { SvgResponsiveStage } from "@/components/chat/svg-responsive-stage";
 import { parseNativeSvg } from "@/lib/safe-illustration";
@@ -65,18 +68,49 @@ function parseSvgAspectRatio(svgMarkup: string | undefined): string | undefined 
   return undefined;
 }
 
-export function UnifiedArtifactCard({
-  part,
-  meta: providedMeta,
-  siblingParts,
-  displayMode: displayModeOverride,
-  streaming = false,
-}: {
+type ArtifactProps = {
   part: MessagePart;
   meta?: UnifiedArtifactMeta;
   siblingParts?: MessagePart[];
   displayMode?: RichContentDisplayMode;
   streaming?: boolean;
+};
+
+export function UnifiedArtifactCard(props: ArtifactProps) {
+  const { part } = props;
+  if (part.type !== "svg") return <ArtifactBody {...props} />;
+  return <StreamUIStateScope.Provider key={part.id} value={`svg:${part.id}`}>
+    <NativeDiagram {...props} />
+  </StreamUIStateScope.Provider>;
+}
+
+function NativeDiagram(props: ArtifactProps) {
+  const { data } = props.part;
+  const [inputs, setInputs] = useStreamUIState<DiagramValues>("diagram", {});
+  const controls = useMemo(() => diagramControls(data?.controls), [data?.controls]);
+  const diagram = useMemo(() => adjustDiagram(data?.nodes, controls, inputs), [data?.nodes, controls, inputs]);
+  const invalid = !diagram && Object.keys(inputs).length > 0;
+  const fields = controls.length > 0 && (diagram || invalid) ? <DiagramInputs
+    controls={controls}
+    values={diagram?.values ?? new Map(Object.entries(inputs))}
+    outputs={diagram?.outputs}
+    onChange={(name, value) => setInputs(current => ({...current, [name]: value}))}
+    reset={() => setInputs({})}
+  /> : null;
+  return <ArtifactBody {...props} adjustedNodes={diagram?.nodes} fields={fields} />;
+}
+
+function ArtifactBody({
+  part,
+  meta: providedMeta,
+  siblingParts,
+  displayMode: displayModeOverride,
+  streaming = false,
+  adjustedNodes,
+  fields,
+}: ArtifactProps & {
+  adjustedNodes?: unknown[];
+  fields?: React.ReactNode;
 }) {
   useUiLocale();
   const history = useMessageHistory();
@@ -109,10 +143,11 @@ export function UnifiedArtifactCard({
   const svgMarkup = useMemo(() => {
     const source = meta.svgMarkup;
     if (!isNativeSvg) return source;
+    if (adjustedNodes && part.status === "completed") return nativeSvgSource(part.data?.view_box, adjustedNodes);
     if (source && parseNativeSvg(source)) return source;
     if (part.status === "completed") return nativeSvgSource(part.data?.view_box, part.data?.nodes);
     return undefined;
-  }, [isNativeSvg, meta.svgMarkup, part.status, part.data?.view_box, part.data?.nodes]);
+  }, [isNativeSvg, meta.svgMarkup, part.status, part.data?.view_box, part.data?.nodes, adjustedNodes]);
   const svgDataUrl = useMemo(() => {
     if (!svgMarkup) return "";
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
@@ -323,13 +358,13 @@ export function UnifiedArtifactCard({
             <code>{svgMarkup}</code>
           </pre>
         ) : isNativeSvg ? (
-          <SVGBlock
+          <><SVGBlock
             label={meta.title}
-            nodes={part.data?.nodes}
+            nodes={adjustedNodes ?? part.data?.nodes}
             onOpenViewer={canFullscreenSvg ? () => setLightboxOpen(true) : undefined}
             streaming={streaming || part.status === "streaming"}
             viewBox={part.data?.view_box}
-          />
+          />{fields}</>
         ) : isSvg ? (
           needsStream && streamLoading ? (
             <div className="unified-artifact-card__state" role="status">

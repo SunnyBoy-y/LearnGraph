@@ -23,6 +23,9 @@ function namespace(scope: string) {
   return `${authStore.getSession()?.userId ?? "guest"}:${authStore.getWorkspaceId() ?? "local"}:${scope}`;
 }
 function validPreference(key: string, value: unknown): boolean {
+  if (key === "diagram") return !!value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length <= 6 && Object.entries(value).every(([name, n]) =>
+      /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/.test(name) && typeof n === "number" && Math.abs(n) <= 1e6);
   if (key === "mode") return value === null || value === "line" || value === "bar";
   if (key === "limit") return [3, 5, 10, 500].includes(value as number);
   if (key === "query" || key.endsWith(":tab")) return typeof value === "string" && value.length <= 500;
@@ -33,11 +36,11 @@ function validPreference(key: string, value: unknown): boolean {
   if (key === "graph_layout") return value === null || value === "flow" || value === "mindmap";
   if (key.endsWith(":parameter")) return typeof value === "number" && value >= -3 && value <= 5;
   if (key.endsWith(":step")) return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 435;
-  if (key.endsWith(":open")) return typeof value === "boolean";
+  if (key === "canvas_customized" || key.endsWith(":open")) return typeof value === "boolean";
   return false;
 }
 function shouldDebounceSave(key: string): boolean {
-  return key.endsWith(":step") || key.endsWith(":parameter");
+  return key === "diagram" || key.endsWith(":step") || key.endsWith(":parameter");
 }
 function readSaved(): Record<string, Record<string, unknown>> {
   try {

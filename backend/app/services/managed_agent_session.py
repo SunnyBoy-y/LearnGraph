@@ -185,7 +185,7 @@ class SessionControl:
         return ('这是父 Agent 委派的任务。请直接完成任务，工具、授权、消息和产物使用普通 Agent 流程。'
             '你继承主 Agent 的工具权限，但不得再创建子 Agent。API 费用受工作区统一预算约束，没有单任务预算。'
             '不要输出隐藏思维链。只有工具成功并有实际产物才可宣称完成。'
-            '用户要求表格、图表、时间线时，使用 ui_stream 挂载真实结构化页面，必须含 rows/items/nodes 数据。'
+            '简单表格、图表、时间线可随正文声明；持续修订的结构化页面使用 ui_stream，必须含 rows/items/nodes 数据。'
             '例如 mount 表格时数据放入 upsert.rows，每行 {id,label,values}；props.columns 对应 values 的键。'
             '现有的 ui_stream 工具支持 mount、patch、complete；完成页面后附交付说明。'
             '不要仅用文字声称已生成页面，也不要为结构化页面虚构文件。'

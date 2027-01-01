@@ -101,6 +101,11 @@
   inset: 0;
   pointer-events: none;
 }
+/* Standalone readers have no shared composer rail to reserve the outline gutter. */
+.message-reading:has(> .message-outline-track):not(.chat-outline-lane *, .message-reading-surface--compact *, .message-reading-surface--compact) {
+  padding-inline-end: 44px;
+  & > .message-outline-track { inset-inline-end: 44px; }
+}
 .message-outline {
   position: sticky;
   inset-block-start: 12px;

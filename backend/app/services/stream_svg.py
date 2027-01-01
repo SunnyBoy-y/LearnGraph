@@ -6,6 +6,7 @@ import re
 from xml.etree import ElementTree as ET
 
 from app.domain.safe_svg import NATIVE_MAX_NODES, NATIVE_MAX_SOURCE_BYTES, SVG_NS, TAGS, validate_illustration_svg
+from app.services.svg_controls import compile_control
 
 ID = re.compile(r"[a-zA-Z0-9_-]{1,70}\Z")
 DRAWABLE = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text"}
@@ -20,6 +21,7 @@ class SvgDeclaration:
         self.title = ""
         self.display_mode = "inline"
         self.nodes: dict[str, tuple[str, int, ET.Element]] = {}
+        self.controls: set[str] = set()
         self.bytes = 0
         self.text_size = 0
         self.attempted_header = False
@@ -53,6 +55,14 @@ class SvgDeclaration:
                          "title": self.title, "display_mode": self.display_mode}]
             if not self.view_box:
                 return []
+            if "control" in value:
+                if len(value) != 1 or not self.has_content:
+                    return []
+                control = compile_control(value["control"], self.nodes, self.controls)
+                if control is None:
+                    return []
+                self.controls.add(control["name"])
+                return [{"op": "control", "block_id": self.block_id, "control": control}]
             node = self._node(value)
             return [{"op": "node", "block_id": self.block_id, "node": node}]
         except (ValueError, TypeError, RecursionError, UnicodeError, ET.ParseError):

@@ -34,7 +34,7 @@
   .rich-doc__flow > *, .rich-doc__section > *, .rich-doc__stack > * { grid-column: 1 / -1; min-width: 0; }
   .rich-doc__column { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: start; align-content: start; }
   .rich-doc__column > * { grid-column: 1 / -1; min-width: 0; }
-  .rich-doc__card { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: start; align-content: start; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: .75rem; background: transparent; box-sizing: border-box; }
+  .rich-doc__card { display: grid; grid-template-columns: minmax(0, 1fr); gap: .4rem; align-items: start; align-content: start; padding-block: .25rem; }
   .rich-doc__card > * { grid-column: 1 / -1; min-width: 0; }
   .rich-doc__section-title { margin: 0; font-size: .95rem; font-weight: 600; line-height: 1.45; display: flex; align-items: center; gap: .4em; }
   .rich-doc__node { min-width: 0; max-width: 100%; }

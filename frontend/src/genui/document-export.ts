@@ -4,6 +4,7 @@ import { mathMarkdown } from "@/lib/markdown";
 import { fluentEmojiGlyph } from "@/lib/fluent-emoji";
 
 import { simplifyDocument } from "./presentation-simplifier";
+import { dataOriginLabel } from "./data-origin";
 
 const iconText = (name: string | null | undefined, text: string): string => [name ? fluentEmojiGlyph(name) : undefined, text].filter(Boolean).join(" ");
 const cell = (value: unknown): string => String(value ?? "—").replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ");
@@ -11,7 +12,7 @@ const cell = (value: unknown): string => String(value ?? "—").replace(/\|/g, "
 /** Export content and provenance, never executable presentation instructions. */
 export function documentMarkdown(snapshot: UISnapshot): string {
   const blocks = snapshot.blocks?.some(node => node.icon) ? snapshot.blocks : simplifyDocument(snapshot);
-  function visual(data: Record<string, unknown>): string {
+  function visual(data: Record<string, unknown>, component: string): string {
     const props = data.props as UISnapshot["props"];
     const rows = (data.rows ?? []) as UISnapshot["rows"];
     const items = (data.items ?? []) as UISnapshot["items"];
@@ -27,7 +28,7 @@ export function documentMarkdown(snapshot: UISnapshot): string {
       ...items.map(item => `- ${[item.date, iconText(item.icon, item.label), item.value, item.description].filter(value => value != null && value !== "").map(cell).join(" · ")}${props.unit || ""}`),
       ...nodes.map(node => `- ${node.label}${node.description ? `：${node.description}` : ""}`),
       ...edges.map(edge => `- ${nodes.find(node => node.id === edge.source)?.label ?? edge.source} → ${nodes.find(node => node.id === edge.target)?.label ?? edge.target}${edge.label ? `：${edge.label}` : ""}`),
-      props.unit ? `单位：${props.unit}` : "", props.data_kind === "example" ? translateUi("示例数据", "Example data") : "", props.source_note, props.time_range,
+      props.unit ? `单位：${props.unit}` : "", dataOriginLabel(props.data_kind, component), props.source_note, props.time_range,
     ].filter(Boolean).join("\n\n");
   }
   function render(node: DocumentNode): string {
@@ -51,7 +52,7 @@ export function documentMarkdown(snapshot: UISnapshot): string {
     }
     if (node.type === "math") text = mathMarkdown(text, node.inline);
     if (node.type === "divider") text = "---";
-    if (node.visual) text = visual(node.visual);
+    if (node.visual) text = visual(node.visual, node.type);
     if (node.media.length) text = node.media.map(media => `![${(media.title || node.alt).replace(/[[\]\\]/g, "\\$&")}](${media.url})${media.source_url ? `\n\n来源：${media.source_url}` : ""}${media.attribution ? ` · ${media.attribution}` : ""}`).join("\n\n");
     if ((node.state === "pending" && !node.text && !children || node.state === "error") && node.type !== "rail_item") text = `${node.label || translateUi("内容", "Content")}（${node.state === "error" ? "生成失败" : "尚未完成"}）`;
     if (node.type === "icon") text = iconText(node.icon, node.alt || node.label);
@@ -60,7 +61,7 @@ export function documentMarkdown(snapshot: UISnapshot): string {
     } else if (node.type !== "heading" && node.type !== "rail_item") text = iconText(node.icon, text);
     return [text, children, node.caption].filter(Boolean).join("\n\n");
   }
-  if (snapshot.component !== "document") return visual(snapshot) + "\n";
+  if (snapshot.component !== "document") return visual(snapshot, snapshot.component) + "\n";
   return [`# ${iconText(snapshot.props.icon, snapshot.props.title)}`, snapshot.props.description,
     ...blocks.filter(node => !node.parent_id).map(render),
     snapshot.props.data_kind === "example" ? translateUi("示例数据", "Example data") : "", snapshot.props.source_note, snapshot.props.time_range,

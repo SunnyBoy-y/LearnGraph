@@ -30,6 +30,17 @@
   box-shadow: none;
 }
 .message-component.stream-ui.stream-ui--document { font-size: var(--reading-font-size, 16px); }
+.is-assistant [data-message-content] .answer-flow .stream-ui__linear :is(ol, li) {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.is-assistant [data-message-content] .answer-flow .stream-ui[data-presentation="editorial"] {
+  margin-block: 0;
+}
+.is-assistant [data-message-content] .answer-flow .rich-doc__card .rich-doc__node > :is(h2,h3,h4,h5,h6,p) {
+  margin-block: 0;
+}
 .message-component.stream-ui:not([data-presentation="canvas"]) {
   background: transparent;
   border: 0;
@@ -146,15 +157,22 @@
   .stream-ui__node:focus-visible rect { outline: 2px solid var(--ring); outline-offset: 3px; }
   .stream-ui__detail { padding: 12px 0 0; border-top: 1px solid var(--border); margin-top: 12px; }
   .stream-ui__detail p, .stream-ui__flow-detail p { margin: 4px 0; color: var(--muted-foreground); white-space: pre-wrap; }
-  .stream-ui__linear ol { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 0; list-style: none; margin: 0; padding: 0; }
-  .stream-ui__linear li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
-  .stream-ui__linear button { border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; font-size: 14px; color: var(--foreground); background: var(--background); cursor: pointer; transition: background-color var(--motion-control) var(--ease-micro), border-color var(--motion-control) var(--ease-micro), color var(--motion-control) var(--ease-micro); }
+  .stream-ui__linear { container-type: inline-size; padding-block: 4px; }
+  .stream-ui__linear ol { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; list-style: none; margin: 0; padding: 0; }
+  .stream-ui__linear li { display: flex; align-items: center; gap: 10px; margin: 0; padding: 0; min-width: 0; max-width: 100%; }
+  .stream-ui__linear button { border: 0; padding: 6px 4px; border-radius: 4px; font-size: 15px; line-height: 1.5; font-weight: 550; color: var(--foreground); cursor: pointer; text-align: start; overflow-wrap: anywhere; }
+  .stream-ui__linear button:hover { background: var(--muted); }
   .stream-ui__linear button[aria-pressed="true"] {
     color: var(--genui-accent);
-    border-color: var(--genui-accent);
     background: color-mix(in oklab, var(--genui-accent) 6%, var(--background));
   }
-  .stream-ui__flow-arrow { color: var(--muted-foreground); margin-left: 8px; }
+  .stream-ui__flow-arrow { flex: none; color: var(--muted-foreground); }
+  @container (max-width: 430px) {
+    .stream-ui__linear ol { gap: 3px; }
+    .stream-ui__linear li { gap: 3px; }
+    .stream-ui__linear button { padding: 6px 2px; font-size: 14px; }
+    .stream-ui__flow-arrow { width: 15px; }
+  }
   .stream-ui__linear small { color: var(--muted-foreground); font-size: 12px; }
   .stream-ui__flow-detail { margin-top: 12px; padding: 8px 0 0; border-top: 1px solid var(--border); font-size: 14px; }
   .stream-ui__table-scroll { inline-size: 100%; min-inline-size: 0; overflow-x: auto; margin: 0; }

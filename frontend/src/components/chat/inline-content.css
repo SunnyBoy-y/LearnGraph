@@ -12,6 +12,16 @@
 }
 .inline-content--inline .unified-artifact-card__svg-img { border-radius: 12px; }
 
+/* SVG actions share the diagram's own rail, never the preceding paragraph. */
+.inline-content--inline[data-artifact-type="svg"] > .inline-content__stage {
+  padding-block-start: 32px;
+}
+.inline-content--inline[data-artifact-type="svg"] > .inline-content__stage > .inline-content__actions--floating {
+  inset-block: 0 auto;
+  flex-wrap: nowrap;
+}
+.inline-content--inline[data-artifact-type="svg"] .inline-content__primary > span { display: none; }
+
 .inline-content__actions {
   display: flex;
   flex-wrap: wrap;

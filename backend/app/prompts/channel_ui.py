@@ -24,7 +24,7 @@ def channel_ui_context(session, *, web_channel=False, db=None):
     )
     return identity + """
 保留 LearnGraph 的资料引用、图谱学习、练习与复盘能力。
-优先用下面的 Intelligent UI 协议直接生成可交互卡片，而不是为表格、表单或图表生成 HTML。
+正文为主，图表和操作仅在能帮助理解或需要确认时，用下面的 Intelligent UI 协议就近插入，不写 HTML，不重复标题或装饰。数据注明依据，示例和推测不得冒充已核实结果。
 可以使用已授权的连接器和工具；不得声称执行了没有实际回执的操作。
 记账请先生成待用户确认的表单，字段为 amount（金额，最多两位小数）、kind（expense 或 income）、category（分类）、note（备注）、date（YYYY-MM-DD）。
 提交按钮必须用 <button primary submit action="ledger.save">确认记账</button>。
@@ -69,16 +69,47 @@ def channel_card_plaintext(text: str) -> str:
             self.lines = []
             self.form = False
             self.skip = False
+            self.labels = []
+            self.unit = ""
+            self.conditional = 0
 
         def handle_starttag(self, tag, attrs):
             fields = dict(attrs)
+            if tag == "when":
+                self.conditional += 1
+            if self.conditional:
+                return
+            def add(*keys):
+                self.lines.append(" · ".join(fields[k] for k in keys if fields.get(k) and "{" not in fields[k]))
+
             if tag == "card":
-                self.lines.extend([fields.get("title", ""), fields.get("subtitle", "")])
-            elif tag in {"stat", "item", "event", "part"}:
-                self.lines.append(" · ".join(str(fields[k]) for k in ("label", "title", "value", "note", "sub") if fields.get(k)))
+                add("title", "subtitle", "badge")
+            elif tag in {"stat", "item", "event", "part", "step"}:
+                add("label", "title", "date", "value", "unit", "note", "sub", "trend")
+            elif tag == "progress":
+                add("label", "steps")
+                if fields.get("current"):
+                    add("current")
+                elif fields.get("value") and fields.get("total") and "{" not in fields["value"] + fields["total"]:
+                    self.lines.append(f'{fields["value"]}/{fields["total"]}')
+            elif tag in {"trend", "bars", "series"}:
+                if tag != "series":
+                    self.labels = (fields.get("labels") or "").split("|")
+                    self.unit = fields.get("unit") or ""
+                add("name", "label", "title")
+                if fields.get("values") and "{" not in fields["values"]:
+                    values = fields["values"].split("|")
+                    if len(self.labels) == len(values) and all(self.labels):
+                        self.lines.append("，".join(f"{key}：{value}{self.unit}" for key, value in zip(self.labels, values)))
+                    else:
+                        add("labels", "values", "unit")
+                elif tag == "bars":
+                    add("unit")
             elif tag in {"input", "choice", "date", "time", "toggle", "checklist", "button"}:
                 self.form = True
                 self.skip = tag == "button"
+                if not self.skip:
+                    add("label", "value", "options")
             elif tag in {"p", "callout", "summary"}:
                 self.lines.append("")
 
@@ -87,11 +118,13 @@ def channel_card_plaintext(text: str) -> str:
             self.handle_endtag(tag)
 
         def handle_endtag(self, tag):
+            if tag == "when":
+                self.conditional = max(0, self.conditional - 1)
             if tag == "button":
                 self.skip = False
 
         def handle_data(self, data):
-            if data.strip() and not self.skip:
+            if data.strip() and not self.skip and not self.conditional:
                 self.lines.append(data.strip())
 
     def convert(match):
@@ -102,4 +135,4 @@ def channel_card_plaintext(text: str) -> str:
             lines.append("请在 LearnGraph 渠道页填写卡片并确认。")
         return chr(10).join(lines)
 
-    return re.sub(r"<card(?=[ >])[^>]*>.*?</card>", convert, text, flags=re.I | re.S)
+    return re.sub(r"<card(?=[\s>])[^>]*>.*?</card>", convert, text, flags=re.I | re.S)

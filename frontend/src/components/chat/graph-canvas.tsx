@@ -12,8 +12,9 @@ type Background = keyof typeof backgrounds;
 type Bounds = { x: number; y: number; width: number; height: number };
 const clampZoom = (value: number) => Math.max(.2, Math.min(4, value));
 
-export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false }: {
+export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false, setCustomized }: {
   snapshot: UISnapshot; selected: string | null; onSelect: (id: string | null) => void; expanded?: boolean;
+  setCustomized: (customized: boolean) => void;
 }) {
   useUiLocale();
   const [query, setQuery] = useStreamUIState("query", "");
@@ -22,7 +23,6 @@ export function GraphCanvas({ snapshot: s, selected, onSelect, expanded = false 
   const [positions, setPositions] = useStreamUIState<Record<string, Point>>("positions", {});
   const [background, setBackground] = useStreamUIState<Background | null>("background", null);
   const [layoutChoice, setLayoutChoice] = useStreamUIState<"flow" | "mindmap" | null>("graph_layout", null);
-  const [, setCustomized] = useStreamUIState<boolean>("canvas_customized", false);
   const mode = layoutChoice ?? s.props.graph_layout ?? "flow";
   const [frozenBounds, setFrozenBounds] = useState<Bounds | null>(null);
   const container = useRef<HTMLDivElement>(null);

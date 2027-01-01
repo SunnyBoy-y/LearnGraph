@@ -1,0 +1,41 @@
+.diagram-inputs {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 12px auto 4px;
+  max-width: 38rem;
+  font-size: 14px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.diagram-inputs__fields { display: grid; min-width: 0; flex: 1; gap: 10px; }
+.diagram-input, .diagram-input__slider, .diagram-input__steps {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; min-height: 32px; min-width: 0;
+}
+.diagram-input__slider { flex: 1 1 12rem; }
+.diagram-input__steps { gap: 4px; }
+.diagram-input input { accent-color: var(--primary); }
+.diagram-input__slider input[type='range'] {
+  --track-color: light-dark(#0d8177, #54c7b6);
+  flex: 1; min-width: 64px; height: 28px; cursor: pointer; appearance: none;
+  background: linear-gradient(to right, var(--track-color) var(--progress), var(--border) var(--progress)) center / 100% 4px no-repeat;
+}
+.diagram-input__slider input[type='range']::-webkit-slider-runnable-track { background: none; height: 16px; }
+.diagram-input__slider input[type='range']::-webkit-slider-thumb {
+  appearance: none; margin: 0; width: 16px; height: 16px; background: var(--track-color); border: 2px solid var(--background); border-radius: 50%; box-shadow: 0 0 0 1px var(--track-color);
+}
+.diagram-input__slider input[type='range']::-moz-range-thumb { background: var(--track-color); border: 2px solid var(--background); }
+.diagram-input__slider span { min-width: 4.25em; }
+.diagram-input select, .diagram-input input[type='number'] {
+  max-width: 100%; background: var(--background); border: 1px solid var(--border); border-radius: 5px; padding: 3px 6px;
+}
+.diagram-input input[type='number'] { width: 7em; }
+.diagram-input output, .diagram-inputs small { color: var(--muted-foreground); }
+.diagram-input output strong { color: var(--foreground); font-weight: 600; }
+.diagram-inputs button {
+  display: grid; flex: none; place-items: center; width: 32px; height: 32px; color: var(--muted-foreground); border-radius: 5px; cursor: pointer;
+}
+.diagram-inputs button svg { width: 16px; height: 16px; }
+.diagram-inputs button:hover:not(:disabled) { background: var(--muted); color: var(--foreground); }
+.diagram-inputs button:disabled { opacity: .45; cursor: default; }

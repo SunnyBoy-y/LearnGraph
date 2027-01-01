@@ -6,6 +6,7 @@ import type {
   ReactNode,
 } from "react";
 import {
+  ArrowRight,
   Sparkles,
 } from "lucide-react";
 import type { TrustedComponentAction } from "./trusted-component-renderer";
@@ -41,6 +42,7 @@ import {
 import { GraphCanvas } from "./graph-canvas";
 import { AnswerIcon } from "./answer-icon";
 import { presentation } from "@/genui/presentation-simplifier";
+import { dataOriginLabel } from "@/genui/data-origin";
 import { ChartLegend, ChartTheme, ChartTooltip, VisualizationFrame } from "./visualization-frame";
 import type { ContentAction } from "./inline-content";
 import { ImageBlock, type ImageFollowUp } from "./image-block";
@@ -393,9 +395,17 @@ function GraphView({ snapshot: rawSnapshot, onExplain, expanded }: ViewProps) {
     null,
   );
   const selectedNode = s.nodes.find((node) => node.id === selected);
+  const [customized, setCustomized] = useStreamUIState("canvas_customized", false);
+  const chain = !expanded && !customized && presentation(s).chain;
   return (
     <>
-      <GraphCanvas snapshot={s} selected={selected} onSelect={setSelected} expanded={expanded} />
+      {chain ? <div className="stream-ui__linear">
+        <ol aria-label={s.props.title}>{chain.map((node, index) => <li key={node.id}>
+          {index > 0 && <ArrowRight className="stream-ui__flow-arrow" size={18} aria-hidden="true" />}
+          <button type="button" aria-pressed={node.id === selected}
+            onClick={() => setSelected(node.id === selected ? null : node.id)}>{node.label}</button>
+        </li>)}</ol>
+      </div> : <GraphCanvas snapshot={s} selected={selected} onSelect={setSelected} expanded={expanded} setCustomized={setCustomized} />}
       {selectedNode && (
         <aside className="stream-ui__detail">
           <strong>{selectedNode.label}</strong>
@@ -411,14 +421,13 @@ function GraphView({ snapshot: rawSnapshot, onExplain, expanded }: ViewProps) {
               )
               .join("；")}
           </p>
-          <Button
+          {onExplain && <Button
             size="sm"
             type="button"
-            disabled={!onExplain}
-            onClick={() => onExplain?.(selectedNode.id)}
+            onClick={() => onExplain(selectedNode.id)}
           >
             <Sparkles aria-hidden="true" />{translateUi("让 AI 解释此节点", "Ask AI to explain this node")}
-          </Button>
+          </Button>}
         </aside>
       )}
     </>
@@ -732,7 +741,8 @@ function ValidatedUI({
   const isGraph = snapshot.component === "graph";
   const [toolsOpen, setToolsOpen] = useStreamUIState("tools_open", false);
   const toolLabel = snapshot.component === "chart" && snapshot.props.interaction !== "static" ? translateUi("探索图表", "Explore chart") : snapshot.component === "table" && presentation(snapshot).tableExplore ? translateUi("筛选和排序", "Filter & sort") : "";
-  const caption = isGraph ? "" : [snapshot.props.data_kind === "example" ? translateUi("示例数据", "Example data") : "", snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ");
+  const origin = dataOriginLabel(snapshot.props.data_kind, snapshot.component);
+  const caption = [origin, snapshot.props.source_note, snapshot.component !== "chart" ? snapshot.props.time_range : ""].filter(Boolean).join(" · ");
 
   const canExplain =
     interactive &&
@@ -809,7 +819,7 @@ function ValidatedUI({
     <section
       className={isDocument ? `message-component stream-ui stream-ui--document${embedded ? " stream-ui--embedded" : ""}` : isInlineMedia ? "stream-ui stream-ui--image" : "stream-ui stream-ui--visualization"}
       data-ui-component={snapshot.component}
-      data-presentation={isGraph ? "canvas" : presentation(snapshot).form}
+      data-presentation={presentation(snapshot).form}
       data-density={snapshot.props.density}
       data-width={snapshot.props.width}
       aria-label={boundTitle || snapshot.props.title}

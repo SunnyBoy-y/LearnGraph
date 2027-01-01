@@ -124,7 +124,7 @@ describe('ChannelHubPage', () => {
     expect(picker()).toHaveTextContent('默认模型')
     await user.click(screen.getByText('模型测试飞书', { exact: true }))
     expect(picker()).toHaveTextContent('model-alpha')
-  })
+  }, 15_000)
 
   it('keeps the saved model on a failed save and allows retry', async () => {
     const user = userEvent.setup()

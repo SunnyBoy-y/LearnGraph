@@ -249,7 +249,7 @@ export const uiSnapshotSchema = z
         width: z.enum(["reading", "full"]).default("reading"),
         toc: z.boolean().default(false),
         data_ref: z.object({part_id: id, path: z.array(z.union([sourceKey, z.number().int().min(0).max(10000)])).max(6).default([]), label_key: sourceKey.nullish(), id_key: sourceKey.nullish(), value_keys: z.record(id, sourceKey).refine(value => Object.keys(value).length <= 12).default({})}).strict().nullish(),
-        data_kind: z.enum(["provided", "example"]).default("provided"),
+        data_kind: z.enum(["provided", "example", "unverified"]).default("unverified"),
         time_range: z.string().max(120).default(""),
         interaction: z.enum(["auto", "static", "explore"]).optional(),
         background: z.enum(["auto", "paper", "warm", "cool", "dark"]).optional(),

@@ -73,6 +73,16 @@ def test_express_dsl_streams_incremental_patches_and_completes():
         assert "量子纠缠概览" not in prose
 
 
+def test_inline_photo_guide_compiles_without_a_tool_call():
+    from app.services.rich_response import INLINE_GUIDE
+    _, _, snapshots = compile_inline(INLINE_GUIDE)
+    assert len(snapshots) == 2
+    chart, photos = snapshots.values()
+    assert chart["blocks"][0]["visual"]["props"]["data_kind"] == "example"
+    image = photos["blocks"][0]
+    assert (image["type"], image["query"], image["image_layout"], image["max_images"]) == ("image_block", "杭州 西湖", "gallery", 3)
+
+
 def test_express_dsl_auto_detects_without_express_keyword():
     dsl = "\n".join([
         ":::ui auto_doc",

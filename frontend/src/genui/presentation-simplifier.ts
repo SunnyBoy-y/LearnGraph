@@ -2,8 +2,11 @@ import { parseUISnapshot, type DocumentNode, type UISnapshot } from "@/lib/strea
 
 /** Pure view policy. Persisted snapshots, revisions and action targets are untouched. */
 export function presentation(s: UISnapshot) {
-  const streamingIncomplete = s.component === "graph" && s.state === "streaming" && s.edges.length === 0;
-  const chain = s.props.graph_layout === "mindmap" || s.props.interaction === "explore" || streamingIncomplete ? null : linearChain(s);
+  const compact = s.component === "graph" && s.state === "completed" && s.nodes.length >= 2
+    && s.props.graph_layout !== "mindmap" && s.props.interaction !== "explore"
+    && (!s.props.background || s.props.background === "auto")
+    && !s.edges.some(edge => edge.label) && !s.nodes.some(node => node.group);
+  const chain = compact ? linearChain(s) : null;
   return {
     form: s.component === "graph" && !chain ? "canvas" : s.component === "chart" || (s.component === "table" && s.rows.length > 8) ? "data" : "editorial",
     tableExplore: s.props.interaction === "explore" || (s.props.interaction !== "static" && s.rows.length > 8),

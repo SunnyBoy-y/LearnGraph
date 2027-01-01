@@ -43,6 +43,17 @@ describe("inline graph and expanded workspace", () => {
     expect(screen.queryByLabelText("图谱缩放")).toBeNull();
   });
 
+  it("preserves an expanded user's canvas settings when leaving a compact chain", async () => {
+    const {container} = render(<StreamUI data={{...updated, props:{title:"架构图", background:"auto"}}} partId="compact-customized" />);
+    expect(container.querySelector(".stream-ui__linear")).toBeInTheDocument();
+    await open();
+    fireEvent.change(screen.getByLabelText("图谱缩放"), {target:{value:"2"}});
+    fireEvent.keyDown(window, {key:"Escape"});
+    expect(screen.queryByLabelText("图谱缩放")).toBeNull();
+    expect(container.querySelector("[data-graph-camera]")?.getAttribute("transform")).toContain("scale(2)");
+    expect(container.querySelector(".stream-ui__linear")).toBeNull();
+  });
+
   it("falls back to the in-page workspace if native fullscreen is refused", async () => {
     const { container } = render(<StreamUI data={updated} partId="graph-fullscreen-denied" />);
     const workspace = container.querySelector(".visualization-frame__workspace");

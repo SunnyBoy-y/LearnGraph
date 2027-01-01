@@ -67,7 +67,7 @@ export function ContentActions({ title, actions = [], more = [], inline = false,
     <div className={cn("inline-content__actions", inline && "inline-content__actions--floating")} role="group" aria-label={`${title} 操作`} data-visible={keepVisible || open ? "true" : undefined}>
       {actions.map((action) => {
         const button = (
-          <Button className="inline-content__primary" data-expand-trigger={action.id === "fullscreen" ? "" : undefined} aria-label={action.ariaLabel ?? action.label} disabled={action.disabled} onClick={action.onSelect} size="xs" type="button" variant="ghost">
+          <Button className="inline-content__primary" data-expand-trigger={action.id === "fullscreen" ? "" : undefined} aria-label={action.ariaLabel ?? action.label} title={action.label} disabled={action.disabled} onClick={action.onSelect} size="xs" type="button" variant="ghost">
             {action.icon}<span>{action.label}</span>{action.children && <ChevronDown className="size-3" aria-hidden="true" />}
           </Button>
         );

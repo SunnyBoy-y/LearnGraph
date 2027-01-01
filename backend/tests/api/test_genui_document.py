@@ -81,6 +81,40 @@ def document_context(client, register_user, auth_headers):
         yield db, workspace, sid, message.id, version.id, tool.id
 
 
+def test_read_chart_resolves_one_current_conversation_and_preserves_missing_values(document_context):
+    from app.domain.models import Message, MessagePartRecord
+    from app.services.agent_handlers.canvas import _read_chart
+
+    db, workspace, sid, mid, vid, _ = document_context
+    visual = {"props": {"title": "趋势", "data_kind": "example", "columns": [{"key": "v", "label": "数值"}]},
+              "rows": [{"label": "甲", "values": {"v": 6}}, {"label": "乙", "values": {}}]}
+    doc = {"component": "document", "state": "completed", "blocks": [
+        {"id": key, "type": "chart", "visual": visual} for key in ("one", "two")]}
+    saved = []
+    for i, (kind, data) in enumerate([("chart", {"chart_id": "saved", "data_verified": True}),
+                                     ("ui", {**visual, "component": "chart", "state": "completed"}), ("ui", doc)], 2):
+        part = MessagePartRecord(workspace_id=workspace, message_version_id=vid, ordinal=i,
+                                 part_type=kind, status="completed", data=data)
+        db.add(part)
+        saved.append(part)
+    db.flush()
+    assert not _read_chart(db, workspace, sid, "saved", "")["data_verified"]
+    for item, node in [(saved[1], ""), (saved[2], "two")]:
+        result = _read_chart(db, workspace, sid, item.id, node)
+        assert result["series"] == [{"name": "数值", "values": [6, None]}]
+        assert result["data_kind"] == "example" and not result["data_verified"]
+    with pytest.raises(AppError) as error:
+        _read_chart(db, workspace, sid, saved[2].id, "")
+    assert error.value.code == "chart_node_required"
+    for w, s in [(workspace, "other"), ("other", sid)]:
+        with pytest.raises(AppError):
+            _read_chart(db, w, s, "saved", "")
+    db.get(Message, mid).version = 2
+    db.flush()
+    with pytest.raises(AppError):
+        _read_chart(db, workspace, sid, saved[1].id, "")
+
+
 def chart_command():
     return {"op": "mount", "block_id": "growth", "component": "chart", "props": {
         "title": "用户增长", "columns": [{"key": "v", "label": "用户"}],

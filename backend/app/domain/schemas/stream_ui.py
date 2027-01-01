@@ -164,7 +164,7 @@ class Props(StrictModel):
     graph_layout: Literal["flow", "mindmap"] = "flow"
     data_ref: DataReference | None = None
     # Example data must remain visibly identified after replay and export.
-    data_kind: Literal["provided", "example"] = "provided"
+    data_kind: Literal["provided", "example", "unverified"] = "unverified"
     time_range: Annotated[str, Field(max_length=120)] = ""
     # ImageBlock props (only used by component="image_block")
     image_layout: ImageBlockLayout | None = None

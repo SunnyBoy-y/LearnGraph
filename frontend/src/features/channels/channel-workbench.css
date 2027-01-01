@@ -579,8 +579,18 @@ button:hover .channel-platform-avatar img {
   --siu-text3: var(--muted-foreground);
   --siu-line: var(--border);
   --siu-accent: var(--channel-accent);
-  --siu-r-card: 18px;
+  --siu-r-card: 8px;
   margin: 14px 0;
+}
+.channel-intelligent-ui .hc:not(:has(input, select, textarea, .hc-form, .hc-actions, .hc-result, [role="switch"], [role="checkbox"], [role="radio"])) {
+  --siu-surface: transparent;
+  --siu-card-width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  margin-block: var(--chat-space-flow, 12px);
 }
 .channel-ledger-stats {
   display: grid;

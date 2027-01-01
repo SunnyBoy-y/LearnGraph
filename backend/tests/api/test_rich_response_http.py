@@ -41,11 +41,9 @@ class RichProvider:
     def stream_chat(self, messages, **kwargs):
         self.last_messages = messages
         instructions = "\n".join(message.content or "" for message in messages if message.role == "system")
-        # Agent tools and text declarations must not advertise two publication
-        # lanes at once: a real model duplicated a chart as an empty document.
-        assert (":::ui" in instructions) is not self.agent
+        assert ":::ui" in instructions and "image_block#lake" in instructions
         if self.agent:
-            assert "ui_stream" in instructions
+            assert "ui_stream" in instructions and "同一内容只发布一次" in instructions
         if self.agent and messages[-1].role != "tool":
             yield ProviderStreamEvent("text_delta", content="先解释有限和无限。")
             yield ProviderStreamEvent("tool_calls", tool_calls=[{"id": "ui1", "type": "function", "function": {
@@ -109,7 +107,7 @@ def test_refined_answer_requires_svg_in_prompt_without_generating_a_fallback(
     send(f"{base}/{mid}/retry", {"require_stream_svg": False}, False)
 
 
-@pytest.mark.parametrize("mode", ["fast", "legacy", "agent"])
+@pytest.mark.parametrize("mode", ["fast", "legacy", "agent", "agent_inline"])
 def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_headers, monkeypatch, mode):
     from app.api.routers import chat as router
     provider = RichProvider(mode)
@@ -130,7 +128,7 @@ def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_hea
         assert len({event["part_id"] for event in ui}) == 1
         assert all(event["payload"]["part"]["data"]["component"] == "document" for event in ui)
         return events
-    events = send(f"/api/v1/sessions/{sid}/messages/stream", {"content": "解释芝诺悖论", "agent_mode": mode == "agent"})
+    events = send(f"/api/v1/sessions/{sid}/messages/stream", {"content": "解释芝诺悖论", "agent_mode": mode.startswith("agent")})
     items = client.get(f"/api/v1/sessions/{sid}/messages", headers=headers).json()["items"]
     history = next(item for item in items if item["id"] == events[-1]["message_id"])
     assert ":::ui" not in history["content"] and "[[artifact:" not in history["content"]
@@ -148,7 +146,7 @@ def test_same_durable_renderer_lane_in_all_modes(client, register_user, auth_hea
     # Regeneration uses the same protocol and creates a fresh message version.
     send(f"/api/v1/sessions/{sid}/messages/{history['id']}/retry", {})
     if mode != "legacy":
-        send(f"/api/v1/sessions/{sid}/messages/stream", {"content": "刚才为什么没有图片？", "agent_mode": mode == "agent"})
+        send(f"/api/v1/sessions/{sid}/messages/stream", {"content": "刚才为什么没有图片？", "agent_mode": mode.startswith("agent")})
         notes = [message.content for message in provider.last_messages if message.role == "user" and message.context_kind == "image_state"]
         assert len(notes) == 1
         assert '"reason": "disabled"' in notes[0]
@@ -177,6 +175,7 @@ def test_native_svg_streams_nodes_in_place_and_retries(
                 '{"id":"group","tag":"g"}\n\n'
                 '{"id":"box","parent_id":"group","tag":"rect","attrs":{"width":90,"height":30}}\n'
                 '{"id":"label","parent_id":"group","tag":"text","attrs":{"y":20},"text":"开始"}\n'
+                '{"control":{"kind":"toggle","name":"show","label":"显示","value":1,"bind":[{"target":"box","attr":"visible","expr":"show"}]}}\n'
                 f'{closing}图后说明。'
             )
 
@@ -204,8 +203,8 @@ def test_native_svg_streams_nodes_in_place_and_retries(
         events = [json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:")]
         assert events[-1]["type"] == "message.completed", response.text[-5000:]
         ops = [event["payload"] for event in events if event.get("payload", {}).get("svg_operation")]
-        assert [event["svg_operation"] for event in ops] == ["svg.start", "svg.node", "svg.node", "svg.node", "svg.end"]
-        assert [len(event["part"]["data"]["nodes"]) for event in ops] == [0, 1, 2, 3, 3]
+        assert [event["svg_operation"] for event in ops] == ["svg.start", "svg.node", "svg.node", "svg.node", "svg.control", "svg.end"]
+        assert [len(event["part"]["data"]["nodes"]) for event in ops] == [0, 1, 2, 3, 3, 3]
         assert len({event["part"]["id"] for event in ops}) == 1
         assert ops[-1]["part"]["data"]["state"] == state
         assert not any(
@@ -222,6 +221,8 @@ def test_native_svg_streams_nodes_in_place_and_retries(
     assert [part["type"] for part in parts] == ["text", "svg", "text"]
     assert [part["content"].strip() for part in parts] == ["图前说明。", "流程图", "图后说明。"]
     assert parts[1]["id"] == svg_id and parts[1]["data"]["nodes"][-1]["parent_id"] == "group"
+    assert parts[1]["data"]["controls"][0]["bind"][0]["expr"] == ["show"]
+    assert "control" not in parts[1]["data"]["svg_markup"]
     assert "svg flow" not in message["content"] and "[[artifact:" not in message["content"]
     replay = client.get(f"/api/v1/sessions/{sid}/messages/{mid}/events", headers=headers)
     assert replay.status_code == 200 and "svg.node" in replay.text and svg_id in replay.text
