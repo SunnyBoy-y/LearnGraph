@@ -16,6 +16,7 @@ import sqlite3
 import sys
 import time
 import uuid
+import zlib
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
@@ -40,6 +41,46 @@ class LayoutError(RuntimeError):
     pass
 
 
+class _CopyMismatch(LayoutError):
+    """A checkpoint or copied value disagrees with the locked source."""
+
+
+def _verification_reads(db):
+    # Map only existing bytes on 64-bit hosts. SQLite can cap or decline the
+    # mapping. Verification scans do not need a second heap copy of each page.
+    if sys.maxsize > 2**32 and not db.in_transaction:
+        pages = db.execute('PRAGMA page_count').fetchone()[0]
+        size = pages * db.execute('PRAGMA page_size').fetchone()[0]
+        if size:
+            db.execute(f'PRAGMA mmap_size={size}')
+
+
+@contextmanager
+def _publication_guard(path):
+    # SQLite connections must close before replacing a file on Windows. Take
+    # the OS lock *before* the final digest, including for rollback journals.
+    if os.name == 'nt':
+        import _winapi
+        import msvcrt
+        # FILE_SHARE_DELETE only: permit our rename, refuse existing/new readers
+        # and writers. No SQLite handle is opened on this path while guarded.
+        handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, 4, 0, _winapi.OPEN_EXISTING, 0, 0)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        with os.fdopen(fd, 'rb') as stream:
+            yield stream
+    else:
+        import fcntl
+        with path.open('r+b') as stream:
+            # Cover SQLite's pending, reserved and shared lock bytes. A WAL
+            # participant also holds a shared lock on the database file.
+            fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)
+            yield stream
+
+
 def _regular(path):
     if path.is_symlink() or path.resolve() != path or (path.exists() and not path.is_file()):
         raise LayoutError(f'Unsafe SQLite file: {path.name}')
@@ -61,8 +102,10 @@ def _space(root, need=0):
         raise OSError(errno.ENOSPC, f'SQLite migration paused; need {RESERVE + need} bytes, free {free}')
 
 
-def _hash(path, progress=None):
-    with path.open('rb') as handle:
+def _hash(path, progress=None, *, stream=None):
+    with ExitStack() as stack:
+        handle = stream if stream is not None else stack.enter_context(path.open('rb'))
+        handle.seek(0)
         digest = hashlib.sha256()
         while chunk := handle.read(4 * 1024**2):
             digest.update(chunk)
@@ -105,13 +148,17 @@ def _lease(root):
         yield
 
 
-def _verify(db, progress=None):
+def _verify(db, progress=None, *, foreign_keys=True, full=False):
+    check = 'integrity_check' if full else 'quick_check'
+    if progress and full:
+        _verification_reads(db)
     if progress:
-        db.set_progress_handler(lambda: progress('quick-check') or 0, 250000)
+        db.set_progress_handler(lambda: progress(check.replace('_', '-')) or 0, 250000)
     try:
-        if db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+        result = db.execute(f'PRAGMA {check}(1)').fetchone()
+        if result != ('ok',):
             raise LayoutError('SQLite integrity check failed')
-        if db.execute('PRAGMA foreign_key_check').fetchone():
+        if foreign_keys and db.execute('PRAGMA foreign_key_check').fetchone():
             raise LayoutError('SQLite foreign key check failed')
     finally:
         if progress:
@@ -202,7 +249,7 @@ def _claim(root, state, name):
     _record(root, state)
 
 
-def _target(root, state, slot, tables, indexes):
+def _target(root, state, slot, tables, indexes, progress):
     generation = state['generation']
     name = CATALOG if slot is None else FILES[slot]
     path = root / name
@@ -215,11 +262,16 @@ def _target(root, state, slot, tables, indexes):
                     raise LayoutError('Mismatched staged catalogue')
             else:
                 verify_shard(db, generation, slot)
-            _verify(db) if slot is not None else db.execute('SELECT 1 FROM _lg_copy_progress LIMIT 1')
+            # Check all staged b-trees before trusting their checkpoints. The
+            # catalogue can have dangling foreign keys until later tables copy.
+            _verify(db, progress, foreign_keys=slot is not None, full=True)
+            if db.execute(f'SELECT 1 FROM {CHECKPOINT} WHERE typeof(position)<>\'integer\' '
+                          "OR typeof(rows)<>'integer' OR rows<=0 LIMIT 1").fetchone():
+                raise _CopyMismatch('Invalid migration checkpoint')
             return db
         except (sqlite3.Error, RuntimeError) as exc:
             db.close()
-            if (isinstance(exc, sqlite3.Error) and getattr(exc, 'sqlite_errorcode', None) not in
+            if (isinstance(exc, sqlite3.Error) and getattr(exc, 'sqlite_errorcode', 0) & 255 not in
                     {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR}):
                 raise
             if isinstance(exc, RuntimeError) and not isinstance(exc, LayoutError):
@@ -306,49 +358,82 @@ def _copy_table(source, target, shards, name, without, progress):
 def _compare(source, target, shards, name, without, progress):
     columns, fields = routed_columns(source, name)
     indexes = [columns.index(c) + 1 for c in fields]
-    actual = _rows(target, name, columns, without, None)
+    with closing(_rows(target, name, columns, without, None)) as actual:
+        _compare_rows(source, actual, shards, name, columns, indexes, without, progress)
+
+
+def _compare_rows(source, actual, shards, name, columns, indexes, without, progress):
     count = 0
     for rows in _batches(_rows(source, name, columns, without, None)):
         for expected in rows:
             raw = actual.fetchone()
             if raw is None:
-                raise LayoutError(f'Missing migrated row in {name}')
+                raise _CopyMismatch(f'Missing migrated row in {name}')
             row = list(raw)
             for offset in indexes:
                 key = row[offset]
                 if key is not None:
                     if not is_ref(key) or not 0 <= key[len(MAGIC)] < len(shards):
-                        raise LayoutError(f'Invalid migrated reference in {name}')
+                        raise _CopyMismatch(f'Invalid migrated reference in {name}')
                     slot = key[len(MAGIC)]
                     value = shards[slot].execute('SELECT value FROM objects WHERE key=?', (key,)).fetchone()
                     if not value:
-                        raise LayoutError(f'Invalid migrated content in {name}')
-                    row[offset] = unpack(key, value[0])
+                        raise _CopyMismatch(f'Invalid migrated content in {name}')
+                    try:
+                        row[offset] = unpack(key, value[0])
+                    except (ValueError, zlib.error) as exc:
+                        raise _CopyMismatch(f'Invalid migrated payload in {name}') from exc
             if tuple(row) != expected:
-                raise LayoutError(f'Migrated contents differ in {name}')
+                raise _CopyMismatch(f'Migrated contents differ in {name}')
             count += 1
         progress('verify:' + name, count)
     if actual.fetchone() is not None:
-        raise LayoutError(f'Extra migrated rows in {name}')
+        raise _CopyMismatch(f'Extra migrated rows in {name}')
 
 
-def _verify_references(db, store, progress=None):
+def _verify_references(db, store, progress=None, source=None):
     for name in FIELDS:
-        _, fields = routed_columns(db, name)
+        columns, fields = routed_columns(db, name)
+        prior_columns, original = routed_columns(source, name) if source is not None else ([], [])
+        if not set(original).issubset(fields):
+            raise _CopyMismatch(f'Missing migrated columns in {name}')
         if not fields:
             continue
+        identity = [c for c in ('id', 'workspace_id', 'session_id', 'message_id', 'message_version_id')
+                    if c in prior_columns and c in columns]
         projection = ','.join(f'x.{q(field)}' for field in fields)
+        projection += ''.join(f',x.{q(c)}' for c in identity)
         if name in CHAT:
             projection += ',x.workspace_id,' + session_sql(name, 'x.')
-        for count, row in enumerate(db.execute(f'SELECT {projection} FROM {q(name)} x'), 1):
+        expected = _rows(source, name, original + identity, False, None) if original else iter(())
+        prior = next(expected, None)
+        offsets = [fields.index(c) + 1 for c in original]
+        for count, row in enumerate(db.execute(f'SELECT x.rowid,{projection} FROM {q(name)} x ORDER BY x.rowid'), 1):
             slot = shard_number(*row[-2:]) if name in CHAT else 4
-            for key in row[:len(fields)]:
+            for key in row[1:len(fields) + 1]:
                 if key is not None:
                     if not is_ref(key) or key[len(MAGIC)] != slot:
                         raise LayoutError(f'Invalid or misrouted payload in {name}')
-                    store.read(key)
+                    try:
+                        store.read(key)
+                    except RuntimeError as exc:
+                        if str(exc) != 'Missing SQLite payload':
+                            raise
+                        raise _CopyMismatch('Missing SQLite payload') from exc
+            # A valid key in the right shard can still belong to another row.
+            # Only compare columns present before additive schema preparation.
+            if prior and prior[0] == row[0]:
+                start = len(fields) + 1
+                if row[start:start + len(identity)] != prior[len(original) + 1:]:
+                    raise _CopyMismatch(f'Payload owner changed in {name}')
+                for i, value in zip(offsets, prior[1:]):
+                    if row[i] != (None if value is None else key_for(slot, value)):
+                        raise _CopyMismatch(f'Payload binding changed in {name}')
+                prior = next(expected, None)
             if progress and count % MAX_BATCH == 0:
                 progress('check:' + name, count)
+        if prior:
+            raise _CopyMismatch(f'Missing migrated row in {name}')
 
 
 def _copy(source, root, state, progress):
@@ -356,7 +441,7 @@ def _copy(source, root, state, progress):
     generation = state['generation']
     with ExitStack() as stack:
         def open_target(index):
-            db = stack.enter_context(closing(_target(root, state, index, tables, indexes)))
+            db = stack.enter_context(closing(_target(root, state, index, tables, indexes, progress)))
             db.execute('PRAGMA synchronous=FULL')
             db.execute('PRAGMA cache_size=-8192')
             return db
@@ -364,12 +449,16 @@ def _copy(source, root, state, progress):
         target = open_target(None)
         shards = [open_target(index) for index in range(len(FILES))]
         for name, (_, without) in tables.items():
-            _copy_table(source, target, shards, name, without, progress)
+            try:
+                _copy_table(source, target, shards, name, without, progress)
+            except sqlite3.DatabaseError as exc:
+                exc.add_note(f'SQLite layout copy failed in {name}; the original database has not been replaced')
+                raise
         for name, (_, without) in tables.items():
             _compare(source, target, shards, name, without, progress)
-        _verify(target, progress)
+        _verify(target, progress, full=True)
         for shard in shards:
-            _verify(shard, progress)
+            _verify(shard, progress, full=True)
         with target:
             target.execute('BEGIN')
             if source.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone():
@@ -450,21 +539,45 @@ def _legacy(path, index):
     return _regular(path.with_name(f'{path.name}.live-v1-{index}.sqlite'))
 
 
+def _tail_digest(db):
+    digest = hashlib.sha256()
+    for row in db.execute('SELECT * FROM live_text ORDER BY workspace,session,message,version'):
+        for value in (*row[:6], str(row[6]), row[7]):
+            raw = value.encode() if isinstance(value, str) else value
+            digest.update(len(raw).to_bytes(8, 'big'))
+            digest.update(raw)
+    return digest.hexdigest()
+
+
 def _import_tails(path, root, state):
     # A killed pre-layout backend can have acknowledged deltas outside its
     # main WAL. Carry that exact frame, including its anchor, to its owner.
-    hashes = {}
+    hashes, frames = {}, {}
     for index in range(4):
         legacy = _legacy(path, index)
         if not legacy.exists():
+            if str(index) in state.get('tails', {}) or str(index) in state.get('frames', {}):
+                with closing(_open(root / FILES[index])) as dst:
+                    if _tail_digest(dst) != state.get('frames', {}).get(str(index)):
+                        raise LayoutError('Legacy checkpoint missing and staged copy is not verified')
+                    frames[str(index)] = state['frames'][str(index)]
             continue
-        with closing(_open(legacy)) as src, closing(_open(root / FILES[index])) as dst:
+        # POSIX releases all process locks on an inode when any raw fd for it
+        # closes. Keep the hash reader open until SQLite releases its writer.
+        with legacy.open('rb') as stream, closing(_open(legacy)) as src, closing(_open(root / FILES[index])) as dst:
             if src.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
                 raise LayoutError('Legacy checkpoint file is busy')
             src.execute('BEGIN IMMEDIATE')
             src.execute('PRAGMA query_only=ON')
             _verify(src)
-            if src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() != [('live_text',)]:
+            tables = src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            if not tables and not src.execute('SELECT 1 FROM sqlite_master').fetchone():
+                # A crash before the first CREATE TABLE cannot have acknowledged frames.
+                if str(index) in state.get('frames', {}):
+                    raise LayoutError('A previously imported checkpoint was truncated')
+                hashes[str(index)] = _hash(legacy, stream=stream)
+                continue
+            if tables != [('live_text',)]:
                 raise LayoutError('Unknown legacy checkpoint file')
             with dst:
                 dst.execute('DELETE FROM live_text')
@@ -477,10 +590,12 @@ def _import_tails(path, root, state):
                                    or e['sequence'] != seq for seq, e in enumerate(events, row[6] - len(events) + 1))):
                         raise LayoutError('Invalid legacy checkpoint sequence')
                     dst.execute('INSERT INTO live_text VALUES(?,?,?,?,?,?,?,?)', row)
-            if src.execute('SELECT count(*) FROM live_text').fetchone() != dst.execute('SELECT count(*) FROM live_text').fetchone():
+            frames[str(index)] = _tail_digest(src)
+            if frames[str(index)] != _tail_digest(dst):
                 raise LayoutError('Checkpoint transfer incomplete')
-            hashes[str(index)] = _hash(legacy)
+            hashes[str(index)] = _hash(legacy, stream=stream)
     state['tails'] = hashes
+    state['frames'] = frames
 
 
 def _clean_tails(path, state):
@@ -490,15 +605,43 @@ def _clean_tails(path, state):
         file = _legacy(path, index)
         if not file.exists():
             continue
-        if any(Path(str(file) + s).exists() for s in SUFFIXES[1:]) or _hash(file) != digest:
-            raise LayoutError('A legacy checkpoint changed; not reclaiming it')
-        file.unlink()
+        expected = state.get('frames', {}).get(str(index))
+        with closing(_open(file)) as src:
+            if src.execute("SELECT 1 FROM sqlite_master WHERE name='live_text'").fetchone():
+                if not expected or _tail_digest(src) != expected:
+                    raise LayoutError('Cannot verify the original live checkpoint')
+                with closing(_open(folder(path) / FILES[index])) as dst:
+                    verify_shard(dst, state['generation'], index)
+                    if _tail_digest(dst) != expected:
+                        # Streams can be consumed after startup. Retain the old
+                        # file unless each frame is still present or committed.
+                        with closing(_open(path, 'ro')) as db:
+                            for row in src.execute('SELECT * FROM live_text'):
+                                saved = dst.execute('SELECT * FROM live_text WHERE workspace=? AND session=? '
+                                                    'AND message=? AND version=?', row[:4]).fetchone()
+                                if saved != row and not _tail_committed(db, row):
+                                    raise LayoutError('Live checkpoint not accounted for; retaining original')
+        with _publication_guard(file) as stream:
+            if any(Path(str(file) + s).exists() for s in SUFFIXES[1:]) or _hash(file, stream=stream) != digest:
+                raise LayoutError('A legacy checkpoint changed; not reclaiming it')
+            file.unlink()
 
 
-def _discard(root, state):
+def _tail_committed(db, row):
+    tables = [name for name in ('message_stream_events', 'message_stream_events_archive')
+              if db.execute('SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=?', (name,)).fetchone()]
+    return all(any(db.execute(f'SELECT 1 FROM {q(table)} WHERE workspace_id=? AND session_id=? '
+                              'AND message_id=? AND message_version_id=? AND id=? AND sequence=?',
+                              (*row[:4], event['id'], event['sequence'])).fetchone() for table in tables)
+               for event in json.loads(row[7])[1])
+
+
+def _discard(path, root, state):
     if (root / ORIGINAL).exists() or state['phase'] not in ('copy', 'prepare', 'switch', 'discard'):
         raise LayoutError('Cannot discard a published or interrupted cutover')
     _check_outputs(root, state)
+    if any(not _legacy(path, int(i)).exists() for i in state.get('frames', {})):
+        raise LayoutError('Refusing to discard the only copy of a legacy checkpoint')
     _record(root, {**state, 'phase': 'discard'})
     for name in state['files']:
         _remove(root, name)
@@ -507,44 +650,89 @@ def _discard(root, state):
     _sync(root)
 
 
+def _prepared_intact(path, root, state, source, progress):
+    name = CATALOG
+    try:
+        for name in state['files']:
+            if not (root / name).is_file():
+                raise LayoutError('Incomplete prepared SQLite output')
+            with closing(_open(root / name)) as db:
+                _verify(db, progress, full=True)
+        name = 'payload references'
+        with closing(_open(root / CATALOG)) as db, closing(PayloadStore(path, state['generation'], True)) as store:
+            _verification_reads(db)
+            for i in range(len(FILES)):
+                _verification_reads(store.open(i))
+            _verify_references(db, store, progress, source)
+        return True
+    except (sqlite3.Error, LayoutError, ValueError, zlib.error) as exc:
+        if isinstance(exc, sqlite3.Error) and getattr(exc, 'sqlite_errorcode', 0) & 255 not in (
+                sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
+        print(f"[sqlite-layout] {state['phase']} rejected {name}: {type(exc).__name__}; rebuilding staged files",
+              file=sys.stderr, flush=True)
+        return False
+
+
 def _activate(path, root, state, progress):
     _check_outputs(root, state)
     staged = root / CATALOG
-    old = root / ORIGINAL
     current = inspect_layout(staged)
     if not current or current[0] != state['generation']:
         raise LayoutError('Invalid pending SQLite catalogue')
     with closing(_open(staged)) as db:
-        _verify(db, progress)
+        _verify(db, progress, full=True)
     with closing(_open(staged)) as db:
         if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
             raise LayoutError('Staging catalogue checkpoint is busy')
     if any(Path(str(staged) + s).exists() for s in SUFFIXES[1:]):
         raise LayoutError('Staging catalogue still has active sidecars')
-    with closing(PayloadStore(path, current[0], True)) as store:
+    with closing(PayloadStore(path, current[0], True)) as store, ExitStack() as readers:
         for index in range(len(FILES)):
-            _verify(store.open(index), progress)
+            _verify(store.open(index), progress, full=True)
         # Schema preparation can populate new fields after the source comparison.
         # Check the actual catalogue being published, even without an interruption.
         with closing(_open(staged)) as db:
-            _verify_references(db, store, progress)
-    for index in range(4):
-        legacy = _legacy(path, index)
-        if (any(Path(str(legacy) + s).exists() for s in SUFFIXES[1:]) or
-                (_hash(legacy, progress) if legacy.exists() else None) != state.get('tails', {}).get(str(index))):
-            raise LayoutError('Legacy checkpoint changed during migration; close older hosts and restart migration')
+            source = readers.enter_context(closing(_open(path))) if state['source'] else None
+            if source is not None:
+                _verification_reads(source)
+            _verification_reads(db)
+            _verify_references(db, store, progress, source)
+        for i, expected in state.get('frames', {}).items():
+            if _tail_digest(store.open(int(i))) != expected:
+                raise LayoutError('Staged live checkpoint changed before cutover')
+    with ExitStack() as guards:
+        for index in range(4):
+            legacy = _legacy(path, index)
+            stream = guards.enter_context(_publication_guard(legacy)) if legacy.exists() else None
+            if (any(Path(str(legacy) + s).exists() for s in SUFFIXES[1:]) or
+                    (_hash(legacy, progress, stream=stream) if stream else None) != state.get('tails', {}).get(str(index))):
+                raise LayoutError('Legacy checkpoint changed during migration; close older hosts and restart migration')
+        handle = guards.enter_context(_publication_guard(path)) if path.exists() else None
+        _publish(path, root, state, progress, handle)
+    _sync(path.parent)
+    _sync(root)
+    progress('published')
+    _record(root, {**state, 'phase': 'active'})
+
+
+def _publish(path, root, state, progress, handle):
+    staged, old = root / CATALOG, root / ORIGINAL
     if path.exists():
-        if old.exists() or _hash(path, progress) != state['source']:
+        if (not handle or old.exists() or not os.path.samestat(os.fstat(handle.fileno()), path.stat())
+                or _hash(path, progress, stream=handle) != state['source']):
             raise LayoutError('SQLite source changed before cutover')
         verified = path.stat()
         for suffix in SUFFIXES[1:]:
             if Path(str(path) + suffix).exists():
                 raise LayoutError('Close other SQLite connections before cutover')
-        # Preserve the same file, not a second copy. Atomic replace publishes
-        # the prepared catalogue without a missing-file window on local NTFS,
-        # APFS and ext4. Removable drives may not support hard links.
+        # Windows cannot replace an open destination. Use the journaled rename
+        # path there, with the same recovery as a drive without hard links.
         try:
-            old.hardlink_to(path)
+            if os.name == 'nt':
+                path.rename(old)
+            else:
+                old.hardlink_to(path)
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EACCES, errno.EINVAL, errno.ENOSYS) and getattr(exc, 'winerror', None) not in (1, 50):
                 raise
@@ -559,11 +747,10 @@ def _activate(path, root, state, progress):
             raise LayoutError('SQLite source changed during cutover; refusing replacement')
     elif state['source'] and (not old.is_file() or _hash(old, progress) != state['source']):
         raise LayoutError('Cannot identify rollback source')
-    staged.replace(path)
-    _sync(path.parent)
-    _sync(root)
-    progress('published')
-    _record(root, {**state, 'phase': 'active'})
+    if os.name == 'nt':
+        staged.rename(path)  # fail if another process recreated the destination
+    else:
+        staged.replace(path)
 
 
 def convert(path, prepare, *, reset=False, discard=False, notify=None):
@@ -609,18 +796,42 @@ def convert(path, prepare, *, reset=False, discard=False, notify=None):
             if path.exists():
                 # Reserve the writer without modifying business data. A final
                 # checkpoint includes committed frames from a killed old host.
+                # Open the hash reader first, so it closes after SQLite: an
+                # independent open/close during the transaction drops POSIX locks.
+                stream = stack.enter_context(path.open('rb'))
                 source = stack.enter_context(closing(_open(path)))
                 if source.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
                     raise LayoutError('Another SQLite participant is active')
+                _verification_reads(source)
                 source.execute('BEGIN IMMEDIATE')
                 source.execute('PRAGMA query_only=ON')
                 _verify(source, None if discard or reset else progress)
-                digest = _hash(path, None if discard or reset else progress)
+                digest = _hash(path, None if discard or reset else progress, stream=stream)
                 size = (source.execute('PRAGMA page_count').fetchone()[0] - source.execute(
                     'PRAGMA freelist_count').fetchone()[0]) * source.execute('PRAGMA page_size').fetchone()[0]
             if state and (reset or discard or state['phase'] == 'discard' or state['source'] != digest):
-                _discard(root, state)
+                _discard(path, root, state)
                 state = None
+            staged = root / CATALOG
+            if state and state['phase'] == 'copy':
+                try:
+                    prepared = inspect_layout(staged)
+                except sqlite3.DatabaseError as exc:
+                    if getattr(exc, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                        raise
+                    prepared = None
+                if prepared:
+                    if prepared[0] != state['generation']:
+                        raise LayoutError('Mismatched staged catalogue')
+                    state.update(phase='prepare')
+                    _record(root, state)
+            if state and state['phase'] in ('prepare', 'switch'):
+                # A crash can leave a prepared, unpublished output damaged.
+                # Rebuild only owned outputs while the verified source is held;
+                # never reset a published catalogue or an unrelated generation.
+                if not _prepared_intact(path, root, state, source, progress):
+                    _discard(path, root, state)
+                    state = None
             if discard:
                 _regular(root / 'progress').unlink(missing_ok=True)
                 return None
@@ -634,25 +845,26 @@ def convert(path, prepare, *, reset=False, discard=False, notify=None):
                 _record(root, state)
             used = sum(p.stat().st_size for name in state['files'] if (p := _regular(root / name)).exists())
             _space(root, max(0, int(size * 1.1) - used) if state['phase'] == 'copy' else 0)
-            staged = root / CATALOG
-            if state['phase'] == 'switch' and any(
-                    (file.exists() and _hash(file, progress) != state.get('tails', {}).get(str(i)))
-                    or any(Path(str(file) + s).exists() for s in SUFFIXES[1:])
-                    for i in range(4) for file in [_legacy(path, i)]):
+            if state['phase'] == 'switch':
                 _import_tails(path, root, state)
                 _record(root, state)
             if state['phase'] == 'copy':
+                if source is None:
+                    source = stack.enter_context(closing(sqlite3.connect(':memory:')))
+                resuming = bool(state.get('owned'))
                 try:
-                    prepared = inspect_layout(staged)
-                except sqlite3.DatabaseError as exc:
-                    if getattr(exc, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                    _copy(source, root, state, progress)
+                except (_CopyMismatch, sqlite3.IntegrityError) as exc:
+                    if not resuming:
                         raise
-                    prepared = None
-                if prepared and prepared[0] != state['generation']:
-                    raise LayoutError('Mismatched staged catalogue')
-                if not prepared:
-                    if source is None:
-                        source = stack.enter_context(closing(sqlite3.connect(':memory:')))
+                    # A valid b-tree does not prove that its checkpoint still
+                    # describes its rows. Retry once from the locked source.
+                    print(f'[sqlite-layout] rebuilding inconsistent copy: {exc}', file=sys.stderr, flush=True)
+                    _discard(path, root, state)
+                    _space(root, int(size * 1.1))
+                    state = dict(version=VERSION, generation=uuid.uuid4().hex, files=[CATALOG, *FILES],
+                                 phase='copy', source=digest, source_bytes=size)
+                    _record(root, state)
                     _copy(source, root, state, progress)
                 state.update(phase='prepare')
                 _record(root, state)
@@ -667,7 +879,7 @@ def convert(path, prepare, *, reset=False, discard=False, notify=None):
                 _import_tails(path, root, state)
                 with closing(_open(staged)) as db:
                     install_triggers(db)
-                    _verify(db, progress)
+                    _verify(db, progress, full=True)
                     if db.execute('PRAGMA journal_mode=WAL').fetchone() != ('wal',):
                         raise LayoutError('SQLite catalogue requires local WAL support')
                 state.update(phase='switch')
@@ -705,9 +917,9 @@ def ready(path, *, days=7, now=None, healthy=True):
             if _hash(old) != state['source'] or any(Path(str(old) + s).exists() for s in SUFFIXES[1:]):
                 raise LayoutError('Rollback source changed; not reclaiming')
             with closing(_open(path, 'ro')) as db, closing(PayloadStore(path, current[0], True)) as store:
-                _verify(db)
+                _verify(db, full=True)
                 for i in range(len(FILES)):
-                    _verify(store.open(i))
+                    _verify(store.open(i), full=True)
                 _verify_references(db, store)
             _remove(root, ORIGINAL)
         _record(root, {**state, 'phase': 'clean'})

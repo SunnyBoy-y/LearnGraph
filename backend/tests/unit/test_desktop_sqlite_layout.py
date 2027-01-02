@@ -190,6 +190,105 @@ def test_target_corruption_and_cleanup(legacy):
     check(legacy)
 
 
+def _damage_history_index(path):
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('DROP INDEX history')
+        db.execute("CREATE INDEX history ON messages(session_id,id||'damaged')")
+        db.execute('PRAGMA writable_schema=ON')
+        db.execute("UPDATE sqlite_master SET sql='CREATE INDEX history ON messages(session_id,id)' WHERE name='history'")
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('PRAGMA quick_check(1)').fetchone() == ('ok',)
+        assert db.execute('PRAGMA integrity_check(1)').fetchone() != ('ok',)
+
+
+@pytest.mark.parametrize('damage', ['data', 'checkpoint', 'index'])
+def test_catalogue_corruption_is_rebuilt(legacy, damage):
+    before = layout._hash(legacy)
+    _interrupt(legacy, 'messages')
+    root = folder(legacy)
+    staged = root / layout.CATALOG
+    with closing(sqlite3.connect(staged)) as db, db:
+        # Keep the staging identity and progress readable, but damage a data
+        # b-tree. Merely selecting the checkpoints cannot detect this.
+        if damage == 'data':
+            db.execute('PRAGMA writable_schema=ON')
+            db.execute("UPDATE sqlite_master SET rootpage=(SELECT rootpage FROM sqlite_master WHERE name='opaque') WHERE name='messages'")
+        elif damage == 'checkpoint':
+            db.execute(f'DROP TABLE {layout.CHECKPOINT}')
+    if damage == 'index':
+        _damage_history_index(staged)
+    with closing(sqlite3.connect(staged)) as db:
+        assert db.execute('SELECT generation FROM _lg_copy_identity').fetchone()
+        if damage == 'data':
+            assert layout._checkpoint(db, 'messages')[1] == 512
+            assert db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',)
+    events = []
+    layout.convert(legacy, _prepare, notify=lambda n, c: events.append((n, c)))
+    assert ('messages', 512) in events
+    assert (FILES[0], 512) not in events
+    assert layout._hash(root / layout.ORIGINAL) == before
+    check(legacy)
+
+
+@pytest.mark.parametrize('phase', ['prepare', 'switch'])
+@pytest.mark.parametrize('damage', ['index', 'missing-shard', 'missing-object'])
+def test_prepared_corruption_restarts_automatically_without_touching_source(legacy, phase, damage):
+    before = layout._hash(legacy)
+    if phase == 'prepare':
+        def interrupted(*_):
+            raise KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt):
+            layout.convert(legacy, interrupted)
+    else:
+        _interrupt(legacy, 'switch')
+    root = folder(legacy)
+    generation = layout._state(root)['generation']
+    if damage == 'index':
+        _damage_history_index(root / layout.CATALOG)
+    elif damage == 'missing-shard':
+        (root / FILES[1]).unlink()
+    else:
+        slot = shard_number('w', 's1')
+        with closing(sqlite3.connect(root / FILES[slot])) as db, db:
+            db.execute('DELETE FROM objects WHERE key=?', (key_for(slot, '1:' + 'X' * 90),))
+    assert layout._hash(legacy) == before
+    layout.convert(legacy, _prepare)
+    assert layout.inspect_layout(legacy)[0] != generation
+    assert layout._hash(root / layout.ORIGINAL) == before
+    check(legacy)
+
+
+def test_corrupt_index_never_reclaims_rollback_source(legacy):
+    before = layout._hash(legacy)
+    layout.convert(legacy, _prepare)
+    layout.ready(legacy, now=1)
+    _damage_history_index(legacy)
+    with pytest.raises(layout.LayoutError, match='integrity check failed'):
+        layout.ready(legacy, days=0, now=2)
+    assert layout._hash(folder(legacy) / layout.ORIGINAL) == before
+
+
+def test_partial_catalogue_foreign_keys_do_not_reset_progress(legacy):
+    with closing(sqlite3.connect(legacy)) as db, db:
+        db.executescript('''
+            CREATE TABLE children(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parents(id));
+            CREATE TABLE parents(id INTEGER PRIMARY KEY);
+            INSERT INTO parents VALUES(1);
+            INSERT INTO children VALUES(2,1);
+        ''')
+    _interrupt(legacy, 'children')
+    with closing(sqlite3.connect(folder(legacy) / layout.CATALOG)) as db:
+        assert db.execute('PRAGMA quick_check(1)').fetchone() == ('ok',)
+        assert db.execute('PRAGMA foreign_key_check').fetchone() is not None
+    events = []
+    layout.convert(legacy, _prepare, notify=lambda n, c: events.append((n, c)))
+    assert ('children', 1) not in events
+    with closing(sqlite3.connect(legacy)) as db:
+        assert db.execute('SELECT * FROM children').fetchall() == [(2, 1)]
+        assert db.execute('SELECT * FROM parents').fetchall() == [(1,)]
+    check(legacy)
+
+
 def test_writer_and_migration_lease_exclusion(legacy):
     with layout._lease(folder(legacy)), pytest.raises(BlockingIOError):
         layout.convert(legacy, _prepare)
@@ -198,6 +297,49 @@ def test_writer_and_migration_lease_exclusion(legacy):
         with pytest.raises((sqlite3.OperationalError, layout.LayoutError)):
             layout.convert(legacy, _prepare)
     assert layout.inspect_layout(legacy) is None
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process-wide inode lock semantics')
+@pytest.mark.parametrize('participant', ['source', 'legacy-tail'])
+def test_hashing_never_releases_another_participants_writer_lock(legacy, monkeypatch, participant):
+    with closing(sqlite3.connect(legacy)) as db:
+        assert db.execute('PRAGMA journal_mode=DELETE').fetchone() == ('delete',)
+    locked = legacy
+    if participant == 'legacy-tail':
+        locked = layout._legacy(legacy, shard_number('w', 's1'))
+        event = dict(id='b', workspace_id='w', session_id='s1', message_id='1', message_version_id='v', sequence=2)
+        with closing(sqlite3.connect(locked)) as db, db:
+            db.execute(LIVE_TABLE)
+            db.execute('INSERT INTO live_text VALUES(?,?,?,?,?,?,?,?)',
+                       ('w', 's1', '1', 'v', 'a', 'b', 2, json.dumps(['hi', [event]]).encode()))
+    original_hash = layout._hash
+    before = original_hash(legacy)
+    checked = False
+
+    def verify(path, *args, **kwargs):
+        nonlocal checked
+        digest = original_hash(path, *args, **kwargs)
+        if path == locked and not checked:
+            checked = True
+            script = '''
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1], timeout=0) as db:
+    try:
+        db.execute('BEGIN IMMEDIATE')
+    except sqlite3.OperationalError as exc:
+        sys.exit(75 if exc.sqlite_errorcode & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) else 1)
+    db.rollback()
+'''
+            writer = subprocess.run([sys.executable, '-B', '-c', script, str(locked)],
+                                    timeout=10, capture_output=True)
+            assert writer.returncode == 75, writer.stderr.decode(errors='replace')
+        return digest
+
+    monkeypatch.setattr(layout, '_hash', verify)
+    layout.convert(legacy, _prepare)
+    assert checked
+    assert original_hash(folder(legacy) / layout.ORIGINAL) == before
+    check(legacy)
 
 
 def test_current_layout_read_write_snapshot_and_rollback(legacy, tmp_path):
@@ -464,6 +606,10 @@ def test_structurally_valid_shard_with_missing_object_never_loses_source(legacy,
         if at == 'resume-switch':
             _interrupt(legacy, 'switch')
             damage()
+            layout.convert(legacy, _prepare)
+            assert layout._hash(folder(legacy) / layout.ORIGINAL) == before
+            check(legacy)
+            return
         with pytest.raises(RuntimeError, match='Missing SQLite payload'):
             layout.convert(legacy, _prepare, notify=before_switch if at == 'first-switch' else None)
         assert layout._hash(legacy) == before
