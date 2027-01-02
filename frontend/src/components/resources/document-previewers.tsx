@@ -38,6 +38,7 @@ import { useDocumentText } from "./use-document-text";
 import { CodeFileViewer } from "./code-file-viewer";
 import { bindPdfTextDrag } from "./pdf-text-selection";
 import { PdfPageCache, sizePdfLayers, type PdfLink, type RenderedPdfPage } from "./pdf-page-cache";
+import { usePdfRenderWindow } from "./use-pdf-render-window";
 import { PdfInkLayer } from "./pdf-ink-layer";
 import type { PdfInkController } from "./pdf-ink";
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
@@ -328,10 +329,13 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
     setPassword("");
 
     const rangeController = new AbortController();
-    void Promise.all([loadPdfjs(), source ? Promise.resolve(null) : readDocumentBytes(blob!)])
+    // PDF.js takes ownership of the buffer. read() returns a private copy,
+    // keeping the validated original intact for reopening and export.
+    const bytes = source ? (source.buffered ? source.read(0, source.size, rangeController.signal) : null) : readDocumentBytes(blob!);
+    void Promise.all([loadPdfjs(), bytes])
       .then(([pdfjs, data]) => {
         if (cancelled) return null;
-        if (source) {
+        if (source && !data) {
           const file = source;
           class RangeTransport extends pdfjs.PDFDataRangeTransport {
             constructor() { super(file.size, null, true); }
@@ -355,7 +359,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
           }
           loadingTask = pdfjs.getDocument({ range: new RangeTransport(), rangeChunkSize: PREVIEW_RANGE_BYTES, disableStream: true, disableAutoFetch: true });
         } else {
-          loadingTask = pdfjs.getDocument({ data: new Uint8Array(data!) });
+          loadingTask = pdfjs.getDocument({ data: data instanceof Uint8Array ? data : new Uint8Array(data!) });
         }
         loadingTask.onPassword = (submit: (password: string) => void, reason: number) => {
           if (!cancelled) {
@@ -415,6 +419,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   if (continuous) {
     return <>
       <ContinuousPdfPages key={pdf.loadingTask.docId} pdf={pdf} pageNumber={page} scale={scale} fitToWidth={fitToWidth}
+        localBytes={!source || !!source.buffered}
         onEffectiveScaleChange={onEffectiveScaleChange} theme={theme} highlightsByPage={highlightsByPage}
         jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} ink={ink} />
       {thumbnailHost && onThumbnailSelect ? createPortal(
@@ -484,7 +489,7 @@ const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }
   </button>;
 });
 
-function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection, ink }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection" | "ink"> & { pdf: PDFDocumentProxy }) {
+function ContinuousPdfPages({ pdf, localBytes, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection, ink }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection" | "ink"> & { pdf: PDFDocumentProxy; localBytes: boolean }) {
   useUiLocale();
   const surface = useRef<HTMLDivElement>(null);
   const [pageCache] = useState(() => new PdfPageCache());
@@ -570,13 +575,17 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
     if (!element) return;
     previous.current = { offsets, page: pageNumber, jump: jumpTo };
     lastInternalJump.current = internalJump;
-    element.scrollTop = viewportTop;
-    latestScrollTop.current = element.scrollTop;
+    // A browser scroll can land between render and the next scroll event.
+    // Never overwrite that newer position when a neighbor finishes painting.
+    if (requested || (viewportTop !== latestScrollTop.current && element.scrollTop === latestScrollTop.current)) {
+      element.scrollTop = viewportTop;
+      latestScrollTop.current = element.scrollTop;
+      setScrollTop(element.scrollTop);
+    }
     if (requested) {
       visiblePage.current = targetPage;
       if (linkedPage) onVisiblePageChange?.(targetPage);
     }
-    setScrollTop(element.scrollTop);
   }, [offsets, pageNumber, jumpTo, internalJump, onVisiblePageChange, viewportTop, requested, targetPage, linkedPage]);
   const followLink = useCallback((page: number) => setInternalJump({ page }), []);
   const onPageSize = useCallback((page: number, naturalHeight: number) => {
@@ -586,8 +595,11 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   useEffect(() => () => cancelAnimationFrame(scrollFrameRef.current), []);
   // Use the same anchored position for virtualization and the DOM scroll update.
   // Old scroll pixels with new page heights would unmount the page during zoom.
-  const first = Math.max(1, pageAt(viewportTop) - 1);
-  const last = Math.min(pdf.numPages, pageAt(viewportTop + height) + 1);
+  const backwards = useRef(false);
+  const first = pageAt(viewportTop);
+  const last = pageAt(viewportTop + height);
+  const ahead = localBytes && effectiveScale * (window.devicePixelRatio || 1) <= 2 ? 3 : 1;
+  const { pages, onReady } = usePdfRenderWindow(first, last, pdf.numPages, backwards.current, ahead);
   return (
     <div ref={surface} className="document-pdf-surface document-pdf-surface--continuous" data-theme={theme} data-tool={ink?.tool}
       onPointerDownCapture={event => {
@@ -617,6 +629,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
       onPointerCancel={event => { pan.current = undefined; delete event.currentTarget.dataset.panning; }}
       tabIndex={0} aria-label={translateUi("PDF 阅读区", "PDF reader")} onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
+        if (top !== latestScrollTop.current) backwards.current = top < latestScrollTop.current;
         latestScrollTop.current = top;
         const page = pageAt(top + Math.min(48, height / 4));
         if (page !== visiblePage.current) {
@@ -629,11 +642,10 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
         });
       }}>
       <div className="relative min-w-full" style={{ height: offsets[pdf.numPages] + Math.max(0, height - 48) }}>
-        {Array.from({ length: last - first + 1 }, (_, index) => {
-          const page = first + index;
+        {pages.map((page) => {
           return (
             <div key={page} className="absolute inset-x-0" style={{ top: offsets[page - 1] }}>
-              <PdfPage pdf={pdf} pageCache={pageCache} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} ink={ink} />
+              <PdfPage pdf={pdf} pageCache={pageCache} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onReady={onReady} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} ink={ink} />
             </div>
           );
         })}
@@ -642,8 +654,9 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   );
 }
 
-const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink, ink }: {
+const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink, onReady, ink }: {
   pdf: PDFDocumentProxy;
+  onReady?: (page: number) => () => void;
   pageCache?: PdfPageCache;
   pageNumber: number;
   scale: number;
@@ -661,8 +674,13 @@ const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highl
   const renderedPageRef = useRef<RenderedPdfPage | null>(null);
   const [pageError, setPageError] = useState("");
   const [rendered, setRendered] = useState(false);
+  const [painted, setPainted] = useState(false);
   const [links, setLinks] = useState<PdfLink[]>([]);
   const rendering = !rendered;
+
+  useEffect(() => {
+    if (rendered || pageError) return onReady?.(pageNumber);
+  }, [onReady, pageError, pageNumber, rendered]);
 
   // Move only PDF.js-owned layers between the viewport and the cache. React
   // recreates annotations, highlights and event handlers from current props.
@@ -682,6 +700,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highl
     }
     setPageError("");
     setRendered(Boolean(cached));
+    setPainted(Boolean(cached));
     setLinks(cached?.links ?? []);
     return () => {
       const complete = renderedPageRef.current;
@@ -842,7 +861,10 @@ const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highl
           textContentSource,
           viewport,
         });
-        await Promise.all([task.promise, textLayer.render(), annotationsPromise]);
+        const paint = task.promise.then(() => {
+          if (!cancelled && !samePageRescale) setPainted(true);
+        });
+        await Promise.all([paint, textLayer.render(), annotationsPromise]);
         if (cancelled) return;
         if (samePageRescale) {
           canvas.width = targetWidth;
@@ -905,7 +927,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highl
               if (page !== undefined) onFollowLink(page);
             }).catch(() => undefined)} />
         ))}
-        {rendering && !pageError ? (
+        {!painted && !pageError ? (
           <div className="document-pdf-loading" role="status">
             <LoaderCircle className="size-4 animate-spin" />
             <span>{translateUi("正在渲染第", "Rendering page ")} {pageNumber} {translateUi("页", " page")}</span>

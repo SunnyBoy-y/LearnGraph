@@ -4,6 +4,7 @@ param(
   [switch]$ReuseFrontend,
   [switch]$Portable,
   [ValidateSet('x64', 'x86')][string]$Architecture = 'x64',
+  [string]$HeifX86Prefix = '',
   [string]$FrontendDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -113,8 +114,14 @@ Push-Location $backend
 try {
     $req = Join-Path $PSScriptRoot ('build\requirements-' + [guid]::NewGuid().ToString('N') + '.txt')
     Run 'uv' @('export', '--quiet', '--frozen', '--no-dev', '--extra', 'feishu', '--extra', 'desktop-skills', '--no-emit-project', '--no-editable', '--output-file', $req)
-    Run 'uv' @('pip', 'install', '--python', (Join-Path $pythonRoot 'python.exe'),
-               '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
+    if ($Architecture -eq 'x86') {
+        . (Join-Path $PSScriptRoot 'windows\heif-x86.ps1')
+        if (!$HeifX86Prefix) { $HeifX86Prefix = New-HeifX86Prefix }
+        Install-X86Requirements -Python "$pythonRoot\python.exe" -Requirements $req -Prefix $HeifX86Prefix -Target "$pythonRoot\Lib\site-packages"
+    } else {
+        Run 'uv' @('pip', 'install', '--python', (Join-Path $pythonRoot 'python.exe'),
+                   '--target', (Join-Path $pythonRoot 'Lib\site-packages'), '--require-hashes', '-r', $req)
+    }
 } finally {
     Pop-Location
     if (Test-Path -LiteralPath $req) { Remove-Item -LiteralPath $req }
@@ -164,6 +171,7 @@ try {
 Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'compact_payload.py'), $hostRoot)
 Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', '-c', 'from lark_oapi.ws import Client')
 Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', $sqliteBuild, 'verify')
+Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'host\smoke_heif.py'))
 Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'host\smoke_payload.py'), $(if ($Architecture -eq 'x86') { '32' } else { '64' }))
 Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'host\smoke_skills.py'), $hostRoot)
 if (!$PayloadOnly) { Run (Join-Path $pythonRoot 'python.exe') @('-I', '-B', (Join-Path $PSScriptRoot 'verify_payload.py'), $stage, $Architecture) }

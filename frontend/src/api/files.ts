@@ -6,6 +6,7 @@ import {
   computeJitteredBackoffMs,
   networkQualityStore,
 } from "@/lib/network-quality";
+import { PDF_PREFIX_LIMIT } from "@/lib/byte-range";
 import { createUuid } from "@/lib/uuid";
 import { workspaceFilesPath } from "@/lib/session-files";
 import { authStore } from "./auth-store";
@@ -80,6 +81,10 @@ export function getFile(fileId: string, options: ApiRequestOptions = {}): Promis
 
 export function readFileRange(fileId: string, start: number, end: number, options: ApiRequestOptions = {}, officePreview = false) {
   return apiClient.getByteRange(`/files/${encodeURIComponent(fileId)}/${officePreview ? "preview.pdf" : "content"}`, start, end, options);
+}
+
+export function readPdfPrefix(fileId: string, signal: AbortSignal) {
+  return apiClient.getByteRange(`/files/${encodeURIComponent(fileId)}/content`, 0, PDF_PREFIX_LIMIT, { signal }, PDF_PREFIX_LIMIT);
 }
 
 export async function fileStreamUrl(

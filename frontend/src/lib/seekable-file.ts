@@ -1,6 +1,6 @@
-import { readFileRange } from "@/api/files";
+import { readFileRange, readPdfPrefix } from "@/api/files";
 import { readDocumentBytes } from "./document-text";
-import { readByteRange } from "./byte-range";
+import { PDF_PREFIX_LIMIT, readByteRange } from "./byte-range";
 
 export const PREVIEW_BUFFER_LIMIT = 16 * 1024 * 1024;
 export const PREVIEW_RANGE_BYTES = 256 * 1024;
@@ -10,6 +10,7 @@ const PREVIEW_CACHE_MAX_CHUNKS = 32; // Up to 8 MiB per opened remote file sourc
 
 export interface SeekableFile {
   size: number;
+  buffered?: boolean;
   read: (begin: number, end: number, signal?: AbortSignal) => Promise<Uint8Array>;
 }
 
@@ -44,27 +45,36 @@ export async function remoteFileSource(fileId: string, signal: AbortSignal, offi
 
 type RangeResult = { data: Uint8Array; size: number; etag?: string };
 type ChunkCache = Map<number, Uint8Array>;
-const recentPdfs = new Map<string, { etag: string; size: number; chunks: ChunkCache }>();
+const recentPdfs = new Map<string, { etag: string; size: number; chunks: ChunkCache; full?: Uint8Array }>();
 
-export async function remotePdfSource(fileId: string, signal: AbortSignal): Promise<SeekableFile> {
+export async function remotePdfSource(fileId: string, signal: AbortSignal, sizeHint?: number): Promise<SeekableFile> {
   const load = (begin: number, end: number, rangeSignal: AbortSignal) =>
     readFileRange(fileId, begin, end, { signal: rangeSignal });
   const previous = recentPdfs.get(fileId);
   // Always reauthorize against /content before reusing bytes, even on a tab
   // switch. Only a strong validator from the server can identify this version.
-  const initial = await load(0, previous ? 1 : PREVIEW_RANGE_BYTES, signal);
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  const small = sizeHint && sizeHint > 0 && sizeHint <= PDF_PREFIX_LIMIT && !connection?.saveData;
+  const initial = !previous && small ? await readPdfPrefix(fileId, signal)
+    : await load(0, previous ? 1 : PREVIEW_RANGE_BYTES, signal);
   signal.throwIfAborted();
   const { etag, size } = initial;
-  const chunks = previous && previous.etag === etag && previous.size === size
-    ? previous.chunks : new Map<number, Uint8Array>();
-  if (initial.data.length === Math.min(size, PREVIEW_RANGE_BYTES)) chunks.set(0, initial.data);
+  const match = previous && previous.etag === etag && previous.size === size ? previous : undefined;
+  const chunks = match?.chunks ?? new Map<number, Uint8Array>();
+  const full = match?.full ?? (initial.data.length === size ? initial.data : undefined);
+  // A stale size hint may have yielded a prefix of a much larger file.
+  if (!full && initial.data.length >= PREVIEW_RANGE_BYTES) {
+    for (let start = 0; start < initial.data.length; start += PREVIEW_RANGE_BYTES) {
+      chunks.set(start / PREVIEW_RANGE_BYTES, initial.data.slice(start, start + PREVIEW_RANGE_BYTES));
+    }
+  }
   recentPdfs.delete(fileId);
   if (etag && /^"[^"]+"$/.test(etag)) {
-    recentPdfs.set(fileId, { etag, size, chunks });
+    recentPdfs.set(fileId, { etag, size, chunks, full });
     // Keep at most two remote PDFs (16 MiB total) in this tab, never on disk.
     if (recentPdfs.size > 2) recentPdfs.delete(recentPdfs.keys().next().value!);
   }
-  return rangedSource(load, signal, initial, chunks);
+  return rangedSource(load, signal, full ? { ...initial, data: full } : initial, chunks);
 }
 
 /** URL-only pending attachments still use ranges, including disk-backed blob URLs. */
@@ -114,6 +124,7 @@ async function rangedSource(
   };
   return {
     size: initial.size,
+    buffered: initial.data.length === initial.size,
     async read(begin, end, requestSignal) {
       if (signal.aborted || requestSignal?.aborted) throw new DOMException("已取消文件读取", "AbortError");
       validateRead(begin, end, initial.size);

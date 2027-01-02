@@ -7,6 +7,7 @@ import { delimitedTextSeparator, filePreviewBlobKey, resolveFilePreviewKind } fr
 import { blobFileSource, PREVIEW_BUFFER_LIMIT, PREVIEW_RANGE_BYTES, remoteFileSource, remotePdfSource, urlFileSource, type SeekableFile } from "@/lib/seekable-file";
 import { Button } from "@/components/ui/button";
 import { FilePreviewCanvas, type FilePreviewCanvasProps } from "./file-preview";
+import { loadPdfjs } from "./document-previewers";
 
 export interface FilePreviewSource {
   fileId?: string;
@@ -79,7 +80,10 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
         }
         return { ...base, blob: new Blob(parts, { type: base.mimeType }), needsUpload: kind === "legacy-office" };
       }
-      if (kind === "pdf") return { ...base, source: await remotePdfSource(fileId, controller.signal) };
+      if (kind === "pdf") {
+        const [source] = await Promise.all([remotePdfSource(fileId, controller.signal, fileSize), loadPdfjs()]);
+        return { ...base, source };
+      }
       if (kind === "epub" || kind === "legacy-office") {
         return { filename: kind === "legacy-office" ? `${filename}.pdf` : filename, mimeType: kind === "legacy-office" ? "application/pdf" : base.mimeType, source: await remoteFileSource(fileId, controller.signal, kind === "legacy-office") };
       }

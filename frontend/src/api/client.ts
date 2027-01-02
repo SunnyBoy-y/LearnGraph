@@ -432,14 +432,14 @@ export class ApiClient {
   }
 
   /** Read a bounded range, refusing servers that silently return the entire file. */
-  async getByteRange(path: string, start: number, end: number, options: ApiRequestOptions = {}) {
+  async getByteRange(path: string, start: number, end: number, options: ApiRequestOptions = {}, maxBytes?: number) {
     const headers = new Headers(options.headers)
     headers.set('Range', `bytes=${start}-${end - 1}`)
     const response = await this.fetchResponse('GET', path, {
       ...options,
       headers,
     })
-    return readByteRange(response, start, end)
+    return readByteRange(response, start, end, maxBytes)
   }
 
   /**

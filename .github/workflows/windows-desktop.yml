@@ -132,13 +132,20 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           choco install nsis --version=3.13 -y --no-progress
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Build pinned Win32 HEIC decoder for the payload and isolated tests
+        if: matrix.arch == 'x86'
+        shell: pwsh
+        run: |
+          . ./desktop/windows/heif-x86.ps1
+          $prefix = New-HeifX86Prefix
+          "HEIF_X86_PREFIX=$prefix" >> $env:GITHUB_ENV
       - name: Build the native payload for the requested architecture
         if: ${{ !inputs.shell_diagnostics_only }}
         shell: pwsh
         env:
           TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          $stage = (& ./desktop/package-windows.ps1 -Architecture $env:TARGET_ARCH -ReuseFrontend | Select-Object -Last 1)
+          $stage = (& ./desktop/package-windows.ps1 -Architecture $env:TARGET_ARCH -HeifX86Prefix $env:HEIF_X86_PREFIX -ReuseFrontend | Select-Object -Last 1)
           if (!(Test-Path -LiteralPath "$stage/learngraph.exe")) { throw 'Payload build did not finish' }
           "DESKTOP_PAYLOAD=$stage" >> $env:GITHUB_ENV
           & "$stage/desktop-host/python/python.exe" -I -B desktop/verify_payload.py $stage $env:TARGET_ARCH
@@ -163,19 +170,19 @@ jobs:
           $exportExtras = @('--extra', 'test', '--extra', 'feishu', '--extra', 'desktop-skills')
           if ('${{ inputs.shell_diagnostics_only }}' -eq 'true') {
             $exportExtras = @('--extra', 'test')
-            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-            if (!$vs) { throw 'The x86 diagnostic environment requires the native C++ toolchain.' }
-            Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
-            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x86 -host_arch=x64' | Out-Host
           }
-          $python = if ('${{ inputs.shell_diagnostics_only }}' -eq 'true') { 'cpython-3.12.15-windows-x86-none' } else { "$env:DESKTOP_PAYLOAD/desktop-host/python/python.exe" }
-          uv venv desktop/build/ci-x86-env --python $python
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'The x86 test environment requires the native C++ toolchain.' }
+          Import-Module (Join-Path $vs 'Common7/Tools/Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x86 -host_arch=x64' | Out-Host
+          # A compacted payload has no Python headers or import libraries for a cold wheel build.
+          uv venv desktop/build/ci-x86-env --python cpython-3.12.15-windows-x86-none
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv export --project backend --quiet --frozen --no-dev @exportExtras --no-emit-project --no-editable --output-file desktop/build/ci-x86-requirements.txt
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          uv pip install --python desktop/build/ci-x86-env/Scripts/python.exe --require-hashes -r desktop/build/ci-x86-requirements.txt
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          . ./desktop/windows/heif-x86.ps1
+          Install-X86Requirements -Python ./desktop/build/ci-x86-env/Scripts/python.exe -Requirements desktop/build/ci-x86-requirements.txt -Prefix $env:HEIF_X86_PREFIX
           $env:PATH = $originalPath
           Push-Location backend
           try {

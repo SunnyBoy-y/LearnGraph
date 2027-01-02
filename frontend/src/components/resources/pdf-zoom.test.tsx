@@ -7,6 +7,7 @@ const pdf = vi.hoisted(() => ({
   defer: false,
   finish: [] as Array<() => void>,
   getDocument: vi.fn(),
+  renderPage: vi.fn(),
   cleanup: vi.fn(),
 }));
 
@@ -25,12 +26,13 @@ describe("continuous PDF zoom", () => {
   beforeEach(() => {
     pdf.defer = false;
     pdf.finish = [];
+    pdf.renderPage.mockClear();
     pdf.getDocument.mockReturnValue({
       destroy: async () => undefined,
       promise: Promise.resolve({
         loadingTask: { docId: 'zoom-fixture' },
         numPages: 30,
-        getPage: async () => ({
+        getPage: async (number: number) => ({
           getViewport: ({ scale }: { scale: number }) => ({
             width: 600 * scale, height: 820 * scale, scale,
             convertToViewportPoint: (x: number, y: number) => [x, y],
@@ -38,10 +40,13 @@ describe("continuous PDF zoom", () => {
           getAnnotations: async () => [{ id: "next-section", subtype: "Link", rect: [10, 10, 50, 30], dest: [24] }],
           streamTextContent: () => new ReadableStream({ start(controller) { controller.close(); } }),
           cleanup: pdf.cleanup,
-          render: () => ({
-            promise: pdf.defer ? new Promise<void>(resolve => pdf.finish.push(resolve)) : Promise.resolve(),
-            cancel() {},
-          }),
+          render: () => {
+            pdf.renderPage(number);
+            return {
+              promise: pdf.defer ? new Promise<void>(resolve => pdf.finish.push(resolve)) : Promise.resolve(),
+              cancel() {},
+            };
+          },
         }),
       }),
     });
@@ -59,6 +64,8 @@ describe("continuous PDF zoom", () => {
     const { rerender } = render(viewer(1));
     const page = await screen.findByLabelText("PDF 第 11 页");
     await within(page).findByRole("button", { name: "跳转到文内引用" });
+    // Let the sequential prefetch finish before asserting a completely warm return.
+    await within(await screen.findByLabelText("PDF 第 10 页")).findByRole("button");
     const canvas = page.querySelector("canvas");
     const text = page.querySelector(".document-pdf-text-layer");
     rerender(viewer(1, 25));
@@ -72,6 +79,34 @@ describe("continuous PDF zoom", () => {
     expect(within(restored).getByRole("button", { name: "跳转到文内引用" })).toBeInTheDocument();
     await act(async () => {});
     expect(pdf.finish).toHaveLength(0);
+    expect(pdf.renderPage.mock.calls.filter(([n]) => n === 11)).toHaveLength(1);
+  });
+
+  it("finishes the visible page before painting neighbors one at a time in scroll order", async () => {
+    pdf.defer = true;
+    render(viewer(1));
+    await waitFor(() => expect(pdf.finish).toHaveLength(1));
+    expect(pdf.renderPage.mock.calls).toEqual([[11]]);
+    for (const n of [12, 13, 14, 10]) {
+      await act(async () => pdf.finish.shift()!());
+      await waitFor(() => expect(pdf.finish).toHaveLength(1));
+      expect(pdf.renderPage).toHaveBeenLastCalledWith(n);
+    }
+    await act(async () => pdf.finish.shift()!());
+    fireEvent.scroll(screen.getByLabelText("PDF 阅读区"), { target: { scrollTop: 840 * 5 } });
+    await waitFor(() => expect(pdf.renderPage).toHaveBeenLastCalledWith(6));
+    await act(async () => pdf.finish.shift()!());
+    await waitFor(() => expect(pdf.renderPage).toHaveBeenLastCalledWith(5));
+  });
+
+  it("does not rewind a browser scroll that precedes the next scroll event", async () => {
+    const { rerender } = render(viewer(1));
+    const reader = await screen.findByLabelText("PDF 阅读区");
+    reader.scrollTop = 19 * 840;
+    rerender(<PdfDocumentViewer blob={blob} continuous pageNumber={11} scale={1} theme="paper" onVisiblePageChange={vi.fn()} />);
+    expect(reader.scrollTop).toBe(19 * 840);
+    fireEvent.scroll(reader);
+    expect(await screen.findByLabelText("PDF 第 20 页")).toBeInTheDocument();
   });
 
   it("resizes a cached page after zoom and does not reuse it in another document", async () => {

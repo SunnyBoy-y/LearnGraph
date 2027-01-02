@@ -1,5 +1,7 @@
+export const PDF_PREFIX_LIMIT = 4 * 1024 * 1024;
+
 /** Reject ignored or malformed ranges before buffering response content. */
-export async function readByteRange(response: Response, start: number, end: number) {
+export async function readByteRange(response: Response, start: number, end: number, maxBytes = 1024 * 1024) {
   if ([401,403,409,412,429,503,504].includes(response.status)) {
     await response.body?.cancel();
     if (response.status === 409 || response.status === 412) throw new Error("文件内容已变化，请刷新预览。");
@@ -11,7 +13,8 @@ export async function readByteRange(response: Response, start: number, end: numb
   const total = Number(match?.[3]);
   const expected = Number(match?.[2]) - start + 1;
   if (response.status !== 206 || !match || Number(match[1]) !== start ||
-      !Number.isSafeInteger(total) || total <= 0 || expected <= 0 || expected > 1024 * 1024 ||
+      !Number.isSafeInteger(total) || total <= 0 || expected <= 0 || !Number.isSafeInteger(maxBytes) ||
+      expected > Math.min(maxBytes, PDF_PREFIX_LIMIT) ||
       Number(match[2]) !== Math.min(end, total) - 1) {
     await response.body?.cancel();
     throw new Error("文件服务没有返回有效的分段数据，请更新服务或下载后查看。");

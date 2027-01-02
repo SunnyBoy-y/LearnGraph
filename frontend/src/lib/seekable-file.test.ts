@@ -1,10 +1,51 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileRange } from "@/api/files";
+import { readFileRange, readPdfPrefix } from "@/api/files";
+import { PDF_PREFIX_LIMIT } from "./byte-range";
 import { blobFileSource, remoteFileSource, remotePdfSource, PREVIEW_MAX_READ_BYTES, PREVIEW_RANGE_BYTES } from "./seekable-file";
 
-vi.mock("@/api/files", () => ({ readFileRange: vi.fn() }));
+vi.mock("@/api/files", () => ({ readFileRange: vi.fn(), readPdfPrefix: vi.fn() }));
 
 describe("seekable preview sources", () => {
+  it("loads a small PDF once, preserving its bytes across worker transfer and a validated reopen", async () => {
+    const size = PREVIEW_RANGE_BYTES * 10;
+    const prefix = vi.mocked(readPdfPrefix).mockReset();
+    const read = vi.mocked(readFileRange).mockReset();
+    const signal = new AbortController().signal;
+    const data = new Uint8Array(size).fill(17);
+    prefix.mockResolvedValueOnce({ size, data, etag: '"small"' });
+    const source = await remotePdfSource("small", signal, size);
+    expect(source.buffered).toBe(true);
+    (await source.read(0, size)).fill(0);
+    expect(read).not.toHaveBeenCalled();
+    read.mockResolvedValueOnce({ size, data: data.slice(0, 1), etag: '"small"' });
+    const reopened = await remotePdfSource("small", signal, size);
+    expect(reopened.buffered).toBe(true);
+    expect([...await reopened.read(size - 2, size)]).toEqual([17, 17]);
+    expect(read).toHaveBeenCalledExactlyOnceWith("small", 0, 1, { signal });
+    expect(prefix).toHaveBeenCalledTimes(1);
+    read.mockClear();
+  });
+
+  it("keeps large and data-saving previews ranged even with stale metadata", async () => {
+    const signal = new AbortController().signal;
+    const size = PDF_PREFIX_LIMIT + PREVIEW_RANGE_BYTES;
+    const prefix = vi.mocked(readPdfPrefix).mockReset();
+    const read = vi.mocked(readFileRange).mockReset();
+    read.mockImplementation(async (_id, begin, end) => ({ size, data: new Uint8Array(end - begin) }));
+    expect((await remotePdfSource("large", signal, size)).buffered).toBe(false);
+    vi.stubGlobal("navigator", { connection: { saveData: true } });
+    try {
+      await remotePdfSource("metered", signal, 2000);
+    } finally { vi.unstubAllGlobals(); }
+    expect(prefix).not.toHaveBeenCalled();
+    expect(read.mock.calls.map(([, , end]) => end)).toEqual([PREVIEW_RANGE_BYTES, PREVIEW_RANGE_BYTES]);
+    prefix.mockResolvedValueOnce({ size, data: new Uint8Array(PDF_PREFIX_LIMIT) });
+    const stale = await remotePdfSource("stale", signal, 2000);
+    expect(stale.buffered).toBe(false);
+    await stale.read(PDF_PREFIX_LIMIT - 4, size);
+    expect(read).toHaveBeenLastCalledWith("stale", PDF_PREFIX_LIMIT, size, expect.anything());
+    read.mockClear();
+  });
   it("reads PDF chunks once and reauthorizes before reusing them on reopen", async () => {
     const read = vi.mocked(readFileRange).mockReset();
     const size = PREVIEW_RANGE_BYTES + 10;
