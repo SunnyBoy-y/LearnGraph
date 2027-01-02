@@ -1,40 +1,15 @@
-/* The main chat owns this palette; rail and document composers keep their own geometry. */
-.main-chat-page, .composer-picker, .composer-sheet {
+/* Share the input surface across conversation panes, not the surrounding dock layout. */
+.main-chat-page, .rail-chat-surface, .tb-rail, .composer-picker, .composer-sheet {
   --composer-blue: #4167e8;
   --composer-accent: #3459ce;
   --composer-surface: var(--card);
   --composer-tint: color-mix(in srgb, var(--composer-blue) 10%, var(--composer-surface));
   --composer-shadow: 0 8px 36px #22263716, 0 -6px 42px #282f3908, 0 1px 4px #1a203006;
 }
-.dark :is(.main-chat-page, .composer-picker, .composer-sheet) {
+.dark :is(.main-chat-page, .rail-chat-surface, .tb-rail, .composer-picker, .composer-sheet) {
   --composer-accent: #a8baff;
   --composer-surface: var(--bg-input, var(--card));
   --composer-shadow: 0 6px 28px #0004;
-}
-.main-chat-page .chat-composer-anchor .chat-composer [data-slot='input-group'],
-.main-chat-page .chat-composer-anchor .chat-composer [data-slot='input-group']:focus-within {
-  outline: none;
-  border: 0;
-  box-shadow: var(--composer-shadow);
-  background: var(--composer-surface);
-}
-.main-chat-page .chat-composer-anchor .chat-composer [data-slot='input-group']:has(.chat-composer__textarea:focus) {
-  outline: none;
-  box-shadow: var(--composer-shadow), 0 0 26px color-mix(in srgb, var(--composer-blue) 5%, transparent);
-}
-.main-chat-page .chat-composer .chat-composer__textarea,
-.main-chat-page .chat-composer .chat-composer__textarea:focus-visible {
-  border: 0;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  caret-color: var(--composer-blue);
-  font-size: 16px;
-  line-height: 24px;
-  transition: none !important;
-}
-.main-chat-page .chat-composer .chat-composer__textarea::selection {
-  background: color-mix(in srgb, var(--composer-blue) 21%, transparent);
 }
 .main-chat-page .chat-workbench-toolbar {
   padding: 4px 3px;
@@ -68,38 +43,75 @@
 .main-chat-page .chat-workbench-toolbar__action[aria-pressed='true']::before { background: var(--composer-tint); }
 .main-chat-page .chat-workbench-toolbar__action:hover:not(:disabled)::before { filter: brightness(.96); }
 .main-chat-page .chat-workbench-toolbar__action[hidden] { display: none; }
-.main-chat-page .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__microphone:not([aria-pressed='true']), .chat-composer__mode) {
-  color: var(--foreground);
-}
-.main-chat-page .chat-composer .chat-composer__mode[aria-expanded='true'] { background: var(--composer-tint); color: var(--composer-accent); }
-.main-chat-page .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__mode, .chat-composer__microphone):focus-visible {
-  border-color: transparent;
-  box-shadow: none;
-  background-color: var(--composer-tint);
-  color: var(--composer-accent);
-}
-.main-chat-page .chat-composer .chat-composer__add svg { width: 25px; height: 25px; }
-.main-chat-page .chat-composer :is(.chat-composer__sticker, .chat-composer__submit:not(.chat-composer__submit--stop)) svg { width: 22px; height: 22px; }
-:root:not([data-winter]) .main-chat-page .chat-composer button:is(.chat-composer__voice-mode:not(.is-active, .is-resumable, .is-error, .is-live), .chat-composer__submit:not(.chat-composer__submit--stop)):not(:disabled) {
-  color: white !important;
-  background-color: var(--composer-blue) !important;
-}
-@media (hover: hover) {
-  .main-chat-page .chat-composer :is(.chat-composer__voice-mode, .chat-composer__submit):hover:not(:disabled) { filter: brightness(.93); }
-}
-@container chat-pane (min-width: 500px) {
-  .main-chat-page:not(.is-phone-chat) .chat-composer:not(.is-expanded) [data-slot='input-group'] {
-    min-height: 60px;
-    border-radius: 30px;
+.main-chat-page, .rail-chat-surface, .tb-rail {
+  .chat-composer-anchor .chat-composer [data-slot='input-group'],
+  .chat-composer-anchor .chat-composer [data-slot='input-group']:focus-within {
+    outline: none;
+    border: 0;
+    box-shadow: var(--composer-shadow);
+    background: var(--composer-surface);
   }
-  .main-chat-page:not(.is-phone-chat) .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__microphone, .chat-composer__voice-mode, .chat-composer__submit) {
-    width: 38px;
-    min-width: 38px;
-    height: 38px;
+  .chat-composer-anchor .chat-composer [data-slot='input-group']:has(.chat-composer__textarea:focus) {
+    outline: none;
+    box-shadow: var(--composer-shadow), 0 0 26px color-mix(in srgb, var(--composer-blue) 5%, transparent);
+  }
+  .chat-composer .chat-composer__textarea,
+  .chat-composer .chat-composer__textarea:focus-visible {
+    border: 0;
+    outline: none;
+    box-shadow: none;
+    background: transparent;
+    caret-color: var(--composer-blue);
+    font-size: 16px;
+    line-height: 24px;
+    transition: none !important;
+  }
+  .chat-composer .chat-composer__textarea::selection {
+    background: color-mix(in srgb, var(--composer-blue) 21%, transparent);
+  }
+  .rail-chat-composer .chat-composer__start > button {
     border-radius: 50%;
+    padding: 0;
+    width: 32px;
+    height: 32px;
   }
-  .main-chat-page:not(.is-phone-chat) .chat-composer .chat-composer__mode { font-size: 14px; }
-}
-@media (forced-colors: active) {
-  .main-chat-page .chat-composer .chat-composer__textarea:focus-visible { outline: 1px dotted Highlight; }
+  .rail-chat-composer .chat-composer__start > button svg { width: 20px; height: 20px; }
+  .rail-chat-composer .chat-composer__start > button,
+  .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__microphone:not([aria-pressed='true']), .chat-composer__mode) {
+    color: var(--foreground);
+  }
+  .chat-composer .chat-composer__mode[aria-expanded='true'] { background: var(--composer-tint); color: var(--composer-accent); }
+  .rail-chat-composer .chat-composer__start > button:focus-visible,
+  .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__mode, .chat-composer__microphone):focus-visible {
+    border-color: transparent;
+    box-shadow: none;
+    background-color: var(--composer-tint);
+    color: var(--composer-accent);
+  }
+  .chat-composer .chat-composer__add svg { width: 25px; height: 25px; }
+  .chat-composer :is(.chat-composer__sticker, .chat-composer__submit:not(.chat-composer__submit--stop)) svg { width: 22px; height: 22px; }
+  :root:not([data-winter]) & .chat-composer button:is(.chat-composer__voice-mode:not(.is-active, .is-resumable, .is-error, .is-live), .chat-composer__submit:not(.chat-composer__submit--stop)):not(:disabled) {
+    color: white !important;
+    background-color: var(--composer-blue) !important;
+  }
+  @media (hover: hover) {
+    .chat-composer :is(.chat-composer__voice-mode, .chat-composer__submit):hover:not(:disabled) { filter: brightness(.93); }
+  }
+  @container chat-pane (min-width: 500px) {
+    &:not(.is-phone-chat) .chat-composer:not(.is-expanded) [data-slot='input-group'] {
+      min-height: 60px;
+      border-radius: 30px;
+    }
+    &:not(.is-phone-chat) .rail-chat-composer .chat-composer__start > button,
+    &:not(.is-phone-chat) .chat-composer :is(.chat-composer__add, .chat-composer__sticker, .chat-composer__microphone, .chat-composer__voice-mode, .chat-composer__submit) {
+      width: 38px;
+      min-width: 38px;
+      height: 38px;
+      border-radius: 50%;
+    }
+    &:not(.is-phone-chat) .chat-composer .chat-composer__mode { font-size: 14px; }
+  }
+  @media (forced-colors: active) {
+    .chat-composer .chat-composer__textarea:focus-visible { outline: 1px dotted Highlight; }
+  }
 }

@@ -29,6 +29,7 @@ import type { StructuredTurnErrorInput } from "@/features/chat/turn-error";
 import type { TrustedComponentAction } from "@/components/chat/trusted-component-renderer";
 import { messageCopyText } from "./message-copy";
 import type { Message, MessagePart } from "@/types/sessions";
+import "./chat-composer.css";
 
 function railMessageParts(message: Message): MessagePart[] {
   if (message.parts.length) return message.parts;

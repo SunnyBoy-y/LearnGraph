@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RailConversationComposer } from "@/features/chat/rail-conversation";
 import "@/index.css";
+import "@/styles/chat-answer-alignment.css";
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -19,7 +20,7 @@ function Preview() {
         .preview-controls { display: flex; flex-wrap: wrap; gap: 20px; padding: 16px; border-bottom: 1px solid var(--border); }
         .preview-rail { display: flex; flex-direction: column; position: relative; width: min(100%, 600px); min-height: 500px; height: calc(100dvh - 110px); margin: auto; padding: 20px 16px; background: var(--background); }
         .preview-rail > p { text-align: center; color: var(--muted-foreground); }
-        .preview-rail .chat-composer-dock { position: relative; inset: auto; transform: none; width: 100%; padding: 0; margin-top: auto; }
+        .preview-rail .chat-composer-dock { margin-top: auto; }
         .preview-before .rail-chat-composer [data-slot='input-group']:has(:disabled) { opacity: .5; }
       `}</style>
       <header className="preview-controls">
@@ -30,7 +31,7 @@ function Preview() {
         }} /> Dark</label>
         <span>LearnGraph / {before ? "Before (restored opacity rule)" : "After (actual component)"}</span>
       </header>
-      <main className="chat-canvas-page preview-rail">
+      <main className="chat-canvas-page rail-chat-surface preview-rail">
         <p>Empty side conversation</p>
         <RailConversationComposer
           value={value}

@@ -14,7 +14,7 @@
   color: var(--foreground);
   background: var(--background);
   gap: 0;
-  container-type: inline-size;
+  container: chat-pane / inline-size;
   --tb-blue: light-dark(#4563bc, #aabfff);
   --tb-red: light-dark(#ac393b, #ffafad);
 }
