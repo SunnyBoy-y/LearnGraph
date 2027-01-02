@@ -29,7 +29,7 @@ export async function readByteRange(response: Response, start: number, end: numb
       received += value.length;
     }
     if (received !== expected) throw new Error("文件分段未完整传输");
-    return { data, size: total };
+    return { data, size: total, etag: response.headers.get("ETag") ?? undefined };
   } finally {
     await reader.cancel();
     reader.releaseLock();

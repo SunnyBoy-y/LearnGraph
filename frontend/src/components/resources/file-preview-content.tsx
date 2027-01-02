@@ -4,7 +4,7 @@ import { LoaderCircle } from "lucide-react";
 
 import { downloadFile, fileStreamUrl, getFile, uploadFile } from "@/api/files";
 import { delimitedTextSeparator, filePreviewBlobKey, resolveFilePreviewKind } from "@/lib/file-preview";
-import { blobFileSource, PREVIEW_BUFFER_LIMIT, PREVIEW_RANGE_BYTES, remoteFileSource, urlFileSource, type SeekableFile } from "@/lib/seekable-file";
+import { blobFileSource, PREVIEW_BUFFER_LIMIT, PREVIEW_RANGE_BYTES, remoteFileSource, remotePdfSource, urlFileSource, type SeekableFile } from "@/lib/seekable-file";
 import { Button } from "@/components/ui/button";
 import { FilePreviewCanvas, type FilePreviewCanvasProps } from "./file-preview";
 
@@ -79,7 +79,8 @@ function useFilePreview({ fileId, blob, url, fileSize, filename, mimeType = "", 
         }
         return { ...base, blob: new Blob(parts, { type: base.mimeType }), needsUpload: kind === "legacy-office" };
       }
-      if (kind === "pdf" || kind === "epub" || kind === "legacy-office") {
+      if (kind === "pdf") return { ...base, source: await remotePdfSource(fileId, controller.signal) };
+      if (kind === "epub" || kind === "legacy-office") {
         return { filename: kind === "legacy-office" ? `${filename}.pdf` : filename, mimeType: kind === "legacy-office" ? "application/pdf" : base.mimeType, source: await remoteFileSource(fileId, controller.signal, kind === "legacy-office") };
       }
       if (MEDIA_KINDS.has(kind)) return { ...base, mediaUrl: await fileStreamUrl(fileId, { signal: controller.signal, playable: kind === "audio" }) };

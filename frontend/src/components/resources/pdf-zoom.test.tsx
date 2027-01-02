@@ -10,7 +10,7 @@ const pdf = vi.hoisted(() => ({
   cleanup: vi.fn(),
 }));
 
-vi.mock("pdfjs-dist", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
   GlobalWorkerOptions: {},
   getDocument: pdf.getDocument,
   TextLayer: class {
@@ -19,20 +19,21 @@ vi.mock("pdfjs-dist", () => ({
   },
 }));
 
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.mjs" }));
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({ default: "/pdf.worker.mjs" }));
 
 describe("continuous PDF zoom", () => {
   beforeEach(() => {
     pdf.defer = false;
     pdf.finish = [];
     pdf.getDocument.mockReturnValue({
+      destroy: async () => undefined,
       promise: Promise.resolve({
+        loadingTask: { docId: 'zoom-fixture' },
         numPages: 30,
-        destroy: async () => undefined,
         getPage: async () => ({
           getViewport: ({ scale }: { scale: number }) => ({
             width: 600 * scale, height: 820 * scale, scale,
-            convertToViewportRectangle: (rect: number[]) => rect,
+            convertToViewportPoint: (x: number, y: number) => [x, y],
           }),
           getAnnotations: async () => [{ id: "next-section", subtype: "Link", rect: [10, 10, 50, 30], dest: [24] }],
           streamTextContent: () => new ReadableStream({ start(controller) { controller.close(); } }),
@@ -53,6 +54,39 @@ describe("continuous PDF zoom", () => {
   const viewer = (scale: number, pageNumber = 11) => (
     <PdfDocumentViewer blob={blob} continuous pageNumber={pageNumber} scale={scale} theme="paper" />
   );
+
+  it("restores completed canvas, selectable text and links without rerendering after a long scroll", async () => {
+    const { rerender } = render(viewer(1));
+    const page = await screen.findByLabelText("PDF 第 11 页");
+    await within(page).findByRole("button", { name: "跳转到文内引用" });
+    const canvas = page.querySelector("canvas");
+    const text = page.querySelector(".document-pdf-text-layer");
+    rerender(viewer(1, 25));
+    expect(page).not.toBeInTheDocument();
+    pdf.defer = true;
+    rerender(viewer(1));
+    const restored = screen.getByLabelText("PDF 第 11 页");
+    expect(restored.querySelector("canvas")).toBe(canvas);
+    expect(restored.querySelector(".document-pdf-text-layer")).toBe(text);
+    expect(within(restored).queryByRole("status")).toBeNull();
+    expect(within(restored).getByRole("button", { name: "跳转到文内引用" })).toBeInTheDocument();
+    await act(async () => {});
+    expect(pdf.finish).toHaveLength(0);
+  });
+
+  it("resizes a cached page after zoom and does not reuse it in another document", async () => {
+    const { rerender } = render(viewer(1));
+    const page = await screen.findByLabelText("PDF 第 11 页");
+    await within(page).findByRole("button");
+    const canvas = page.querySelector("canvas")!;
+    rerender(viewer(1, 25));
+    rerender(viewer(0.5));
+    await waitFor(() => expect(canvas.width).toBe(300));
+    rerender(viewer(0.5, 25));
+    rerender(<PdfDocumentViewer blob={new Blob(["other"])} continuous pageNumber={11} scale={0.5} theme="paper" />);
+    const other = await screen.findByLabelText("PDF 第 11 页");
+    expect(other.querySelector("canvas")).not.toBe(canvas);
+  });
 
   it("keeps the visible page mounted and readable during repeated deep-page zooms", async () => {
     const { rerender } = render(viewer(1));

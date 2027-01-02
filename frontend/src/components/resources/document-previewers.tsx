@@ -37,6 +37,7 @@ import { SandboxedHtmlFrame } from "./sandboxed-html-frame";
 import { useDocumentText } from "./use-document-text";
 import { CodeFileViewer } from "./code-file-viewer";
 import { bindPdfTextDrag } from "./pdf-text-selection";
+import { PdfPageCache, sizePdfLayers, type PdfLink, type RenderedPdfPage } from "./pdf-page-cache";
 import { PdfInkLayer } from "./pdf-ink-layer";
 import type { PdfInkController } from "./pdf-ink";
 import { LazyStreamdown } from "@/components/ai-elements/lazy-streamdown";
@@ -65,8 +66,9 @@ function assetUrl(module: string | { default: string }) {
 export function loadPdfjs() {
   if (!pdfjsPromise) {
     pdfjsPromise = Promise.all([
-      import("pdfjs-dist"),
-      import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
+      // Keep the renderer and worker on the same compatibility build for embedded WebViews.
+      import("pdfjs-dist/legacy/build/pdf.mjs"),
+      import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
     ])
       .then(([pdfjs, workerModule]) => {
         pdfjs.GlobalWorkerOptions.workerSrc = assetUrl(workerModule);
@@ -319,7 +321,6 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
 
   useEffect(() => {
     let cancelled = false;
-    let loadedDocument: PDFDocumentProxy | null = null;
     let loadingTask: PDFDocumentLoadingTask | null = null;
     setPdf(null);
     setLoadError("");
@@ -365,12 +366,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
         return loadingTask.promise;
       })
       .then((document) => {
-        if (!document) return;
-        if (cancelled) {
-          void document.destroy();
-          return;
-        }
-        loadedDocument = document;
+        if (!document || cancelled) return;
         setPdf(document);
         onDocumentRef.current?.(document.numPages);
       })
@@ -383,11 +379,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
     return () => {
       cancelled = true;
       rangeController.abort();
-      if (loadedDocument) {
-        void loadedDocument.destroy();
-      } else {
-        void loadingTask?.destroy();
-      }
+      void loadingTask?.destroy();
     };
   }, [blob, source]);
 
@@ -422,7 +414,7 @@ export const PdfDocumentViewer = memo(function PdfDocumentViewer({
   const page = Math.min(pdf.numPages, Math.max(1, pageNumber));
   if (continuous) {
     return <>
-      <ContinuousPdfPages pdf={pdf} pageNumber={page} scale={scale} fitToWidth={fitToWidth}
+      <ContinuousPdfPages key={pdf.loadingTask.docId} pdf={pdf} pageNumber={page} scale={scale} fitToWidth={fitToWidth}
         onEffectiveScaleChange={onEffectiveScaleChange} theme={theme} highlightsByPage={highlightsByPage}
         jumpTo={jumpTo} onVisiblePageChange={onVisiblePageChange} onTextSelection={onTextSelection} ink={ink} />
       {thumbnailHost && onThumbnailSelect ? createPortal(
@@ -495,6 +487,7 @@ const PdfThumbnail = memo(function PdfThumbnail({ pdf, page, current, onSelect }
 function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveScaleChange, theme, highlightsByPage, jumpTo, onVisiblePageChange, onTextSelection, ink }: Pick<PdfDocumentViewerProps, "pageNumber" | "scale" | "fitToWidth" | "onEffectiveScaleChange" | "theme" | "highlightsByPage" | "jumpTo" | "onVisiblePageChange" | "onTextSelection" | "ink"> & { pdf: PDFDocumentProxy }) {
   useUiLocale();
   const surface = useRef<HTMLDivElement>(null);
+  const [pageCache] = useState(() => new PdfPageCache());
   const [heights, setHeights] = useState<Record<number, number>>({});
   const [naturalWidth, setNaturalWidth] = useState<number>(0);
   const [surfaceWidth, setSurfaceWidth] = useState<number>(0);
@@ -640,7 +633,7 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
           const page = first + index;
           return (
             <div key={page} className="absolute inset-x-0" style={{ top: offsets[page - 1] }}>
-              <PdfPage pdf={pdf} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} ink={ink} />
+              <PdfPage pdf={pdf} pageCache={pageCache} pageNumber={page} scale={effectiveScale} highlights={highlightsByPage?.[page]} onPageSize={onPageSize} onTextSelection={onTextSelection} onFollowLink={followLink} ink={ink} />
             </div>
           );
         })}
@@ -649,8 +642,9 @@ function ContinuousPdfPages({ pdf, pageNumber, scale, fitToWidth, onEffectiveSca
   );
 }
 
-const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink, ink }: {
+const PdfPage = memo(function PdfPage({ pdf, pageCache, pageNumber, scale, highlights, jumpTo, onTextSelection, onPageSize, onFollowLink, ink }: {
   pdf: PDFDocumentProxy;
+  pageCache?: PdfPageCache;
   pageNumber: number;
   scale: number;
   highlights?: PdfDocumentViewerProps["highlights"];
@@ -661,14 +655,43 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
   ink?: PdfInkController;
 }) {
   useUiLocale();
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const layersRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
-  const renderedPageRef = useRef<{ pdf: PDFDocumentProxy; pageNumber: number } | null>(null);
+  const renderedPageRef = useRef<RenderedPdfPage | null>(null);
   const [pageError, setPageError] = useState("");
   const [rendered, setRendered] = useState(false);
-  const [links, setLinks] = useState<Array<{ id: string; rect: PdfPageRect; destination: PdfDestination }>>([]);
+  const [links, setLinks] = useState<PdfLink[]>([]);
   const rendering = !rendered;
+
+  // Move only PDF.js-owned layers between the viewport and the cache. React
+  // recreates annotations, highlights and event handlers from current props.
+  useLayoutEffect(() => {
+    const host = layersRef.current!;
+    const element = pageRef.current!;
+    const cached = pageCache?.take(pageNumber);
+    const canvas = cached?.canvas ?? document.createElement("canvas");
+    const text = cached?.text ?? document.createElement("div");
+    canvas.setAttribute("aria-hidden", "true");
+    text.className = "document-pdf-text-layer";
+    host.replaceChildren(canvas, text);
+    textLayerRef.current = text;
+    renderedPageRef.current = cached ?? null;
+    if (cached) {
+      sizePdfLayers(element, canvas, cached.viewport);
+    }
+    setPageError("");
+    setRendered(Boolean(cached));
+    setLinks(cached?.links ?? []);
+    return () => {
+      const complete = renderedPageRef.current;
+      if (complete && pageCache) {
+        host.replaceChildren();
+        pageCache.put(pageNumber, complete);
+      }
+      renderedPageRef.current = null;
+    };
+  }, [pageCache, pageNumber, pdf]);
 
   useEffect(() => {
     const layer = textLayerRef.current;
@@ -723,7 +746,7 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
   const hasFollowLink = Boolean(onFollowLink);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
+    const canvas = layersRef.current?.querySelector("canvas");
     const pageElement = pageRef.current;
     const textContainer = textLayerRef.current;
     if (!pdf || !canvas || !pageElement || !textContainer) return;
@@ -733,17 +756,17 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
     let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
     let textLayer: TextLayer | null = null;
     const effectivePage = pageNumber;
-    const samePageRescale =
-      renderedPageRef.current?.pdf === pdf &&
-      renderedPageRef.current?.pageNumber === effectivePage;
+    const previous = renderedPageRef.current;
+    const samePageRescale = Boolean(previous);
+    const outputScale = window.devicePixelRatio || 1;
+    if (previous?.scale === scale && previous.pixelRatio === outputScale) {
+      // A zoom may have been cancelled after resizing the old bitmap.
+      sizePdfLayers(pageElement, canvas, previous.viewport);
+      return;
+    }
+    let pageLinks = previous?.links ?? [];
 
     setPageError("");
-    if (!samePageRescale) {
-      renderedPageRef.current = null;
-      setRendered(false);
-      setLinks([]);
-      textContainer.replaceChildren();
-    }
 
     void loadPdfjs()
       .then(async (pdfjs) => {
@@ -753,13 +776,10 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
         page = loadedPage;
         const viewport = loadedPage.getViewport({ scale });
         onPageSize?.(pageNumber, viewport.height / scale);
-        const outputScale = window.devicePixelRatio || 1;
         const context = canvas.getContext("2d", { alpha: false });
         if (!context) throw new Error("浏览器无法创建 PDF Canvas");
 
-        pageElement.style.width = `${viewport.width}px`;
-        pageElement.style.height = `${viewport.height}px`;
-        pageElement.style.setProperty("--total-scale-factor", String(viewport.scale));
+        sizePdfLayers(pageElement, canvas, viewport);
 
         // When rescaling an already-rendered page, render into an offscreen canvas first so the
         // existing page stays visible without flashing a loading spinner.
@@ -773,13 +793,6 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
         const targetHeight = Math.max(1, Math.floor(viewport.height * outputScale));
         targetCanvas.width = targetWidth;
         targetCanvas.height = targetHeight;
-        if (!samePageRescale) {
-          canvas.style.width = `${viewport.width}px`;
-          canvas.style.height = `${viewport.height}px`;
-        } else {
-          canvas.style.width = `${viewport.width}px`;
-          canvas.style.height = `${viewport.height}px`;
-        }
 
         const task = loadedPage.render({
           canvas: targetCanvas,
@@ -797,17 +810,19 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
           ? loadedPage.getAnnotations({ intent: "display" }).then((annotations) => {
               if (cancelled) return;
               const baseViewport = loadedPage.getViewport({ scale: 1 });
-              setLinks(annotations.flatMap((annotation) => {
+              pageLinks = annotations.flatMap((annotation) => {
                 const destination: unknown = annotation.dest;
                 if (annotation.subtype !== "Link" || !Array.isArray(annotation.rect) ||
                     (typeof destination !== "string" && !Array.isArray(destination))) return [];
-                const [left, top, right, bottom] = baseViewport.convertToViewportRectangle(annotation.rect);
+                const [x1, y1, x2, y2] = annotation.rect;
+                const [left, top] = baseViewport.convertToViewportPoint(x1, y1);
+                const [right, bottom] = baseViewport.convertToViewportPoint(x2, y2);
                 if (![left, top, right, bottom].every(Number.isFinite)) return [];
                 return [{ id: String(annotation.id), destination, rect: {
                   x: Math.min(left, right) / baseViewport.width, y: Math.min(top, bottom) / baseViewport.height,
                   width: Math.abs(right - left) / baseViewport.width, height: Math.abs(bottom - top) / baseViewport.height,
                 } }];
-              }));
+              });
             }).catch(() => undefined)
           : Promise.resolve();
 
@@ -835,12 +850,9 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
           context.drawImage(targetCanvas, 0, 0);
           textContainer.replaceChildren(...Array.from(textHost.childNodes));
         }
-      })
-      .then(() => {
-        if (!cancelled) {
-          renderedPageRef.current = { pdf, pageNumber: effectivePage };
-          setRendered(true);
-        }
+        renderedPageRef.current = { canvas, text: textContainer, links: pageLinks, scale, pixelRatio: outputScale, viewport };
+        setLinks(pageLinks);
+        setRendered(true);
       })
       .catch((reason: unknown) => {
         if (
@@ -877,14 +889,13 @@ const PdfPage = memo(function PdfPage({ pdf, pageNumber, scale, highlights, jump
         className="document-pdf-page"
         ref={pageRef}
       >
-        <canvas aria-hidden="true" ref={canvasRef} />
+        <div ref={layersRef} />
         <div aria-hidden="true" className="pointer-events-none absolute inset-0">
           {highlights?.map((rect, index) => (
             <div key={index} className="absolute bg-amber-400/35" style={{ left: rect.x * 100 + "%", top: rect.y * 100 + "%", width: rect.width * 100 + "%", height: rect.height * 100 + "%" }} />
           ))}
           {jumpTo ? <div data-pdf-jump className="absolute" style={{ left: (jumpTo.rect?.x ?? 0) * 100 + "%", top: (jumpTo.rect?.y ?? 0) * 100 + "%" }} /> : null}
         </div>
-        <div className="document-pdf-text-layer" ref={textLayerRef} />
         {ink && !rendering && !pageError ? <PdfInkLayer key={`${ink.tool}:${scale}`} ink={ink} page={pageNumber} scale={scale} /> : null}
         {onFollowLink && !rendering && links.map(({ id, destination, rect }) => (
           <button key={id} type="button" aria-label={translateUi("跳转到文内引用", "Go to document reference")} title={translateUi("跳转到文内引用", "Go to document reference")}

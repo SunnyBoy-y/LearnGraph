@@ -50,7 +50,7 @@
     "monaco-editor": "^0.57.0",
     "motion": "^12.42.2",
     "nanoid": "^5.1.16",
-    "pdfjs-dist": "^5.4.624",
+    "pdfjs-dist": "6.5.438",
     "pptx-preview": "^1.0.7",
     "pyodide": "^314.0.7",
     "qrcode": "^1.5.4",

@@ -42,6 +42,31 @@ export async function remoteFileSource(fileId: string, signal: AbortSignal, offi
   return rangedSource((begin, end, rangeSignal) => readFileRange(fileId, begin, end, { signal: rangeSignal }, officePreview), signal);
 }
 
+type RangeResult = { data: Uint8Array; size: number; etag?: string };
+type ChunkCache = Map<number, Uint8Array>;
+const recentPdfs = new Map<string, { etag: string; size: number; chunks: ChunkCache }>();
+
+export async function remotePdfSource(fileId: string, signal: AbortSignal): Promise<SeekableFile> {
+  const load = (begin: number, end: number, rangeSignal: AbortSignal) =>
+    readFileRange(fileId, begin, end, { signal: rangeSignal });
+  const previous = recentPdfs.get(fileId);
+  // Always reauthorize against /content before reusing bytes, even on a tab
+  // switch. Only a strong validator from the server can identify this version.
+  const initial = await load(0, previous ? 1 : PREVIEW_RANGE_BYTES, signal);
+  signal.throwIfAborted();
+  const { etag, size } = initial;
+  const chunks = previous && previous.etag === etag && previous.size === size
+    ? previous.chunks : new Map<number, Uint8Array>();
+  if (initial.data.length === Math.min(size, PREVIEW_RANGE_BYTES)) chunks.set(0, initial.data);
+  recentPdfs.delete(fileId);
+  if (etag && /^"[^"]+"$/.test(etag)) {
+    recentPdfs.set(fileId, { etag, size, chunks });
+    // Keep at most two remote PDFs (16 MiB total) in this tab, never on disk.
+    if (recentPdfs.size > 2) recentPdfs.delete(recentPdfs.keys().next().value!);
+  }
+  return rangedSource(load, signal, initial, chunks);
+}
+
 /** URL-only pending attachments still use ranges, including disk-backed blob URLs. */
 export async function urlFileSource(url: string, signal: AbortSignal): Promise<SeekableFile> {
   if (url.startsWith("data:")) {
@@ -53,9 +78,13 @@ export async function urlFileSource(url: string, signal: AbortSignal): Promise<S
   }), begin, end), signal);
 }
 
-async function rangedSource(load: (begin: number, end: number, signal: AbortSignal) => Promise<{ data: Uint8Array; size: number }>, signal: AbortSignal): Promise<SeekableFile> {
-  const initial = await load(0, 64 * 1024, signal);
-  const chunkCache = new Map<number, Uint8Array>();
+async function rangedSource(
+  load: (begin: number, end: number, signal: AbortSignal) => Promise<RangeResult>,
+  signal: AbortSignal,
+  prefix?: RangeResult,
+  chunkCache: ChunkCache = new Map(),
+): Promise<SeekableFile> {
+  const initial = prefix ?? await load(0, 64 * 1024, signal);
   const touchCache = (index: number, data: Uint8Array) => {
     if (chunkCache.has(index)) chunkCache.delete(index);
     chunkCache.set(index, data);
@@ -76,6 +105,7 @@ async function rangedSource(load: (begin: number, end: number, signal: AbortSign
       return cached;
     }
     const response = await load(chunkStart, chunkEnd, controller.signal);
+    if (prefix?.etag && response.etag !== prefix.etag) throw new Error("文件内容已变化，请刷新预览。");
     if (response.size !== initial.size) throw new Error("文件大小发生变化，请重新打开预览");
     const part = response.data;
     if (part.length !== chunkEnd - chunkStart) throw new Error("文件分段长度发生变化，请重新打开预览");

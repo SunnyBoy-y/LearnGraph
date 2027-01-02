@@ -10,6 +10,7 @@ import { FilePreviewContent } from "@/components/resources/file-preview-content"
 import type { TextSelectionHandler } from "@/components/resources/document-previewers";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { resolveFilePreviewKind } from "@/lib/file-preview";
 import { sessionFileKey } from "@/lib/session-files";
 import type { SessionFile } from "@/types/files";
@@ -290,9 +291,10 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
     };
   }, [scrollStorageKey]);
 
+  const settledPage = useDebouncedValue(pdfPage);
   const readingSummary = useQuery({
     queryKey: ["workspaces", workspaceId, "material-reading-summary", file.file_id, isPdfLike ? pdfPage : undefined],
-    enabled: Boolean(file.file_id),
+    enabled: Boolean(file.file_id) && (!isPdfLike || nodesOpen || settledPage === pdfPage),
     queryFn: () => getMaterialReadingSummary("file", file.file_id!, isPdfLike ? { page: pdfPage } : undefined),
     staleTime: 15_000,
     retry: false,
@@ -355,11 +357,11 @@ export function SessionFilePreviewTab({ workspaceId, sessionId, file, resourceId
     return () => window.clearTimeout(saveTimerRef.current);
   }, [file.file_id, isPdfLike, pdfPage, totalPages]);
 
-  const handleTextSelection: TextSelectionHandler = (value) => {
+  const handleTextSelection = useCallback<TextSelectionHandler>((value) => {
     const text = value.trim();
     if (!text) return;
     setSelectedText(text);
-  };
+  }, []);
 
   const dispatchSelectionAction = (action: "explain" | "ask" | "quote") => {
     if (!selectedText) return;

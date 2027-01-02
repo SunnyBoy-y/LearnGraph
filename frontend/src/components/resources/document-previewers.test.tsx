@@ -17,6 +17,7 @@ import { BlobImage, ExcelWorkbookViewer, HtmlDocumentViewer, RtfDocumentViewer, 
  */
 
 const workerSrcAssignments: unknown[] = [];
+const destroyTask = vi.hoisted(() => vi.fn(async () => undefined));
 const passwordChallenge = vi.hoisted(() => ({ enabled: false, attempts: [] as string[] }));
 const rangeCapture = vi.hoisted(() => ({
   transport: null as null | {
@@ -25,7 +26,7 @@ const rangeCapture = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("pdfjs-dist", () => {
+vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => {
   const GlobalWorkerOptions = {
     get workerSrc() {
       return "";
@@ -50,18 +51,18 @@ vi.mock("pdfjs-dist", () => {
     getDocument: (params?: { range?: { requestDataRange: (begin: number, end: number) => void; received: Array<{ begin: number; length: number }> } }) => {
       rangeCapture.transport = params?.range ?? null;
       const document = {
+        loadingTask: { docId: 'fixture' },
         numPages: 3,
         getPage: async () => {
           throw new Error("page rendering is out of scope for this test");
         },
-        destroy: async () => undefined,
       };
-      if (!passwordChallenge.enabled) return { promise: Promise.resolve(document) };
+      if (!passwordChallenge.enabled) return { promise: Promise.resolve(document), destroy: destroyTask };
       let resolveDocument!: (value: typeof document) => void;
       const task = {
         onPassword: undefined as undefined | ((submit: (password: string) => void, reason: number) => void),
         promise: new Promise<typeof document>((resolve) => { resolveDocument = resolve; }),
-        destroy: async () => undefined,
+        destroy: destroyTask,
       };
       const submit = (password: string) => {
         passwordChallenge.attempts.push(password);
@@ -80,7 +81,7 @@ vi.mock("pdfjs-dist", () => {
   };
 });
 
-vi.mock("pdfjs-dist/build/pdf.worker.min.mjs?url", () => ({
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url", () => ({
   default: "/assets/pdf.worker.min-test.mjs",
 }));
 
@@ -94,6 +95,7 @@ function pdfBlob() {
 
 describe("PdfDocumentViewer worker bootstrap", () => {
   beforeEach(() => {
+    destroyTask.mockClear();
     passwordChallenge.enabled = false;
     passwordChallenge.attempts = [];
     rangeCapture.transport = null;
@@ -116,7 +118,7 @@ describe("PdfDocumentViewer worker bootstrap", () => {
   });
 
   it("loads the document without a viewer-level error", async () => {
-    render(
+    const { unmount } = render(
       <PdfDocumentViewer blob={pdfBlob()} pageNumber={1} scale={1} theme="paper" />,
     );
 
@@ -124,6 +126,8 @@ describe("PdfDocumentViewer worker bootstrap", () => {
       expect(screen.getByLabelText(/PDF 第 1 页/u)).toBeInTheDocument();
     });
     expect(screen.queryByText(/Cannot convert object to primitive value/u)).toBeNull();
+    unmount();
+    expect(destroyTask).toHaveBeenCalledTimes(1);
   });
 
   it("allows retrying an incorrect document password", async () => {

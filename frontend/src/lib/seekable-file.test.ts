@@ -1,10 +1,54 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileRange } from "@/api/files";
-import { blobFileSource, remoteFileSource, PREVIEW_MAX_READ_BYTES, PREVIEW_RANGE_BYTES } from "./seekable-file";
+import { blobFileSource, remoteFileSource, remotePdfSource, PREVIEW_MAX_READ_BYTES, PREVIEW_RANGE_BYTES } from "./seekable-file";
 
 vi.mock("@/api/files", () => ({ readFileRange: vi.fn() }));
 
 describe("seekable preview sources", () => {
+  it("reads PDF chunks once and reauthorizes before reusing them on reopen", async () => {
+    const read = vi.mocked(readFileRange).mockReset();
+    const size = PREVIEW_RANGE_BYTES + 10;
+    read.mockImplementation(async (_id, begin, end) => ({
+      data: new Uint8Array(end - begin).fill(42), size, etag: '"version-a"',
+    }));
+    const controller = new AbortController();
+    const file = await remotePdfSource("book", controller.signal);
+    const delivered = await file.read(0, size);
+    delivered.fill(0);
+    controller.abort();
+    const reopened = await remotePdfSource("book", new AbortController().signal);
+    expect(await reopened.read(0, size)).toEqual(new Uint8Array(size).fill(42));
+    expect(read.mock.calls.map(([, a, b]) => [a, b])).toEqual([[0, PREVIEW_RANGE_BYTES], [PREVIEW_RANGE_BYTES, size], [0, 1]]);
+    read.mockRejectedValueOnce(new Error("forbidden"));
+    await expect(remotePdfSource("book", new AbortController().signal)).rejects.toThrow("forbidden");
+    read.mockClear();
+  });
+
+  it("rejects mixed versions and drops old PDF bytes even when the length is unchanged", async () => {
+    const read = vi.mocked(readFileRange).mockReset();
+    const size = PREVIEW_RANGE_BYTES * 2;
+    let version = 1;
+    read.mockImplementation(async (_id, begin, end) => ({
+      data: new Uint8Array(end - begin).fill(version), size, etag: `"v${version}"`,
+    }));
+    const signal = new AbortController().signal;
+    const file = await remotePdfSource("changing", signal);
+    version++;
+    await expect(file.read(size - 1, size)).rejects.toThrow("文件内容已变化");
+    const reopened = await remotePdfSource("changing", signal);
+    expect([...await reopened.read(0, 3)]).toEqual([2, 2, 2]);
+    read.mockClear();
+  });
+
+  it.each([undefined, 'W/"weak"'])("does not share PDF bytes without a strong validator: %s", async (etag) => {
+    const read = vi.mocked(readFileRange).mockReset();
+    const signal = new AbortController().signal;
+    read.mockResolvedValue({ size: 2, data: new Uint8Array([1, 2]), etag });
+    await remotePdfSource("unversioned", signal);
+    await remotePdfSource("unversioned", signal);
+    expect(read.mock.calls.map(([, , end]) => end)).toEqual([PREVIEW_RANGE_BYTES, PREVIEW_RANGE_BYTES]);
+    read.mockClear();
+  });
   it("only reads the requested slice of a local file", async () => {
     const slice = vi.fn(() => ({ arrayBuffer: async () => new Uint8Array([1, 2]).buffer }));
     const source = blobFileSource({ size: 512 * 1024 * 1024, slice } as unknown as Blob);
