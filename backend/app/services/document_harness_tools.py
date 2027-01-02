@@ -143,13 +143,15 @@ def document_harness_tool_definitions() -> list[dict[str, Any]]:
             "function": {
                 "name": "file_read_image",
                 "description": (
-                    "Inspect document images or specific PDF pages within dynamic visual budget."
+                    "After file_outline or file_search, inspect selected PDF pages as images in request order. "
+                    "Use page=4 or pages=[2,5,9] (1-based, up to four). Text-only models get bounded page text instead."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "file_id": {"type": "string", "minLength": 1},
                         "page": {"type": "integer", "minimum": 1},
+                        "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 4, "uniqueItems": True},
                         "image_index": {"type": "integer", "minimum": 1},
                         "max_tokens": {"type": "integer", "minimum": 200, "maximum": 4000},
                     },
@@ -365,14 +367,27 @@ def execute_document_harness_tool(
         return runtime._success(data, {"tool": name, "file_id": data["file_id"]}, sources)
 
     if name == "file_read_image":
+        from app.core.errors import AppError
+
+        file_id = str(arguments.get("file_id") or "").strip()
+        access = runtime.session_retrieval
+        if access is None or not access.authorization.can_access_resource(access.workspace, "file", file_id, "read"):
+            raise AppError(404, "file_not_found", "File not found")
+        images: list[dict] = []
         data = harness.file_read_image(
-            str(arguments.get("file_id") or "").strip(),
+            file_id,
             page=arguments.get("page"),
+            pages=arguments.get("pages"),
+            read_bytes=runtime._read_stored_file_bytes,
+            image_parts=images,
             image_index=arguments.get("image_index"),
             max_tokens=arguments.get("max_tokens"),
             model_supports_image_input=model_supports_image_input,
         )
-        return runtime._success(data, {"tool": name, "file_id": data["file_id"]}, [])
+        meta = {"tool": name, "file_id": file_id}
+        if images:
+            meta["model_image_parts"] = images
+        return runtime._success(data, meta, [])
 
     if name == "file_scan":
         data = harness.file_scan(

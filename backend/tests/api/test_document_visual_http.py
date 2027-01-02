@@ -219,7 +219,9 @@ def test_cancel_during_model_reading_does_not_activate_partial_chunks(client, re
     assert client.get(f"/api/v1/files/{file_id}/chunks", headers=headers).json() == []
 
 
-def test_model_reported_incomplete_page_is_not_indexed(client, register_user, auth_headers, monkeypatch):
+def test_incomplete_page_without_ocr_is_not_indexed(client, register_user, auth_headers, monkeypatch):
+    from app.services.document_ocr import TesseractFallback
+    monkeypatch.setattr(TesseractFallback, 'available', property(lambda self: False))
     token, workspace, _, _ = register_user("visual_unreadable")
     headers = auth_headers(token, workspace)
     model, _calls = configure_model(workspace, monkeypatch)

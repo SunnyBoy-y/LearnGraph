@@ -48,6 +48,22 @@ def test_native_pdf_does_not_invoke_a_model():
     assert parsed.metadata["vision_pages"] == []
 
 
+def test_shaded_heading_and_table_rules_are_not_scans():
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.draw_rect((20, 20, 450, 55), fill=(0.8, 0.9, 1))
+        page.insert_text((30, 42), 'Chapter 3 - Network')
+        page.draw_rect((20, 65, 450, 66), fill=(0, 0, 0))
+        page = doc.new_page()
+        page.insert_text((30, 42), 'Results')
+        page.draw_rect((30, 120, 50, 225), fill=(0, 0, 0))
+        progress = []
+        parsed = parse_document('test.pdf', doc.tobytes(), visual_reader=lambda *_: 'Chart',
+                                page_progress=lambda n, total: progress.append((n, total)))
+    assert parsed.metadata['vision_pages'] == [2]
+    assert progress == [(1, 2), (2, 2)]
+
+
 @pytest.mark.parametrize("options", [{"scan": True}, {"vector": True}, {"scan": True, "native": "Original heading"}, {"vector": True, "native": "Original heading"}])
 def test_visual_pages_send_a_complete_png_and_keep_physical_page_numbers(options):
     calls = []

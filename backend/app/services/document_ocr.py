@@ -1,4 +1,4 @@
-"""Bounded, offline Tesseract fallback for workspaces without a visual model."""
+"""Bounded, offline Tesseract fallback for unavailable or failed visual reads."""
 from __future__ import annotations
 
 import csv

@@ -3,13 +3,33 @@ from __future__ import annotations
 import io
 import importlib.util
 import re
+import threading
 import zipfile
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 
 from app.services.document_visual import VisualReader, VisualReadResult, VisualRenderSettings, VisionReadCancelled, VisionReadError, VisionUnavailable
+
+PageProgress = Callable[[int, int], None]
+_pdf_lock = threading.Lock()
+
+
+@contextmanager
+def _render_source(payload: bytes):
+    import pymupdf
+
+    # Serialize MuPDF access, never the remote model call or database writes.
+    with _pdf_lock:
+        document = pymupdf.open(stream=payload, filetype="pdf")
+    try:
+        yield document
+    finally:
+        with _pdf_lock:
+            document.close()
 
 
 class DocumentParseError(RuntimeError):
@@ -18,6 +38,16 @@ class DocumentParseError(RuntimeError):
 
 class ProcessorUnavailable(DocumentParseError):
     pass
+
+
+def selected_pdf_images(payload: bytes, pages: list[int], *, max_pixels: int) -> list[bytes]:
+    from app.services.document_visual import render_pdf_page
+
+    settings = VisualRenderSettings(dpi=144, max_pixels=max_pixels)
+    with _render_source(payload) as document, _pdf_lock:
+        if document.needs_pass or any(not 1 <= page <= len(document) for page in pages):
+            raise DocumentParseError("PDF is locked or the requested page is out of range")
+        return [render_pdf_page(document[page - 1], settings=settings) for page in pages]
 
 
 @dataclass(frozen=True)
@@ -214,7 +244,7 @@ def parser_capabilities(
     ]
 
 
-def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None) -> ParsedDocument:
+def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None, page_progress: PageProgress | None = None) -> ParsedDocument:
     extension = Path(original_name).suffix.casefold()
     if extension in LOCAL_TEXT_EXTENSIONS:
         return _parse_text(payload)
@@ -227,7 +257,7 @@ def parse_document(original_name: str, payload: bytes, *, visual_reader: VisualR
     if extension == ".xls":
         return _parse_xls(payload)
     if extension == ".pdf":
-        return _parse_pdf(payload, visual_reader=visual_reader, render_settings=render_settings)
+        return _parse_pdf(payload, visual_reader=visual_reader, render_settings=render_settings, page_progress=page_progress)
     if extension in IMAGE_EXTENSIONS:
         return _parse_image_vision(payload, visual_reader=visual_reader, render_settings=render_settings)
     if extension == ".doc":
@@ -496,7 +526,7 @@ def isolated_text_document(
     )
 
 
-def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None) -> ParsedDocument:
+def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: VisualReader | None = None, render_settings: VisualRenderSettings | None = None, page_progress: PageProgress | None = None) -> ParsedDocument:
     try:
         import pypdf
         from pypdf import PdfReader
@@ -541,7 +571,7 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: V
             _walk_outline(raw_outline)
         except Exception:
             pdf_outline = []
-        chunks, visual_metadata = _pdf_chunks(reader, payload, visual_reader, render_settings)
+        chunks, visual_metadata = _pdf_chunks(reader, payload, visual_reader, render_settings, page_progress)
     except (DocumentParseError, VisionReadCancelled):
         raise
     except Exception as exc:
@@ -554,8 +584,7 @@ def _parse_pdf(payload: bytes, *, max_pages: int | None = None, visual_reader: V
     )
 
 
-def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None, render_settings: VisualRenderSettings | None) -> tuple[list[ParsedChunk], dict[str, Any]]:
-    import pymupdf
+def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None, render_settings: VisualRenderSettings | None, page_progress: PageProgress | None = None) -> tuple[list[ParsedChunk], dict[str, Any]]:
     from app.services.document_visual import additional_visual_text, page_needs_vision, render_pdf_page
 
     chunks: list[ParsedChunk] = []
@@ -563,7 +592,7 @@ def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None,
     ocr_pages: list[int] = []
     warnings: list[str] = []
     complete = True
-    with pymupdf.open(stream=payload, filetype="pdf") as document:
+    with _render_source(payload) as document:
         for number, source_page in enumerate(reader.pages, start=1):
             try:
                 native_text = (source_page.extract_text() or "").strip()
@@ -571,13 +600,17 @@ def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None,
                 # Broken font encodings can make extraction fail on a page
                 # whose rendered appearance is still perfectly readable.
                 native_text = ""
-            page = document[number - 1]
             text = native_text
-            if page_needs_vision(page, native_text):
+            with _pdf_lock:
+                page = document[number - 1]
+                needs_vision = page_needs_vision(page, native_text)
+                image = render_pdf_page(page, settings=render_settings, native_text=native_text) if needs_vision and visual_reader is not None else None
+                del page
+            if needs_vision:
                 try:
-                    if visual_reader is None:
+                    if visual_reader is None or image is None:
                         raise VisionUnavailable("请配置支持图片输入的多模态模型后重新解析。")
-                    recognized = visual_reader(render_pdf_page(page, settings=render_settings, native_text=native_text), f"page:{number}", native_text)
+                    recognized = visual_reader(image, f"page:{number}", native_text)
                     result = recognized if isinstance(recognized, VisualReadResult) else VisualReadResult(recognized)
                     extra = additional_visual_text(native_text, result.text)
                     text = "\n".join(part for part in (native_text, extra) if part)
@@ -597,6 +630,8 @@ def _pdf_chunks(reader: Any, payload: bytes, visual_reader: VisualReader | None,
                     raise DocumentParseError(f"PDF visual reading failed on page {number}") from exc
             if text:
                 chunks.append(ParsedChunk(f"page:{number}", text))
+            if page_progress is not None:
+                page_progress(number, len(reader.pages))
     return chunks, {
         "vision_pages": vision_pages,
         "ocr_pages": ocr_pages,

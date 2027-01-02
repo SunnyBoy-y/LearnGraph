@@ -111,6 +111,46 @@ def _png(color="red"):
     return buf.getvalue()
 
 
+def test_document_stream_precedes_index_and_validates_jobs(client, image_chat, monkeypatch):
+    import pymupdf
+    from app.api.routers import chat as router
+    from app.services.durable_queue import run_one_durable_job
+
+    ids, jobs = [], []
+    headers = image_chat.headers
+    for n in range(2):
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((40, 40), f'Network attachment {n}')
+            fid = _upload(client, headers, f'notes-{n}.pdf', doc.tobytes(), 'application/pdf')
+        ids.append(fid)
+        jobs.append(client.post(f'/api/v1/files/{fid}/parse', headers=headers).json()['id'])
+    url = f'{image_chat.messages}/stream'
+    body = {'content': 'Network attachment', 'file_ids': ids, 'agent_mode': False}
+    query = {'document_job_id': jobs}
+    assert client.post(url, headers=headers, json=body).status_code == 409
+    assert client.post(url, headers=headers, params=query, json={**body, 'file_ids': ids[:1]}).status_code == 422
+    original = router.wait_for_attachments
+
+    def run_after_progress(*args):
+        events = original(*args)
+        for _ in jobs:
+            yield next(events)
+        for _ in jobs:
+            assert run_one_durable_job('attachment-test', kind='document.parse_index')
+        return (yield from events)
+
+    monkeypatch.setattr(router, 'wait_for_attachments', run_after_progress)
+    response = client.post(url, headers=headers, params=query, json=body)
+    assert response.status_code == 200, response.text
+    assert response.text.count('event: attachment.progress') == 4, response.text
+    assert response.text.count('"progress": 100') == 2
+    assert response.text.rindex('event: attachment.progress') < response.text.index('event: message.accepted')
+    assert 'event: message.completed' in response.text, response.text
+    messages = client.get(image_chat.messages, headers=headers).json()['items']
+    user = next(row for row in messages if row['role'] == 'user')
+    assert {p['data']['file_id'] for p in user['parts'] if p['type'] == 'attachment'} == set(ids)
+
+
 @pytest.mark.parametrize("mode", ["native", "external_vision", "structured_companion", "auto"])
 def test_mislabeled_image_reaches_model_with_detected_mime(client, image_chat, mode):
     image_chat.mode = mode

@@ -437,16 +437,17 @@ function isDocumentJobTerminal(status?: DocumentJobStatus): boolean {
  */
 export async function pollParseJob(
   job: DocumentJob,
-  options: { intervalMs?: number; timeoutMs?: number; signal?: AbortSignal; maxConsecutiveErrors?: number } = {},
+  options: { intervalMs?: number; timeoutMs?: number; signal?: AbortSignal; maxConsecutiveErrors?: number; onProgress?: (job: DocumentJob) => void } = {},
 ): Promise<DocumentJob> {
   const baseIntervalMs = options.intervalMs ?? 800;
-  const timeoutMs = options.timeoutMs ?? 120_000;
+  const timeoutMs = options.timeoutMs ?? 1_800_000;
   const maxConsecutiveErrors = options.maxConsecutiveErrors ?? 5;
   const deadline = Date.now() + timeoutMs;
   let current = job;
   let consecutiveErrors = 0;
 
   while (!isDocumentJobTerminal(current.status)) {
+    options.onProgress?.(current);
     if (options.signal?.aborted) {
       throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
     }

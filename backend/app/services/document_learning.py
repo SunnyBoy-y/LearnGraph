@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -29,6 +30,7 @@ from app.domain.models import (
     Project,
     RetrievalHit,
     RetrievalTrace,
+    User,
     utc_now,
 )
 from app.domain.schemas.files import (
@@ -55,7 +57,7 @@ from app.services.token_estimate import estimate_tokens
 from app.services.document_visual import VisionReadCancelled
 
 
-class _DocumentJobExecutionStopped(Exception):
+class _DocumentJobExecutionStopped(VisionReadCancelled):
     """The durable job was cancelled or superseded by a newer retry run."""
 
 
@@ -769,7 +771,19 @@ class DocumentLearningService:
                     limit_bytes=self.settings.max_document_parse_bytes,
                 )
                 if vision_reader is not None:
-                    parsed = parse_document(record.original_name, payload, visual_reader=vision_reader.read, render_settings=vision_reader.render_settings)
+                    last_update = time.monotonic()
+
+                    def page_progress(done: int, total: int) -> None:
+                        nonlocal last_update
+                        # Keep parse between its existing validate/chunk milestones.
+                        progress = 20 + 30 * done // total
+                        now = time.monotonic()
+                        if done < total and now - last_update >= 0.75 and progress > job.progress:
+                            self._set_stage(job, "parse", progress, execution_token)
+                            last_update = now
+
+                    parsed = parse_document(record.original_name, payload, visual_reader=vision_reader.read,
+                                            render_settings=vision_reader.render_settings, page_progress=page_progress)
                 else:
                     parsed = parse_document(record.original_name, payload)
             revision.processor_id = parsed.parser_name
@@ -1560,12 +1574,24 @@ class DocumentLearningService:
     ) -> DocumentJob | None:
         if not self._lock_execution_lease():
             return None
-        max_concurrent = max(1, int(getattr(self.settings, "max_concurrent_document_jobs", 4)))
+        max_concurrent = max(1, min(10, int(getattr(self.settings, "max_concurrent_document_jobs", 10))))
         if self._execution_lease is not None:
+            # Coordinate the per-user limit across workspaces and queue processes.
+            self.db.scalar(select(User.id).where(User.id == job.created_by).with_for_update())
+            # Serialize revision allocation for one file, not the whole parse.
+            # SQLite already owns the write lock via _lock_execution_lease.
+            self.db.scalar(select(FileRecord.id).where(
+                FileRecord.workspace_id == self.workspace_id, FileRecord.id == job.file_id,
+            ).with_for_update())
+            if self.db.scalar(select(DocumentJob.id).where(
+                DocumentJob.workspace_id == self.workspace_id, DocumentJob.file_id == job.file_id,
+                DocumentJob.status == "running", DocumentJob.id != job.id,
+            ).limit(1)):
+                return None
             active_running = int(
                 self.db.scalar(
                     select(func.count(DocumentJob.id)).where(
-                        DocumentJob.workspace_id == self.workspace_id,
+                        DocumentJob.created_by == job.created_by,
                         DocumentJob.status == "running",
                         DocumentJob.id != job.id,
                     )

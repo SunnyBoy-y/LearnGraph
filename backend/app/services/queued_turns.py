@@ -98,6 +98,10 @@ def bind_queued_submission(db: Session, workspace_id: str, session_id: str, key:
 
 
 def _has_inflight_assistant_message(db: Session, workspace_id: str, session_id: str) -> bool:
+    from app.services.chat_attachment_progress import waiting_for_attachments
+
+    if waiting_for_attachments(workspace_id, session_id):
+        return True
     return (
         db.scalar(
             select(Message.id)

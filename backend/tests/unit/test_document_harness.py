@@ -149,6 +149,135 @@ def test_context_budget_manager_tiers_and_hard_block():
     assert clamped < 8_000
 
 
+def test_page_tool_injects_only_selected_images_in_request_order(tmp_path):
+    import base64
+    from types import SimpleNamespace
+    import pymupdf
+    from app.services.document_harness_tools import execute_document_harness_tool
+
+    db, settings = _make_db(tmp_path)
+    with pymupdf.open() as doc:
+        for n in (1, 2, 3):
+            doc.new_page(width=100*n, height=200).insert_text((10, 40), f'Page {n}')
+        payload = doc.tobytes()
+    record = _store_and_index_file(db, settings, workspace_id='ws-1', file_id='pdf', filename='test.pdf',
+                                   payload=payload, mime_type='application/pdf')
+    access = SimpleNamespace(workspace=db.get(Workspace, 'ws-1'), authorization=SimpleNamespace(can_access_resource=lambda *_: True))
+    runtime = SimpleNamespace(workspace_id='ws-1', actor_id='actor-1', extensions=SimpleNamespace(db=db), settings=settings,
+                              session_retrieval=access, _read_stored_file_bytes=lambda f, **kw: payload,
+                              _success=lambda data, meta, sources: (json.dumps(data), meta, sources))
+    def read(pages, visual=True):
+        return execute_document_harness_tool(runtime, 'file_read_image', {'file_id': record.id, 'pages': pages},
+                                             chat_session_id='chat', model_supports_image_input=visual)
+    output, meta, _ = read([3, 1])
+    assert 'base64' not in output and json.loads(output)['pages'] == [3, 1]
+    widths = [pymupdf.Pixmap(base64.b64decode(p['image_url'].split(',')[1])).width for p in meta['model_image_parts']]
+    assert widths == [600, 200]
+    preview = json.loads(read([2], False)[0])['page_text_preview']
+    assert 'Page 2' in preview and 'Page 1' not in preview
+    for invalid in ([0], [4], [True], [1, 1], [1, 2, 3, 4, 5]):
+        with pytest.raises(AppError):
+            read(invalid)
+    access.authorization.can_access_resource = lambda *_: False
+    with pytest.raises(AppError, match='File not found'):
+        read([1])
+
+
+def test_document_capacity_is_per_user_across_workspaces(tmp_path, monkeypatch):
+    from app.domain.models import DocumentJob
+    db, settings = _make_db(tmp_path)
+    settings.max_concurrent_document_jobs = 99
+    service = DocumentLearningService(db, 'ws-1', 'actor-1', settings)
+    service._execution_lease = ('test', 'test')
+    monkeypatch.setattr(service, '_lock_execution_lease', lambda: True)
+    jobs = [DocumentJob(workspace_id='ws-2' if i < 5 else 'ws-1', created_by='actor-1', file_id=str(i),
+                        status='running' if i < 10 else 'queued', request_hash=str(i)) for i in range(11)]
+    db.add_all(jobs)
+    db.commit()
+    assert service._claim_execution(jobs[-1], '') is None
+    jobs[0].created_by = 'another-user'
+    db.commit()
+    assert service._claim_execution(jobs[-1], '').status == 'running'
+
+
+def test_cancel_attachment_wait_fences_turn_not_shared_job(tmp_path):
+    from app.domain.models import DocumentJob
+    from app.services.chat_attachment_progress import cancel_attachment_wait, wait_for_attachments
+    from app.services.queued_turns import _has_inflight_assistant_message
+    db, _ = _make_db(tmp_path)
+    job = DocumentJob(workspace_id='ws-1', created_by='actor-1', file_id='abc', status='running', request_hash='q')
+    db.add(job)
+    db.commit()
+    events = wait_for_attachments(sessionmaker(db.get_bind()), 'ws-1', 'session', 'actor-1', {job.id: 'abc'})
+    wait_id = json.loads(next(events).split('data: ')[1])['payload']['wait_id']
+    assert _has_inflight_assistant_message(db, 'ws-1', 'session')
+    with pytest.raises(AppError):
+        cancel_attachment_wait('ws-1', 'session', 'another-actor', wait_id)
+    cancel_attachment_wait('ws-1', 'session', 'actor-1', wait_id)
+    assert 'attachment.cancelled' in next(events)
+    assert not _has_inflight_assistant_message(db, 'ws-1', 'session')
+    db.refresh(job)
+    assert job.status == 'running'
+
+
+def test_concurrent_document_workers_defer_eleventh_then_drain(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+    from sqlalchemy import select, update
+    from app.domain.models import DocumentJob, DurableJob, utc_now
+    from app.services import document_learning, durable_queue
+
+    db, settings = _make_db(tmp_path)
+    factory = sessionmaker(db.get_bind(), expire_on_commit=False)
+    for module in (document_learning, durable_queue):
+        monkeypatch.setattr(module, 'SessionLocal', factory)
+        monkeypatch.setattr(module, 'get_settings', lambda: settings)
+    service = DocumentLearningService(db, 'ws-1', 'actor-1', settings)
+    for i in range(11):
+        raw = f'line {i}'.encode()
+        key = f'{i}.txt'
+        path = Path(settings.storage_root) / key
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        db.add(FileRecord(id=key, workspace_id='ws-1', original_name=key, object_key=key,
+                          mime_type='text/plain', size_bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+                          storage_status='stored', parse_capability='built_in', parse_status='not_requested'))
+        db.commit()
+        service.create_job(key, DocumentJobCreate(), None, dispatch=True)
+    original = document_learning.parse_document
+    lock, full, release = Lock(), Event(), Event()
+    entered = []
+
+    def parse(name, *args, **kwargs):
+        with lock:
+            entered.append(name)
+            if len(entered) == 10:
+                full.set()
+        assert release.wait(30)
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(document_learning, 'parse_document', parse)
+    def run(i):
+        return durable_queue.run_one_durable_job(f'doc-{i}', kind='document.parse_index')
+
+    with ThreadPoolExecutor(max_workers=10) as workers:
+        tasks = [workers.submit(run, i) for i in range(10)]
+        try:
+            assert full.wait(20), entered
+            assert run(10)
+            assert len(entered) == 10
+            with factory() as check:
+                assert sorted(check.scalars(select(DocumentJob.status))) == ['queued'] + ['running'] * 10
+        finally:
+            release.set()
+        assert all(t.result() for t in tasks)
+    db.execute(update(DurableJob).where(DurableJob.status == 'queued').values(available_at=utc_now()))
+    db.commit()
+    assert run(11)
+    assert len(set(entered)) == 11
+    assert list(db.scalars(select(DocumentJob.status))) == ['completed'] * 11
+
+
 def test_docx_headings_tables_and_workspace_hash_reuse(tmp_path):
     db, settings = _make_db(tmp_path)
     docx_bytes = _make_docx_bytes(

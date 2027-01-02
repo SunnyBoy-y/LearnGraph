@@ -510,9 +510,10 @@ function SourcesPageContent() {
   const batchParse = useMutation({
     mutationFn: async (filesToParse: FileRecord[]) => {
       const targets = filesToParse.map((file) => ({ id: file.id, name: file.original_name }));
-      return runLibraryBatch(targets, 4, async ({ id }, report) => {
+      return runLibraryBatch(targets, 10, async ({ id }, report) => {
         report(translateUi("解析中", "Parsing"));
-        await pollParseJob(await parseFile(id));
+        await pollParseJob(await parseFile(id), { onProgress: job => report(job.status === 'queued'
+          ? translateUi('排队中', 'Queued') : `${translateUi('解析中', 'Parsing')} ${job.progress}%`) });
       }, setIndexItems, "已完成索引");
     },
     onSuccess: (result) => notifyLibraryBatch(result, "已完成索引", "解析失败"),

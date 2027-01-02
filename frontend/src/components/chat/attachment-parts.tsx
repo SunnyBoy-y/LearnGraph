@@ -88,6 +88,20 @@ function AttachmentPreviewDialog({
   return <FilePreviewDialog fileId={fileId} filename={filename} mimeType={mimeType} open={open} onOpenChange={onOpenChange} description={`${kindLabel} · 内置预览`} />;
 }
 
+function AttachmentProgress({ data }: { data: PartData }) {
+  const progress = Math.max(0, Math.min(100, Math.round(Number(data?.progress) || 0)));
+  const state = data?.job_status;
+  if (state === 'completed') return <small>{translateUi('已解析', 'Parsed')} 100%</small>;
+  if (state !== 'queued' && state !== 'running') {
+    return <small className="text-destructive">{state === 'cancelled' ? translateUi('已取消', 'Canceled') : translateUi('解析失败', 'Parse failed')}</small>;
+  }
+  const label = state === 'queued' ? translateUi('排队中', 'Queued') : translateUi('解析中', 'Parsing');
+  return <small className="flex items-center gap-2 tabular-nums">
+    <span>{label} {progress}%</span>
+    <progress className="h-1 w-16 min-w-0 accent-primary" aria-label={label} max={100} value={progress} />
+  </small>;
+}
+
 export function AttachmentPart({ data, status }: { data: PartData; status: string }) {
   useUiLocale();
   const [downloading, setDownloading] = useState(false);
@@ -221,7 +235,7 @@ export function AttachmentPart({ data, status }: { data: PartData; status: strin
         <span className="message-attachment__icon"><FileText className="size-4" /></span>
         <span className="message-attachment__meta">
           <strong title={filename}>{filename}</strong>
-          <small>{kind}{status !== "completed" ? ` · ${status}` : ""}</small>
+          {data?.parse_job_id ? <AttachmentProgress data={data} /> : <small>{kind}{status !== "completed" ? ` · ${status}` : ""}</small>}
         </span>
         {canPreview ? (
           <Button

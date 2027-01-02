@@ -6,6 +6,7 @@
 export type SessionStreamHandle = {
   controller: AbortController;
   messageId: string | null;
+  attachmentWaitId?: string;
 };
 
 const streams = new Map<string, SessionStreamHandle>();

@@ -37,22 +37,14 @@ def test_invalid_tsv_is_not_claimed_as_text():
         parse_tsv(b'not tsv', 'image:1', 60)
 
 
-def test_multimodal_path_never_probes_or_invokes_ocr(monkeypatch):
-    from app.services.document_visual import VisionReadError
-    provider = SimpleNamespace(available=True, supports_image_input=True, provider_id='vision', model_id='model')
-    monkeypatch.setattr(document_vision, 'multimodal_provider_for_workspace', lambda *_args: provider)
+def test_successful_multimodal_path_never_probes_or_invokes_ocr(monkeypatch, reader_runtime):
     def forbidden(*_args, **_kwargs):
         pytest.fail('An available multimodal model must take priority without even probing OCR')
     monkeypatch.setattr(document_vision, 'TesseractFallback', forbidden)
-    reader = document_vision.DocumentVisionReader(None, 'workspace', 'actor', None)
+    reader = reader_runtime.reader
     assert reader.available and 'model' in reader.identity
     assert reader.render_settings == VisualRenderSettings()
-    # Context/response/transport errors are handled on the chosen model path,
-    # not converted into a local fallback by an outer catch-all.
-    provider.max_output_tokens = 4096
-    provider.context_window_tokens = 4096
-    with pytest.raises(VisionReadError, match='预算'):
-        reader.read(scan_image(), 'page:1', '')
+    assert reader.read(scan_image(), 'page:1', '') == '页面文字'
 
 
 def test_ocr_runs_only_without_a_visual_model_and_has_no_remote_billing(monkeypatch):
@@ -76,15 +68,32 @@ def test_ocr_runs_only_without_a_visual_model_and_has_no_remote_billing(monkeypa
     assert reader.provenance['mode'] == 'ocr_fallback'
 
 
-def test_model_transport_error_does_not_invoke_local_fallback(monkeypatch, reader_runtime):
-    def forbidden(*_args, **_kwargs):
-        pytest.fail('A model error must not silently switch to OCR')
-    monkeypatch.setattr(document_vision, 'TesseractFallback', forbidden)
+@pytest.mark.parametrize('failure', ['transport', 'incomplete', 'invalid', 'cancel'])
+def test_model_page_failure_uses_local_ocr_except_cancellation(reader_runtime, failure):
+    from app.providers.ports.model import ProviderStreamEvent
+    seen = []
+    def local(png, locator, native):
+        seen.append(locator)
+        return VisualReadResult('Recovered scan', method='ocr')
+    reader_runtime.reader._fallback = SimpleNamespace(available=True, read=local, provenance={'page_count': 1})
     def failed(_messages):
-        raise RuntimeError('upstream unavailable')
+        if failure == 'cancel':
+            raise VisionReadCancelled()
+        if failure == 'transport':
+            raise RuntimeError('upstream unavailable')
+        text = 'bad' if failure == 'invalid' else '{"text":"discard", "complete":false}'
+        yield ProviderStreamEvent('completed', content=text, finish_reason='stop')
     reader_runtime.provider.stream_chat = failed
-    with pytest.raises(VisionReadError):
-        reader_runtime.reader.read(scan_image(), 'page:1', '')
+    if failure == 'cancel':
+        with pytest.raises(VisionReadCancelled):
+            reader_runtime.reader.read(scan_image(), 'page:1', '')
+        assert not seen
+        return
+    doc = parse_document('mixed.pdf', pdf_bytes(scan=True, native='Original'), visual_reader=reader_runtime.reader.read)
+    assert seen == ['page:1'] and len(reader_runtime.billed) == 1
+    assert doc.chunks[0].content == 'Original\nRecovered scan'
+    assert doc.metadata['ocr_pages'] == [1] and doc.metadata['warnings']
+    assert reader_runtime.reader.provenance['ocr_fallback']['page_count'] == 1
 
 
 def test_probe_reports_exactly_missing_language_data(monkeypatch):

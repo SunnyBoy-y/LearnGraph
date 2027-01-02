@@ -146,13 +146,18 @@ def test_supervisor_restarts_an_unexpected_exit(monkeypatch):
 def test_general_supervisor_isolates_slow_workloads_with_bounded_consumers(monkeypatch):
     started = set()
     dispatch_workers = set()
+    document_workers = set()
+    from types import SimpleNamespace
+    monkeypatch.setattr(queue_module, "get_settings", lambda: SimpleNamespace(max_concurrent_document_jobs=3))
     async def exercise():
         stop, document_started, dispatch_ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
         async def worker(stop, worker_id, *, goal_lane, lane):
             assert not goal_lane
             started.add(lane)
             if lane == "documents":
-                document_started.set()
+                document_workers.add(worker_id)
+                if len(document_workers) == 3:
+                    document_started.set()
                 await stop.wait()
             elif lane == "dispatch":
                 dispatch_workers.add(worker_id)
@@ -167,6 +172,7 @@ def test_general_supervisor_isolates_slow_workloads_with_bounded_consumers(monke
             await asyncio.wait_for(dispatch_ready.wait(), timeout=2)
             assert started == {"general", "dispatch", "documents", "media", "memory"}
             assert len(dispatch_workers) == 2
+            assert len(document_workers) == 3
         finally:
             stop.set()
             await asyncio.wait_for(task, timeout=2)

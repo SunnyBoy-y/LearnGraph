@@ -346,7 +346,7 @@ class Settings(BaseSettings):
     # the text-index pipeline (independent from max_upload_bytes) keeps typical
     # learning decks and media-heavy PPTX (100-200 MB) indexable.
     max_document_parse_bytes: int = 200 * 1024 * 1024
-    max_concurrent_document_jobs: int = 4
+    max_concurrent_document_jobs: int = 10
     # Last resort only: used when no image-capable workspace model is available.
     document_ocr_fallback_enabled: bool = True
     document_ocr_executable: str = "tesseract"

@@ -83,8 +83,11 @@ class DocumentVisionReader:
     def provenance(self) -> dict[str, Any]:
         if not self.request_count:
             return self._fallback.provenance if self._fallback is not None else {}
-        return {"mode": "multimodal", "provider_id": self.provider.provider_id, "model_id": self.provider.model_id,
-                "prompt_version": PROMPT_VERSION, "request_count": self.request_count}
+        result = {"mode": "multimodal", "provider_id": self.provider.provider_id, "model_id": self.provider.model_id,
+                  "prompt_version": PROMPT_VERSION, "request_count": self.request_count}
+        if self._fallback is not None and self._fallback.available:
+            result["ocr_fallback"] = self._fallback.provenance
+        return result
 
     def _check_current(self, *, force: bool = False) -> None:
         now = time.monotonic()
@@ -101,6 +104,30 @@ class DocumentVisionReader:
             result = self.fallback.read(png, locator, native_text)
             self._check_current(force=True)
             return result
+        try:
+            return self._read_model(png, locator, native_text)
+        except VisionReadError as exc:
+            # The remote attempt has already settled its usage. Never retry a
+            # cancellation, or silently accept a partial model transcription.
+            self._check_current(force=True)
+            if not self.fallback.available:
+                raise
+            warning = f"{locator}: 多模态读取失败，已使用本地 OCR。"
+            try:
+                result = self.fallback.read(png, locator, native_text)
+                self._check_current(force=True)
+                if not result.text.strip():
+                    raise VisionReadError("本地 OCR 未识别到文字。")
+            except (VisionUnavailable, VisionReadError) as ocr_error:
+                self._check_current(force=True)
+                if not native_text.strip():
+                    raise VisionReadError(f"{exc} {ocr_error}") from ocr_error
+                return VisualReadResult("", method="ocr", complete=False,
+                                        warnings=(f"{locator}: 多模态及 OCR 未能完整识别，仅保留原生文字。",))
+            return VisualReadResult(result.text, method="ocr", complete=result.complete,
+                                    warnings=(warning, *result.warnings))
+
+    def _read_model(self, png: bytes, locator: str, native_text: str) -> str:
         messages = [
             ProviderChatMessage(role="system", content=READING_PROMPT),
             ProviderChatMessage(role="user", content=json.dumps(

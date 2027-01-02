@@ -146,6 +146,7 @@ import {
   listFiles,
   getFile,
   lookupFile,
+  getLatestDocumentJob,
   parseFile,
   pollParseJob,
   streamSessionMessage,
@@ -278,7 +279,7 @@ import { ChatComposerBody, ChatComposerEnd, ChatComposerStart } from "./composer
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import type { FileRecord } from "@/types/files";
+import type { DocumentJob, FileRecord } from "@/types/files";
 import {
   isDashscopeProvider,
   isDeepSeekProvider,
@@ -475,7 +476,9 @@ type ComposerCommandId =
   | "practice"
   | "usage";
 
-function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
+type PreparedAttachment = FileRecord & { parseJob?: DocumentJob };
+
+function optimisticAttachmentParts(files: PreparedAttachment[]): MessagePart[] {
   const seen = new Set<string>();
   return files.flatMap((file, index) => {
     if (seen.has(file.id)) return [];
@@ -492,6 +495,7 @@ function optimisticAttachmentParts(files: FileRecord[]): MessagePart[] {
           media_type: file.mime_type,
           mime_type: file.mime_type,
           parse_status: file.parse_status,
+          ...(file.parseJob && { parse_job_id: file.parseJob.id, job_status: file.parseJob.status, progress: file.parseJob.progress }),
         },
       },
     ];
@@ -3825,7 +3829,7 @@ export function ChatCanvasPage() {
       options: {
         submittedAt?: number;
         fileIds?: string[];
-        attachmentFiles?: FileRecord[];
+        attachmentFiles?: PreparedAttachment[];
         graphAction?: GraphAction;
         generationMode?: GenerationMode;
         requireStreamSvg?: boolean;
@@ -4158,6 +4162,7 @@ export function ChatCanvasPage() {
           requestedGenerationMode === "text" ? selectionContext : undefined,
       };
       const idempotencyKey = options.claim ? `queued-turn:${options.claim.id}` : `chat-${createUuid()}`;
+      const documentJobIds = options.attachmentFiles?.flatMap(file => file.parseJob ? [file.parseJob.id] : []);
       const seenEventIds = new Set<string>();
       let lastEventId: string | undefined;
       let completed = false;
@@ -4254,6 +4259,7 @@ export function ChatCanvasPage() {
           try {
             markTurn(assistant.id, `dispatch${++requestNumber}`);
             for await (const event of streamSessionMessage(targetSessionId, request, {
+              documentJobIds,
               signal: controller.signal,
               seenEventIds,
               headers: {
@@ -4262,6 +4268,26 @@ export function ChatCanvasPage() {
                 ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}),
               },
             })) {
+              const data = streamData(event.data);
+              const type = streamEventType(data);
+              if (type === "attachment.progress") {
+                const update = data.payload as Record<string, unknown>;
+                if (typeof update?.job_id !== "string" || !documentJobIds?.includes(update.job_id)) continue;
+                const handle = getSessionStream(targetSessionId);
+                if (handle?.controller === controller && typeof update.wait_id === 'string') handle.attachmentWaitId = update.wait_id;
+                setLocalMessages(current => current.map(row => row.id !== user.id ? row : {
+                  ...row, parts: row.parts.map(part => part.data?.parse_job_id === update.job_id && part.data?.file_id === update.file_id
+                    ? { ...part, data: { ...part.data, job_status: update.status, progress: update.progress } } : part),
+                }));
+                continue;
+              }
+              if (type === 'attachment.cancelled') {
+                setLocalMessages(current => current.map(row => row.id === assistant.id
+                  ? { ...row, status: 'cancelled' as const, parts: [] } : row));
+                markSessionRunning(targetSessionId, false);
+                if (isViewingStream()) setStatus('ready');
+                return;
+              }
               if (!receivedEventThisAttempt) markTurn(assistant.id, `event${requestNumber}`);
               receivedEventThisAttempt = true;
               consecutiveFailures = 0;
@@ -4270,9 +4296,7 @@ export function ChatCanvasPage() {
                 setStatus("streaming");
                 setStreamConnectionNotice(null);
               }
-              const data = streamData(event.data);
               recordStreamDelta(assistant.id, deltaTextOf(data));
-              const type = streamEventType(data);
               if (type === "answer.started") {
                 // A1：思维链结束、最终回复正文开始 → 渲染期间持续「答答答」震动
                 startReplyVibration();
@@ -4601,6 +4625,15 @@ export function ChatCanvasPage() {
           retryPersistedReconciliation();
         }
       } finally {
+        if (documentJobIds?.length) {
+          void queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
+          if (!persistedUserId) {
+            setLocalMessages(current => current.map(row => row.id !== user.id ? row : {
+              ...row, parts: row.parts.map(part => part.data?.job_status === 'running' || part.data?.job_status === 'queued'
+                ? { ...part, data: { ...part.data, parse_job_id: undefined } } : part),
+            }));
+          }
+        }
         if (options.claim) {
           if (!persistedUserId && !persistedAssistantId && !completed) {
             await requeueQueuedTurn(targetSessionId, options.claim.id, options.claim.token).catch(() => undefined);
@@ -4671,7 +4704,7 @@ export function ChatCanvasPage() {
   );
 
   const prepareStoredFile = useCallback(
-    async (file: FileRecord, agentMode: boolean) => {
+    async (file: FileRecord, agentMode: boolean): Promise<PreparedAttachment> => {
       if (
         isImageNameOrMime(file.original_name, file.mime_type) ||
         isVideoNameOrMime(file.original_name, file.mime_type)
@@ -4719,10 +4752,10 @@ export function ChatCanvasPage() {
         return file;
       }
       try {
-        // B1-8: parse runs on the durable queue; wait for the job to finish.
-        const parseJob = await parseFile(file.id);
-        await pollParseJob(parseJob);
-        return file;
+        const latest = await getLatestDocumentJob(file.id);
+        const parseJob = latest?.file_id === file.id && (latest.status === "queued" || latest.status === "running")
+          ? latest : await parseFile(file.id);
+        return { ...file, parseJob };
       } catch (error) {
         if (agentMode && error instanceof ApiError) {
           toast.message(
@@ -4733,11 +4766,9 @@ export function ChatCanvasPage() {
         throw new Error(
           translateUi("“{v0}”解析失败或为旧格式：{v1}。请切换到智能体模式，或者删除该文件后再发送。", "“{v0}” could not be parsed or uses a legacy format: {v1}. Switch to Agent mode or remove it before sending.", { v0: String(file.original_name), v1: String(error instanceof Error ? error.message : translateUi("未知错误", "Unknown error")) }),
         );
-      } finally {
-        await queryClient.invalidateQueries({ queryKey: workspaceQueryKey(workspaceId, "files") });
       }
     },
-    [nativeAudioAvailable, queryClient, storedAudioTranscriptionProvider, workspaceId, uiLocale()],
+    [nativeAudioAvailable, storedAudioTranscriptionProvider, uiLocale()],
   );
 
   const uploadAndIndex = useCallback(
@@ -5239,7 +5270,7 @@ export function ChatCanvasPage() {
           }),
         );
         if (viewingComposerScopeRef.current !== conversationResetKey) return false;
-        const attachmentFiles = [...preparedPendingFiles, ...uploaded].filter(
+        const attachmentFiles: PreparedAttachment[] = [...preparedPendingFiles, ...uploaded].filter(
           (file, index, files) =>
             files.findIndex((candidate) => candidate.id === file.id) === index,
         );
@@ -5260,7 +5291,12 @@ export function ChatCanvasPage() {
             showComposerNotice(translateUi("请补充要生成的画面描述。", "Describe the image you want to generate."));
           return false;
         }
-        if (!goalMode && requestedGenerationMode === "text" && requestsTeachBack(content)) {
+        const teachBack = !goalMode && requestedGenerationMode === "text" && requestsTeachBack(content);
+        // These workflows do not use the chat stream's attachment gate.
+        if (teachBack || (goalMode && !effectiveAgentMode)) {
+          await Promise.all(attachmentFiles.map(file => file.parseJob && pollParseJob(file.parseJob)));
+        }
+        if (teachBack) {
           const source = sessionId !== "new" ? sessionId : undefined;
           const practice = await createSession({
             title: translateUi("换我来讲", "Teach back"), teach_back: true,
@@ -5401,6 +5437,7 @@ export function ChatCanvasPage() {
         : null;
     const messageId =
       handle?.messageId ??
+      handle?.attachmentWaitId ??
       (activeStreamSessionId.current === streamSessionId ? activeMessageId.current : null) ??
       stopState.messageId ??
       fallbackRunningMessageId;
@@ -5411,6 +5448,11 @@ export function ChatCanvasPage() {
     setStopState({ phase: "requesting", messageId });
     const operation = (async () => {
       try {
+        if (messageId === handle?.attachmentWaitId) {
+          await cancelSessionMessage(streamSessionId, messageId);
+          setStopState({ phase: "idle" });
+          return true;
+        }
         const snapshot = await requestConfirmedStop({
           cancel: () => cancelSessionMessage(streamSessionId, messageId),
           snapshot: () => getMessageSnapshot(streamSessionId, messageId),

@@ -445,9 +445,12 @@ def _execute_claimed_job(queue, job, settings, on_heartbeat):
                     queue.complete(job)
                 elif status == "cancelled":
                     queue.cancel_claimed(job)
+                elif status == "queued":
+                    # Another worker is indexing this file or the workspace is full.
+                    queue.rearm(job, delay_seconds=2)
                 else:
                     code = code or "document_execution_incomplete"
-                    queue.fail(job, code, error_code=code, retryable=status == "queued")
+                    queue.fail(job, code, error_code=code, retryable=False)
             elif job.kind == CHAT_GOAL_JOB_KIND:
                 from app.services.chat_goals import run_goal_round
 
@@ -656,7 +659,11 @@ async def supervise_durable_queue(stop: asyncio.Event, *, goal_lane: bool, lane:
         # The queued-turn claim still fences and orders each individual session.
         async with asyncio.TaskGroup() as group:
             for name in ("general", *DURABLE_LANE_KINDS):
-                count = getattr(get_settings(), "durable_queue_dispatch_concurrency", 2) if name == "dispatch" else 1
+                count = 1
+                if name == "dispatch":
+                    count = getattr(get_settings(), "durable_queue_dispatch_concurrency", 2)
+                elif name == "documents":
+                    count = max(1, min(10, getattr(get_settings(), "max_concurrent_document_jobs", 10)))
                 for _ in range(count):
                     group.create_task(supervise_durable_queue(stop, goal_lane=False, lane=name))
         return

@@ -355,13 +355,16 @@ const generationConnectTimeout = 120_000
 export function streamSessionMessage(
   sessionId: string,
   payload: MessageCreateRequest,
-  options: ApiStreamOptions = {},
+  options: ApiStreamOptions & { documentJobIds?: string[] } = {},
 ): AsyncGenerator<SseEvent<SessionMessageStreamData>> {
+  const { documentJobIds, ...streamOptions } = options
+  const query = new URLSearchParams()
+  for (const id of documentJobIds ?? []) query.append('document_job_id', id)
   return apiClient.postSse<SessionMessageStreamData, MessageCreateRequest & { client_location?: ClientLocation }>(
-    `/sessions/${encodeURIComponent(sessionId)}/messages/stream`,
+    `/sessions/${encodeURIComponent(sessionId)}/messages/stream${query.size ? `?${query}` : ''}`,
     { ...payload, response_locale: getLocale(), client_location: payload.generation_mode === 'image' ? undefined : clientLocation(),
       timezone_name: payload.timezone_name ?? Intl.DateTimeFormat().resolvedOptions().timeZone },
-    { ...options, timeoutMs: options.timeoutMs ?? generationConnectTimeout },
+    { ...streamOptions, timeoutMs: options.timeoutMs ?? generationConnectTimeout },
   )
 }
 

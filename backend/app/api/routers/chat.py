@@ -47,6 +47,7 @@ from app.core.database import release_idle_connection
 from app.core.errors import AppError
 from app.domain.schemas import teach_back as tb
 from app.services.teach_back import TeachBackService
+from app.services.chat_attachment_progress import attachment_jobs, cancel_attachment_wait, wait_for_attachments
 from app.services.project_files import ProjectFileAction, ProjectFiles
 from app.services.location import LocationPreferences, LocationRequest, LocationResolver, WeatherLocationRequest, location_preference_key
 from app.services.user_preferences import WorkspaceUserPreferences
@@ -408,6 +409,7 @@ def _detached_message_stream(
     session_factory: sessionmaker,
     lease: AdmissionTicket | None = None,
     location_resolver: LocationResolver | None = None,
+    parse_jobs: dict[str, str] | None = None,
 ):
     """Run generation independently from the HTTP subscriber.
 
@@ -424,6 +426,10 @@ def _detached_message_stream(
         # sweeps and the WAL TRUNCATE checkpoint defer while it runs (P3-S1).
         from app.core.database import enter_active_stream, exit_active_stream
 
+        if parse_jobs:
+            ready = yield from wait_for_attachments(session_factory, workspace_id, session_id, principal.user_id, parse_jobs)
+            if not ready:
+                return
         enter_active_stream()
         try:
             with session_factory() as worker_db:
@@ -2106,6 +2112,7 @@ def stream_message(
         str | None,
         Query(min_length=1, max_length=128),
     ] = None,
+    document_job_id: Annotated[list[str] | None, Query(max_length=20)] = None,
 ) -> StreamingResponse:
     require_session_access(session_id, "write", db, context)
     turn_latency.mark("auth_ready")
@@ -2145,11 +2152,13 @@ def stream_message(
             purpose="preflight",
         )
     turn_latency.mark("preflight_service_ready")
+    jobs = attachment_jobs(db, context.workspace_id, payload.file_ids, document_job_id) if payload.generation_mode == "text" else {}
     stream_service.preflight_create_stream(
         session_id,
         payload,
         idempotency_key=idempotency_key,
         last_event_id=after_event_id or last_event_id,
+        **({"pending_file_ids": frozenset(jobs.values())} if jobs else {}),
     )
     turn_latency.mark("preflight_done")
 
@@ -2160,6 +2169,7 @@ def stream_message(
     response = StreamingResponse(
         _detached_message_stream(
             context=context,
+            parse_jobs=jobs,
             settings=settings,
             session_id=session_id,
             payload=payload,
@@ -2382,6 +2392,10 @@ def promote_concept_branch(
 
 @router.post("/{session_id}/messages/{message_id}/cancel", response_model=ActionResponse)
 def cancel_message(session_id: str, message_id: str, db: DB, context: CurrentWorkspace, settings: AppSettings) -> ActionResponse:
+    if message_id.startswith("attachment-wait-"):
+        require_session_access(session_id, "write", db, context)
+        cancel_attachment_wait(context.workspace_id, session_id, context.principal.user_id, message_id)
+        return ActionResponse(status="cancelled", message="Stopped waiting for attachments", resource_id=message_id)
     version_id = service(db, context, settings, purpose="read").cancel_message(session_id, message_id)
     return ActionResponse(status="cancelled", message="The message was cancelled", resource_id=version_id)
 
