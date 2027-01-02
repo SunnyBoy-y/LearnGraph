@@ -5165,7 +5165,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <!-- Connection paths (before components for correct z-order) -->
         <path data-edge-from="client" data-edge-to="frontend" data-edge-label="HTTPS / WebView" data-edge-key="0" data-edge-id="client-frontend" data-composition-points="150,335;195,335" d="M 150 335 L 195 335" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="frontend" data-edge-to="api" data-edge-label="REST / SSE" data-edge-key="1" data-edge-id="frontend-api" data-composition-points="335,335;365,335" d="M 335 335 L 365 335" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="api" data-edge-to="data" data-edge-label="会话、消息、记忆写入" data-edge-key="2" data-edge-id="api-data" data-composition-points="520,332;550,332;550,175;580,175" d="M 520 332 L 542 332 Q 550 332 550 324 L 550 183 Q 550 175 558 175 L 580 175" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="api" data-edge-to="data" data-edge-label="会话与消息写入" data-edge-key="2" data-edge-id="api-data" data-composition-points="520,332;550,332;550,175;580,175" d="M 520 332 L 542 332 Q 550 332 550 324 L 550 183 Q 550 175 558 175 L 580 175" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         <path data-edge-from="api" data-edge-to="scheduler" data-edge-label="durable task / resume" data-edge-key="3" data-edge-id="api-scheduler" data-composition-points="442.5,378;442.5,424;610,424;610,470" d="M 442.5 378 L 442.5 416 Q 442.5 424 450.5 424 L 602 424 Q 610 424 610 432 L 610 470" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         <path data-edge-from="api" data-edge-to="sandboxd" data-edge-label="Sandbox API :8090" data-edge-key="4" data-edge-id="api-sandboxd" data-composition-points="520,346;730,346" d="M 520 346 L 730 346" class="a-security" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
         <path data-edge-from="api" data-edge-to="providers" data-edge-label="模型 / 搜索调用" data-edge-key="5" data-edge-id="api-providers" data-composition-points="442.5,300;442.5,250;1090,250;1090,210" d="M 442.5 300 L 442.5 258 Q 442.5 250 450.5 250 L 1082 250 Q 1090 250 1090 242 L 1090 210" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
@@ -5309,9 +5309,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="321" y="286" width="58" height="14" rx="3" class="c-mask"/>
           <text x="350" y="296" class="t-backend" font-size="8" text-anchor="middle">REST / SSE</text>
         </g>
-        <g data-detail="context" data-edge-from="api" data-edge-to="data" data-edge-label="会话、消息、记忆写入" data-edge-key="2" data-edge-id="api-data">
+        <g data-detail="context" data-edge-from="api" data-edge-to="data" data-edge-label="会话与消息写入" data-edge-key="2" data-edge-id="api-data">
           <rect x="497" y="263.5" width="106" height="14" rx="3" class="c-mask"/>
-          <text x="550" y="273.5" class="t-backend" font-size="8" text-anchor="middle">会话、消息、记忆写入</text>
+          <text x="550" y="273.5" class="t-backend" font-size="8" text-anchor="middle">会话与消息写入</text>
         </g>
         <g data-detail="context" data-edge-from="api" data-edge-to="scheduler" data-edge-label="durable task / resume" data-edge-key="3" data-edge-id="api-scheduler">
           <rect x="470.85" y="396" width="110.8" height="14" rx="3" class="c-mask"/>
@@ -5583,7 +5583,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </div>
         <ul>
           <li>&bull; 用户端 → React/Vite → FastAPI</li>
-          <li>&bull; API 通过 JSON/SSE 传输并把会话、消息与记忆写入 SQLite/WAL</li>
+          <li>&bull; API 通过 JSON/SSE 传输并把会话与消息写入 SQLite/WAL</li>
           <li>&bull; 需要执行时由 API 调用 sandboxd，再进入隔离运行时</li>
         </ul>
       </div>

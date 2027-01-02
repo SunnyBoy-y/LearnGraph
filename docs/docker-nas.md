@@ -10,7 +10,7 @@
 
 ~~~sh
 docker compose -p learngraph \
-  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose \
   up -d --no-build --wait --wait-timeout 600
 ~~~
 
@@ -26,7 +26,7 @@ LEARNGRAPH_CORS_ORIGINS=["http://192.168.1.100:18000"]
 
 ~~~sh
 docker compose --env-file .env -p learngraph \
-  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose \
   up -d --no-build --wait --wait-timeout 600
 ~~~
 
@@ -40,11 +40,11 @@ docker compose --env-file .env -p learngraph \
 
 ~~~sh
 docker compose -p learngraph \
-  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose \
   cp release-updater:/opt/learngraph/deploy/data/updater/images.json ./updater-images.json
 
 docker compose -p learngraph \
-  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose \
+  -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose \
   -f ./updater-images.json up -d --no-build --pull never --wait
 ~~~
 
@@ -60,7 +60,7 @@ docker run --rm \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD:$PWD" -w "$PWD" \
   --entrypoint python3 \
-  ghcr.io/sunnyboy-y/learngraph:v0.8.6-updater \
+  ghcr.io/sunnyboy-y/learngraph:v0.8.7-updater \
   /opt/learngraph/install.py --host 192.168.1.100
 ~~~
 

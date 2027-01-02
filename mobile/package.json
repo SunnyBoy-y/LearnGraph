@@ -1,7 +1,7 @@
 {
   "name": "learngraph-mobile",
   "private": true,
-  "version": "0.16.7",
+  "version": "0.16.8",
   "type": "module",
   "description": "LearnGraph Android 相机优化版，使用服务器 Web 界面和本机相机、语音、下载能力",
   "scripts": {

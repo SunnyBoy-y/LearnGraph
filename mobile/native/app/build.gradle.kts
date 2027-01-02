@@ -14,8 +14,8 @@ android {
         minSdk = 23
         targetSdk = 35
         // Camera WebShell releases increment both values independently of the desktop VERSION.
-        versionCode = 45
-        versionName = "0.16.7"
+        versionCode = 46
+        versionName = "0.16.8"
     }
 
     buildTypes {

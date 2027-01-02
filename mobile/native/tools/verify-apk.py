@@ -12,7 +12,7 @@ metadata = json.loads((apk.parent / 'output-metadata.json').read_text(encoding='
 entry = next(item for item in metadata['elements'] if item['outputFile'] == apk.name)
 if metadata['applicationId'] != 'com.learngraph.mobile' or metadata['variantName'] != 'compact':
     sys.exit('Expected the LearnGraph Compact package')
-if entry['versionName'] != version or entry['versionCode'] < 45:
+if entry['versionName'] != version or entry['versionCode'] < 46:
     sys.exit('Android package version must match the mobile release line')
 
 assets = project / 'app/src/main/assets'

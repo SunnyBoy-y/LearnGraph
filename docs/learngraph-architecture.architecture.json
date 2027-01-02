@@ -370,7 +370,7 @@
       "id": "api-data",
       "from": "api",
       "to": "data",
-      "label": "会话、消息、记忆写入",
+      "label": "会话与消息写入",
       "variant": "emphasis",
       "labelDy": 30.0
     },
@@ -460,7 +460,7 @@
       "title": "主要请求路径",
       "items": [
         "用户端 → React/Vite → FastAPI",
-        "API 通过 JSON/SSE 传输并把会话、消息与记忆写入 SQLite/WAL",
+        "API 通过 JSON/SSE 传输并把会话与消息写入 SQLite/WAL",
         "需要执行时由 API 调用 sandboxd，再进入隔离运行时"
       ]
     },

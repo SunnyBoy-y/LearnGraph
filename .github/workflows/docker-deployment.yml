@@ -6,7 +6,7 @@ on:
       version:
         description: Existing stable release tag to complete
         required: true
-        default: v0.8.6
+        default: v0.8.7
       reuse_images:
         description: Reuse existing public images; still run all deployment and OCI checks
         type: boolean
@@ -281,5 +281,5 @@ jobs:
           RELEASE_TAG: ${{ inputs.version || github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          sed "s/v0.8.6/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
+          sed "s/v0.8.7/$RELEASE_TAG/g" docs/docker-nas.md > "$RUNNER_TEMP/bundle/NAS_INSTALL.md"
           gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/bundle/docker-compose.yml" "$RUNNER_TEMP/bundle/docker-compose.oci.yml" "$RUNNER_TEMP/bundle/VERSION" "$RUNNER_TEMP/bundle/NAS_INSTALL.md" --clobber

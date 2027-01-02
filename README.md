@@ -116,8 +116,8 @@ Install the APK, enter the address of your Docker-hosted LearnGraph server, and 
 With Docker Compose 5.5.1+, pull and start the prebuilt release without downloading source code (Linux amd64):
 
 ```bash
-docker compose -p learngraph -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose pull
-docker compose -p learngraph -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.6-compose up -d --no-build --wait --wait-timeout 600
+docker compose -p learngraph -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose pull
+docker compose -p learngraph -f oci://ghcr.io/sunnyboy-y/learngraph:v0.8.7-compose up -d --no-build --wait --wait-timeout 600
 ```
 
 Open `http://127.0.0.1:18000`. See [NAS deployment and in-app updates](docs/docker-nas.md) for LAN access, updates, rollback, or installation without Compose.
@@ -168,7 +168,6 @@ By default, the frontend runs at `http://127.0.0.1:5173`, the API at `http://127
 | 🤖 **Learning Agent & Multi-Tab Sidebar** | Explains concepts, designs exercises, runs code, and manages multiple learning files and chat sessions with a browser-style tabbed sidebar. |
 | 🧩 **Interactive Labs & Sub-Apps** | Generates interactive study guides, simulations, mini-apps, and quizzes from graph nodes; user actions inside sub-apps feed back to the Agent. |
 | 🛡 **Isolated Code Sandbox** | In Docker deployments, runs Agent code and file tasks inside an isolated Docker sandbox (`sandboxd`) with network disabled by default and explicit egress authorization. |
-| 🧠 **Long-Term Memory** | Records traceable learning events and sources, retrieves relevant context per task, and supports memory governance. |
 | 🔎 **Paper Reader & Research Library** | Built-in **Paper Reader** for side-by-side breakdown and Q&A, uploaded media/doc parsing, web search with citations, and OpenAlex / arXiv BibTeX export. |
 | 🎙 **Full-Duplex Voice** | Talk and interrupt in real time with sentence-level captions. Voice and text share sessions, memory, and learning evidence; playback can use browser TTS or a cloud engine. |
 | ⏱ **Goals & Scheduled Tasks** | Run pausable multi-turn `/goal` workflows in chat and schedule authorized Skill or MCP tasks. |
