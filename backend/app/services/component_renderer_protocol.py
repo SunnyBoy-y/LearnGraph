@@ -151,6 +151,7 @@ RENDERER_PAYLOAD_SCHEMAS: dict[str, dict[str, Any]] = {
         "additionalProperties": False,
         "required": ["token", "component_id", "render_ref"],
         "properties": {
+            "accepts_analysis_purpose": {"type": "boolean"},
             "token": {"type": "string", "minLength": 32, "maxLength": 128},
             "component_id": {"type": "string", "maxLength": 120},
             "render_ref": {"type": "string", "maxLength": 64},

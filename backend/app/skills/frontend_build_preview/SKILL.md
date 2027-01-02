@@ -48,8 +48,9 @@ __lgSubapp.onState((state, version) => { /* 渲染反馈 */ });
 // 订阅通道状态（ready / persisted / rejected / retrying）
 __lgSubapp.onStatus((status, detail) => { /* 页面显示"正在发送/已提交/重试中" */ });
 
-// 触发"数据分析"（内置分析入口，见第 4 节）
-__lgSubapp.requestAnalysis('找出反复修改和停留最长的题目');
+// 一次点击只调用一次，不要另发 track('analysis.requested', ...)。
+// event_schema.properties 须声明 purpose 为 string，第二个参数补齐契约所需业务字段。
+await __lgSubapp.requestAnalysis('找出反复修改和停留最长的题目', { question_id: 'q1', selected: '链地址法' });
 ```
 
 页面**不要**在 SDK 就绪前假装"已提交"：只有 `onStatus('persisted')` 之后才能把按钮状态标绿；`retrying` 显示"正在重试"，`rejected` 显示失败原因。
@@ -72,7 +73,8 @@ __lgSubapp.requestAnalysis('找出反复修改和停留最长的题目');
     "required": ["question_id", "selected"],
     "properties": {
       "question_id": { "type": "string" },
-      "selected": { "type": "string" }
+      "selected": { "type": "string" },
+      "purpose": { "type": "string" }
     }
   },
   "state_schema": {
@@ -90,7 +92,8 @@ __lgSubapp.requestAnalysis('找出反复修改和停留最长的题目');
     }
   },
   "agent_triggers": [
-    { "event_type": "answer.submitted", "mode": "explicit" }
+    { "event_type": "answer.submitted", "mode": "explicit" },
+    { "event_type": "analysis.requested", "mode": "explicit" }
   ],
   "analytics": {
     "enabled": true,

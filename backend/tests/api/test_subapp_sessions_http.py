@@ -193,6 +193,29 @@ def test_subapp_session_lifecycle_http(client, register_user, auth_headers):
     assert resp.json()["status"] == "terminated"
 
 
+def test_analysis_request_obeys_closed_contract(client, register_user, auth_headers):
+    token, ws, _, _ = register_user()
+    headers = auth_headers(token, ws)
+    with SessionLocal() as db:
+        version_id = _seed_manifest(db, ws)
+        manifest = db.get(ComponentManifestVersion, version_id)
+        manifest.interaction_contract = {**CONTRACT, "event_schema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {"progress": {"type": "number"}},
+        }}
+        db.commit()
+    created = _create_session(client, headers, version_id)
+    assert created["unlock_message"]["payload"]["accepts_analysis_purpose"] is False
+    url = f"/api/v1/subapps/sessions/{created['session_id']}/events"
+    event = {"token": created["token"], "event_type": "analysis.requested"}
+    invalid = client.post(url, headers=headers, json={**event, "payload": {"purpose": "review"}})
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["code"] == "subapp_event_schema_rejected"
+    valid = client.post(url, headers=headers, json={**event, "payload": {"progress": 0}})
+    assert valid.status_code == 202
+    assert valid.json()["event"]["payload"] == {"progress": 0}
+
+
 def test_subapp_session_unknown_id_reaches_service(client, register_user, auth_headers):
     """回归护栏：路由必须到达 SubAppService。
 

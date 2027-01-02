@@ -358,6 +358,10 @@ class SubAppService:
                 "token": raw_token,
                 "component_id": manifest.component_id,
                 "render_ref": render_ref,
+                "accepts_analysis_purpose": (
+                    "purpose" in event_schema.get("properties", {})
+                    or event_schema.get("additionalProperties") is not False
+                ),
             },
             token=raw_token,
         )

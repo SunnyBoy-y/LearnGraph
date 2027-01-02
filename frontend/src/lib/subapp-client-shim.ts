@@ -22,6 +22,7 @@ export const SUBAPP_CLIENT = `// LearnGraph bidirectional subapp client SDK (opa
   if (window.__lgSubapp) return;
   var PENDING = {}, SEQ = 0, TOKEN = null, STATE = null, STATE_VERSION = 0;
   var STATE_HANDLERS = [], STATUS_HANDLERS = [];
+  var analysis = null, acceptsPurpose = true;
   var TIMEOUT_MS = 60000;
   function uuid() {
     return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
@@ -39,21 +40,41 @@ export const SUBAPP_CLIENT = `// LearnGraph bidirectional subapp client SDK (opa
     }
     return dst;
   }
-  function emit(type, data) {
+  function emit(type, data, fromHelper) {
+    // Older bundles track the click and call requestAnalysis in the same turn.
+    // Pair only complementary calls, never two independent submissions.
+    if (type === 'analysis.requested' && analysis && analysis.helper !== !!fromHelper) {
+      var pair = analysis;
+      analysis = null;
+      copyInto(pair.payload, data);
+      pair.flush();
+      return pair.promise;
+    }
+    if (analysis) analysis.flush();
     var payload = copyInto({}, data);
     var clientEventId = uuid();
-    payload.type = type;
-    payload.client_event_id = clientEventId;
-    payload.schema_version = 1;
-    payload.occurred_at = new Date().toISOString();
     var id = ++SEQ;
     var p = new Promise(function (resolve, reject) {
       PENDING[id] = { clientEventId: clientEventId, resolve: resolve, reject: reject };
-      setTimeout(function () {
+      PENDING[id].timer = setTimeout(function () {
         if (PENDING[id]) { delete PENDING[id]; reject(new Error('learngraph subapp event timeout')); }
       }, TIMEOUT_MS);
     });
-    send({ event_type: 'component.event', payload: payload });
+    function flush() {
+      if (flushed) return;
+      flushed = true;
+      if (analysis && analysis.promise === p) analysis = null;
+      payload.type = type;
+      payload.client_event_id = clientEventId;
+      payload.schema_version = 1;
+      payload.occurred_at = new Date().toISOString();
+      send({ event_type: 'component.event', payload: payload });
+    }
+    var flushed = false;
+    if (type === 'analysis.requested') {
+      analysis = { helper: !!fromHelper, payload: payload, promise: p, flush: flush };
+      queueMicrotask(flush);
+    } else flush();
     return p;
   }
   function notifyStatus(status, detail) {
@@ -68,13 +89,15 @@ export const SUBAPP_CLIENT = `// LearnGraph bidirectional subapp client SDK (opa
     if (et === 'renderer.unlock') {
       var up = data.payload || {};
       TOKEN = typeof up.token === 'string' ? up.token : null;
+      acceptsPurpose = up.accepts_analysis_purpose !== false;
       notifyStatus('ready');
       return;
     }
     if (et === 'renderer.state') {
       var sp = data.payload || {};
-      if (typeof sp.version === 'number' && sp.version >= STATE_VERSION) {
-        STATE_VERSION = sp.version;
+      var version = typeof sp.state_version === 'number' ? sp.state_version : sp.version;
+      if (typeof version === 'number' && version >= STATE_VERSION) {
+        STATE_VERSION = version;
         STATE = sp.state || {};
         for (var i = 0; i < STATE_HANDLERS.length; i++) {
           try { STATE_HANDLERS[i](STATE, STATE_VERSION); } catch (e) {}
@@ -88,6 +111,8 @@ export const SUBAPP_CLIENT = `// LearnGraph bidirectional subapp client SDK (opa
       for (var key in PENDING) {
         var entry = PENDING[key];
         if (entry && entry.clientEventId === cid) {
+          if (ap.status === 'retrying') { notifyStatus('retrying', ap); return; }
+          clearTimeout(entry.timer);
           delete PENDING[key];
           var err = new Error(ap.error_code || 'event rejected');
           err.status = ap.status;
@@ -110,8 +135,10 @@ export const SUBAPP_CLIENT = `// LearnGraph bidirectional subapp client SDK (opa
     },
     onStatus: function (handler) { STATUS_HANDLERS.push(handler); },
     ready: function () { return TOKEN !== null; },
-    requestAnalysis: function (purpose) {
-      return emit('analysis.requested', { purpose: typeof purpose === 'string' ? purpose : '' });
+    requestAnalysis: function (purpose, data) {
+      var fields = copyInto({}, data);
+      if (acceptsPurpose) fields.purpose = typeof purpose === 'string' ? purpose : '';
+      return emit('analysis.requested', fields, true);
     }
   };
 })();
