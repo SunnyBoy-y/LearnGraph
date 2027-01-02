@@ -432,3 +432,77 @@ def test_usage_resolves_deleted_provider_names_and_unpriced_filter(client, regis
     unpriced_rows = unpriced_only.json()
     assert len(unpriced_rows) == 2
     assert all(row["cost_amount"] is None for row in unpriced_rows)
+
+
+def test_memory_usage_rollup_and_drilldown_cover_all_operations(client, register_user, auth_headers):
+    token, workspace, provider = setup_native(register_user)
+    headers = auth_headers(token, workspace)
+    operations = [
+        "memory_extraction", "memory_dream", "memory_embedding", "memory_profile_intent",
+        "memory_profile_summary", "memory_profile_verification", "memory_legacy_migration",
+        "context_summarization", "memory_future_operation", "memory",
+    ]
+    unrelated = ["chat", "chat_session_activity_summary", "context_summary", "sticker_embedding", "memoryless"]
+    with SessionLocal() as db:
+        def add(feature, *, currency="USD", stage="settled", cost="0.0000001"):
+            db.add(UsageEvent(workspace_id=workspace, provider_id=provider, model_id="exact", feature=feature,
+                currency=currency, record_stage=stage, input_tokens=1, total_tokens=1,
+                cost_amount=cost, cost_status="priced" if cost else "unpriced"))
+
+        for operation in operations + unrelated:
+            add(operation)
+        add("memory_dream", cost=None)
+        add("memory_extraction", currency=None, cost=None)
+        add("memory_dream", currency="CNY")
+        add("memory_dream", stage="released", cost=None)
+        add("memory_embedding", stage="reserved", cost=None)
+        db.commit()
+
+    def get(path, **params):
+        response = client.get(f"/api/v1/usage/{path}", headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    summary = get("summary")
+    by_feature = {row["label"]: row for row in summary["breakdown"]["feature"]}
+    assert set(by_feature) == {"memory", *unrelated}
+    assert by_feature["memory"] == dict(label="memory", attempts=11, total_tokens=11,
+                                         unknown_events=1, cost_amount="0.000001")
+    assert summary["attempts"] == summary["total_tokens"] == 16
+    assert summary["cost_amount"] == "0.0000015"
+    assert summary["breakdown"]["model_id"][0]["attempts"] == 16
+    filtered = get("summary", feature="memory")
+    assert filtered["breakdown"]["feature"] == [by_feature["memory"]]
+    assert filtered["unknown_currency_events"] == filtered["unpriced_events"] == 1
+    assert get("summary", currency="CNY", feature="memory")["attempts"] == 1
+    rows = get("events", feature="memory", limit=4) + get("events", feature="memory", offset=4)
+    assert sorted(row["feature"] for row in rows) == sorted([*operations, "memory_dream"])
+    assert len({row["id"] for row in rows}) == 11
+    assert len(get("events", feature="memory_dream")) == 2
+    assert [r["feature"] for r in get("events", feature="memory", unpriced_only=True)] == ["memory_dream"]
+    assert [r["feature"] for r in get("events", feature="memory", unknown_currency=True)] == ["memory_extraction"]
+
+    response = client.delete("/api/v1/usage/events?currency=USD&feature=memory", headers=headers)
+    assert response.json() == {"archived_count": 11}
+    assert {r["feature"] for r in get("events")} == set(unrelated)
+    assert len(get("events", feature="memory", archived="only")) == 11
+    assert get("summary", feature="memory") == filtered
+
+
+def test_memory_backfill_filters_group_but_prices_original_features(client, register_user, auth_headers):
+    token, workspace, provider = setup_native(register_user)
+    headers = auth_headers(token, workspace)
+    with SessionLocal() as db:
+        BillingService(db, workspace, "test").create_price(provider_id=provider, model_id="exact",
+            feature="memory_dream", currency="USD", input_per_million="2", output_per_million="0")
+        for feature in ("memory_dream", "memory_extraction", "context_summarization", "chat"):
+            db.add(UsageEvent(workspace_id=workspace, provider_id=provider, model_id="exact", feature=feature,
+                currency="USD", record_stage="settled", cost_status="unpriced", input_tokens=1000000,
+                total_tokens=1000000, cost_amount=None))
+        db.commit()
+    result = client.post("/api/v1/usage/prices/backfill?currency=USD&feature=memory", headers=headers)
+    assert result.json()["updated"] == 3
+    rows = client.get("/api/v1/usage/events", headers=headers).json()
+    assert {row["feature"]: row["cost_amount"] for row in rows} == {
+        "memory_dream": "2", "memory_extraction": "0.1", "context_summarization": "0.1", "chat": None,
+    }

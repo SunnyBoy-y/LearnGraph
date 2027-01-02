@@ -37,6 +37,7 @@ import {
   formatRateMoney,
   resolveProviderInfo,
   stamp,
+  usageFeatureGroup,
 } from "./usage-formatting";
 import {
   AdvancedFilterPopover,
@@ -335,7 +336,7 @@ function EventTable({
               activeProvidersMap,
               historicalNames,
             );
-            const featureLabel = formatFeatureLabel(row.feature);
+            const group = usageFeatureGroup(row.feature);
             const cache = cacheEvidence(row);
             const isUnknownCost = row.cost_amount === null || row.currency === null;
             return (
@@ -367,7 +368,12 @@ function EventTable({
                   </p>
                 </td>
                 <td className="p-3">
-                  <span title={row.feature}>{featureLabel}</span>
+                  <span title={row.feature}>{formatFeatureLabel(group)}</span>
+                  {group !== row.feature ? (
+                    <p className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
+                      {formatFeatureLabel(row.feature)}
+                    </p>
+                  ) : null}
                   {row.attempt > 1 ? (
                     <span className="mt-0.5 block whitespace-nowrap text-[11px] text-muted-foreground">
                       {translateUi("第", "No. ")} {row.attempt} {translateUi("次尝试", " attempts")}

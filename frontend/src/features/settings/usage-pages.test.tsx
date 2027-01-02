@@ -8,6 +8,7 @@ import { AuthContext, type AuthContextValue } from "@/features/auth/auth-context
 import { renderWithProviders } from "@/test/render";
 import type { Provider } from "@/types/providers";
 import type { BudgetPolicy, BudgetStatus, UsageEvent, UsageSummary } from "@/types/usage";
+import * as usageFormatting from "./usage-formatting";
 import {
   formatCompactTokens,
   formatDisplayMoney,
@@ -211,6 +212,20 @@ describe("usage-formatting helpers", () => {
     expect(formatFeatureLabel("chat_session_activity_summary")).toBe("会话摘要");
   });
 
+  it("groups memory operations without changing billing scope identifiers", () => {
+    const { usageFeatureGroup, FEATURE_LABELS } = usageFormatting;
+    for (const operation of ["memory_extraction", "memory_dream", "memory_embedding", "memory_profile_intent",
+      "memory_profile_summary", "memory_profile_verification", "memory_legacy_migration", "context_summarization"]) {
+      expect(usageFeatureGroup(operation)).toBe("memory");
+      expect(FEATURE_LABELS[operation]).toBeTruthy();
+    }
+    expect(FEATURE_LABELS).not.toHaveProperty("memory");
+    expect(usageFeatureGroup("memory_future_operation")).toBe("memory");
+    for (const feature of ["memoryless", "sticker_embedding", "context_summary", "chat_session_activity_summary"]) {
+      expect(usageFeatureGroup(feature)).toBe(feature);
+    }
+  });
+
   it("formats compact token numbers and preserves unknown cost semantics", () => {
     expect(formatCompactTokens(466_125_325)).toBe("466.13M");
     expect(formatDisplayMoney("0", "USD", { allUnknown: true })).toBe("待核实");
@@ -290,6 +305,45 @@ describe("UsagePage information architecture", () => {
       query: { archived: "exclude", unknown_currency: true, currency: "USD" },
     }));
     expect(vi.mocked(apiClient.get).mock.calls.filter(([path]) => path === "/usage/summary").length).toBeGreaterThan(1);
+  });
+
+  it("drills into the memory group and exports both the group and the underlying operations", async () => {
+    const user = userEvent.setup();
+    const save = vi.spyOn(usageFormatting, "saveCsv").mockResolvedValue(undefined);
+    const operations = ["memory_dream", "memory_extraction", "context_summarization"];
+    vi.mocked(apiClient.get).mockImplementation(async (path) => {
+      if (path === "/usage/summary") return { ...SUMMARY_FIXTURE, breakdown: {
+        ...SUMMARY_FIXTURE.breakdown,
+        feature: [{ label: "memory", attempts: 3, cost_amount: "0", total_tokens: 4800, unknown_events: 3 }],
+      } };
+      if (path === "/usage/events") return operations.map((feature) => ({ ...EVENTS_FIXTURE[0], id: feature, feature }));
+      return [];
+    });
+    renderUsagePage();
+    const dist = within(await screen.findByLabelText("消耗分布"));
+    await user.click(dist.getByRole("tab", { name: "按功能" }));
+    expect(dist.getByText("记忆")).toBeInTheDocument();
+    expect(dist.getByText("待核实")).toBeInTheDocument();
+    await user.click(dist.getByRole("button", { name: /查看全部功能/ }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "查看明细" }));
+    const table = within(await screen.findByRole("table"));
+    expect(table.getAllByText("记忆")).toHaveLength(3);
+    expect(table.getByText("自主复查（Dream）")).toBeInTheDocument();
+    expect(table.getByText("记忆信息抽取")).toBeInTheDocument();
+    expect(apiClient.get).toHaveBeenCalledWith("/usage/events", expect.objectContaining({
+      query: expect.objectContaining({ feature: "memory", offset: 0 }),
+    }));
+    await user.click(screen.getByRole("button", { name: "导出明细" }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    const [header, ...rows] = save.mock.calls[0][0];
+    expect(rows.map((row) => row[header.indexOf("feature")])).toEqual(operations);
+    expect(rows.map((row) => row[header.indexOf("feature_group")])).toEqual(["memory", "memory", "memory"]);
+    await user.click(screen.getByRole("button", { name: "筛选" }));
+    (await screen.findByLabelText("筛选功能")).focus();
+    await user.keyboard("{Enter}");
+    const list = within(await screen.findByRole("listbox"));
+    expect(list.getByRole("option", { name: "记忆" })).toBeInTheDocument();
+    expect(list.queryByRole("option", { name: /抽取|Dream|长对话自动压缩/ })).not.toBeInTheDocument();
   });
 
   it("limits cache ratios to reported input and distinguishes missing writes from zero", async () => {

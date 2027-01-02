@@ -17,6 +17,14 @@ from app.domain.models import UsageEvent
 E = UsageEvent.__table__.c
 
 
+def usage_feature_filter(column, feature: str):
+    # A reporting group only. Settlement, tariff and budget scopes use the raw feature.
+    if feature == "memory":
+        # The memory worker's rolling summary predates the memory_ namespace.
+        return column.in_(("memory", "context_summarization")) | (func.substr(column, 1, 7) == "memory_")
+    return column == feature
+
+
 class _ReportDays:
     def __init__(self):
         self.lock = Lock()
@@ -105,7 +113,8 @@ def usage_aggregates(db, query, cache_factory, *, committed_key=None):
 def _rollup(db, query, cache_factory):
     sqlite = db.get_bind().dialect.name == "sqlite"
     keys = (
-        E.provider_id, E.model_id, E.feature,
+        E.provider_id, E.model_id,
+        case((usage_feature_filter(E.feature, "memory"), "memory"), else_=E.feature).label("feature"),
         (func.substr(E.created_at, 1, 10) if sqlite else func.date(E.created_at)).label("day"),
         E.record_stage, E.cost_status, E.cost_amount, E.reserved_amount,
         E.input_tokens, E.cached_input_tokens, E.cache_creation_input_tokens,

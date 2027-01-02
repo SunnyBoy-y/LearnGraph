@@ -25,7 +25,7 @@ import type { BillingCurrency, UsageEvent, UsageSummary } from "@/types/usage";
 import { BudgetPanel } from "./usage-budget";
 import { CatalogPanel } from "./usage-catalog";
 import { UsageEventsPanel, type EventAnomalyMode } from "./usage-events";
-import { cacheEvidence, saveCsv } from "./usage-formatting";
+import { cacheEvidence, saveCsv, usageFeatureGroup } from "./usage-formatting";
 import { UsageOverviewPanel } from "./usage-overview";
 
 const PAGE_SIZE = 100;
@@ -308,6 +308,7 @@ function UsageWindow({
             "price_version",
             "units",
             "archived_at",
+            "feature_group",
           ],
           ...all.map((row) => [
             row.workspace_id,
@@ -333,6 +334,7 @@ function UsageWindow({
             row.price_version_id,
             JSON.stringify(row.usage_units),
             row.archived_at,
+            usageFeatureGroup(row.feature),
           ]),
         ],
         filename("events"),

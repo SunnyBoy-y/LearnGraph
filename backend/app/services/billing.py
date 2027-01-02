@@ -17,6 +17,7 @@ from app.domain.models import BudgetAlert, BudgetPolicy, PriceVersion, ProviderC
 from app.providers.models_dev import model_price_entries
 from app.providers import litellm_prices
 from app.services.pricing_catalog import model_origin, official_price_entries
+from app.services.usage_aggregation import usage_feature_filter
 from app.repositories.audit import AuditRepository
 from app.repositories.domain import BudgetAlertRepository, BudgetPolicyRepository, PriceVersionRepository, UsageRepository
 
@@ -775,9 +776,11 @@ class BillingService:
         now = utc_now()
         statement = self.usage.query().where(UsageEvent.record_stage == "settled",
             UsageEvent.cost_amount.is_(None), UsageEvent.cost_status != "non_billable")
-        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("feature", feature)):
+        for name, value in (("provider_id", provider_id), ("model_id", model_id)):
             if value:
                 statement = statement.where(getattr(UsageEvent, name) == value)
+        if feature:
+            statement = statement.where(usage_feature_filter(UsageEvent.feature, feature))
         if unknown_currency:
             statement = statement.where(UsageEvent.currency.is_(None))
         elif currency:

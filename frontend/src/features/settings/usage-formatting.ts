@@ -57,7 +57,8 @@ export const FEATURE_LABELS: Record<string, string> = {
   learngraph_node_merge_classification: "节点合并判定",
   learngraph_multi_node_study: "多节点联合学习",
   memory_embedding: "记忆向量索引",
-  memory_extraction: "记忆整理",
+  memory_extraction: "记忆信息抽取",
+  memory_dream: "自主复查（Dream）",
   context_summarization: "长对话自动压缩",
   memory_profile_summary: "记忆画像汇总",
   memory_profile_verification: "记忆画像校验",
@@ -80,7 +81,13 @@ export const COST_STATUS_LABELS: Record<string, string> = {
   not_executed: "未执行已释放",
 };
 
+// Match the usage report without offering the group as a price or budget scope.
+export function usageFeatureGroup(feature: string): string {
+  return feature.startsWith("memory_") || feature === "context_summarization" ? "memory" : feature;
+}
+
 export function formatFeatureLabel(feature: string): string {
+  if (feature === "memory") return translateUi("记忆", "Memory");
   return FEATURE_LABELS[feature] ?? feature;
 }
 

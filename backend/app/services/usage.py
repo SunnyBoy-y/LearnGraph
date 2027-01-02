@@ -23,6 +23,7 @@ from app.repositories.audit import AuditRepository
 from app.repositories.domain import (
     UsageRepository,
 )
+from app.services.usage_aggregation import usage_aggregates, usage_feature_filter
 
 
 @dataclass(slots=True)
@@ -193,8 +194,6 @@ class UsageService:
         args = dict(
             provider_id=provider_id, model_id=model_id, feature=feature, start_at=start_at, end_at=end_at
         )
-        from app.services.usage_aggregation import usage_aggregates
-
         query = self._filtered_query(currency=currency, _core=True, **args)
         key = (self.workspace_id, currency, provider_id, model_id, feature, start_at, end_at)
         snapshot = self._sqlite_report_snapshot()
@@ -318,9 +317,11 @@ class UsageService:
                      if _core else self.usage.query()).where(
             columns.currency == currency_code(currency) if currency else columns.currency.is_(None)
         )
-        for name, value in (("provider_id", provider_id), ("model_id", model_id), ("feature", feature)):
+        for name, value in (("provider_id", provider_id), ("model_id", model_id)):
             if value:
                 statement = statement.where(getattr(columns, name) == value)
+        if feature:
+            statement = statement.where(usage_feature_filter(columns.feature, feature))
         if start_at:
             statement = statement.where(columns.created_at >= BillingService._as_utc(start_at))
         if end_at:

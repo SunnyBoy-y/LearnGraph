@@ -25,6 +25,7 @@ import {
   formatDateRangeLabel,
   formatFeatureLabel,
   presetToUtcRange,
+  usageFeatureGroup,
   type DatePreset,
 } from "./usage-formatting";
 
@@ -255,11 +256,10 @@ export function AdvancedFilterPopover({
     providerOptions.push({ id: filters.provider_id, label: "已删除的连接" });
   }
 
-  const featureSet = new Set<string>([
-    ...knownFeatures,
-    ...Object.keys(FEATURE_LABELS).filter((k) => k !== "*"),
-    ...(filters.feature ? [filters.feature] : []),
-  ]);
+  const featureSet = new Set(
+    [...knownFeatures, ...Object.keys(FEATURE_LABELS)].filter((key) => key !== "*").map(usageFeatureGroup),
+  );
+  if (filters.feature) featureSet.add(filters.feature);
   const featureOptions = [...featureSet].sort((a, b) =>
     formatFeatureLabel(a).localeCompare(formatFeatureLabel(b), uiLocale()),
   );
