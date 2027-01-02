@@ -112,6 +112,7 @@ from app.providers.remote.balance import (
     BalanceReport,
     ProviderBalanceError,
     detect_balance_vendor,
+    fetch_aiapi_network_balance,
     fetch_dashscope_balance,
     fetch_gateway_billing_balance,
     fetch_moonshot_balance,
@@ -3248,6 +3249,7 @@ class ProviderService:
                 "moonshot": fetch_moonshot_balance,
                 "siliconflow": fetch_siliconflow_balance,
                 "openrouter": fetch_openrouter_balance,
+                "aiapi_network": fetch_aiapi_network_balance,
             }.get(vendor or "")
             if fetcher is None:
                 if provider.provider_type in self._GATEWAY_BILLING_PROVIDER_TYPES and (

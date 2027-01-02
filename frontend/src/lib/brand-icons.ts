@@ -6,6 +6,7 @@
 // tile. The marks are now shipped as build-time assets so icon rendering
 // never depends on the network.
 
+import aiapiNetworkMark from "@/assets/brands/aiapi-network.svg";
 import alibabaMark from "@/assets/brands/alibaba.svg";
 import anysearchMark from "@/assets/brands/anysearch.ico";
 import contextDevMark from "@/assets/brands/context-dev.png";
@@ -44,6 +45,7 @@ import xiaomiMark from "@/assets/brands/si-xiaomi.svg";
  * `brandId` values in provider-pages.tsx, so a single lookup serves both.
  */
 const BRAND_ICONS: Record<string, string> = {
+  aiapi_network: aiapiNetworkMark,
   alibaba: alibabaMark,
   anthropic: anthropicMark,
   anysearch: anysearchMark,

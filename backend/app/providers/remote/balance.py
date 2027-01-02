@@ -112,6 +112,8 @@ def detect_balance_vendor(base_url: str | None) -> str | None:
         return "siliconflow"
     if host == "openrouter.ai":
         return "openrouter"
+    if host == "api.aiapi.network":
+        return "aiapi_network"
     return None
 
 
@@ -288,6 +290,37 @@ def fetch_openrouter_balance(
             )
         ],
         notice=f"累计充值 ${_fmt(credits)}，已消耗 ${_fmt(usage)}。",
+    )
+
+
+def fetch_aiapi_network_balance(
+    *,
+    base_url: str,
+    api_key: str,
+    timeout_seconds: float = 15.0,
+    transport: httpx.BaseTransport | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> BalanceReport:
+    """AI API (aiapi.network) balance: GET /v1/credits (sub-keys get a 403)."""
+
+    del base_url  # Only the verified official origin may receive the key.
+    payload = _get_json(
+        "https://api.aiapi.network/v1/credits",
+        api_key=api_key,
+        timeout_seconds=timeout_seconds,
+        transport=transport,
+        extra_headers=extra_headers,
+    )
+    balance = _as_amount(payload.get("balance_usd"), label="balance_usd")
+    spent = _as_amount(
+        payload.get("spent_this_month_usd"), label="spent_this_month_usd"
+    )
+    return BalanceReport(
+        vendor="aiapi_network",
+        vendor_label="AI API (aiapi.network)",
+        is_available=balance > 0,
+        infos=[BalanceInfo(currency="USD", total_balance=_fmt(balance))],
+        notice=f"本月已消耗 ${_fmt(spent)}。",
     )
 
 
