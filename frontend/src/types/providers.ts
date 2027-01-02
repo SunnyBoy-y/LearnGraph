@@ -322,6 +322,7 @@ const BALANCE_OFFICIAL_HOSTS = new Set([
   "api.siliconflow.cn",
   "api.siliconflow.com",
   "openrouter.ai",
+  "api.aiapi.network",
 ]);
 
 /** Official origins verified to NOT expose any key-based balance endpoint. */
