@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { BrushCleaning, ChevronDown, ChevronRight, Check, Database, FileCode2, Files, Folder, FolderOpen, LoaderCircle, RotateCw, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { cleanLibrary, restoreLibraryFile, scanLibrary, type CleanupFile } from '@/api/file-library';
+import { BrushCleaning, ChevronDown, ChevronRight, Check, Database, EyeOff, FileCode2, Files, Folder, FolderOpen, LoaderCircle, RotateCw, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { cleanLibrary, restoreLibraryFile, scanLibrary, type CleanupFile, type StorageReport } from '@/api/file-library';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import './library-storage.css';
@@ -92,6 +92,45 @@ function FileChoices({items, ids, toggle, bytes}: {items: CleanupFile[]; ids: Se
   </label>)}{items.length > limit && <Button variant="ghost" size="sm" onClick={() => setLimit(limit + 40)}>显示更多</Button>}</div>;
 }
 
+function readIgnored(key: string) {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+    if (Array.isArray(ids)) return new Set(ids.filter((id): id is string => typeof id === 'string'));
+  } catch { /* Invalid or unavailable local preferences. */ }
+  return new Set<string>();
+}
+
+function useMissingOriginals(workspaceId: string, report?: StorageReport) {
+  const key = `lg-library-ignored-originals:${workspaceId}`;
+  const [ignoredIds, setIgnoredIds] = useState(() => readIgnored(key));
+  const originals = report?.missing ?? [];
+  const missing = originals.filter(item => !ignoredIds.has(item.id));
+  const ignored = originals.filter(item => ignoredIds.has(item.id));
+
+  const save = useCallback((ids: Set<string>) => {
+    setIgnoredIds(ids);
+    try {
+      if (ids.size) localStorage.setItem(key, JSON.stringify([...ids]));
+      else localStorage.removeItem(key);
+    } catch { /* Keep the choice in memory when storage is blocked. */ }
+  }, [key]);
+
+  useEffect(() => {
+    // Only a complete owner scan can retire an ignore after the original returns.
+    if (report?.managed_bytes != null && ignored.length < ignoredIds.size) {
+      save(new Set(ignored.map(item => item.id)));
+    }
+  }, [report, ignored, ignoredIds.size, save]);
+
+  function setIgnored(id: string, ignore: boolean) {
+    const next = new Set(ignoredIds);
+    if (ignore) next.add(id);
+    else next.delete(id);
+    save(next);
+  }
+  return { missing, ignored, setIgnored };
+}
+
 export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; bytes: (n: number) => string }) {
   const [open, setOpen] = useState(false);
   const [choices, setChoices] = useState(new Map<string, boolean>());
@@ -101,8 +140,9 @@ export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; by
     retry: false, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false, gcTime: 0 });
   const clean = useMutation({ mutationFn: cleanLibrary, onSettled: () => setConfirming(false) });
   const repair = useMutation({mutationFn: restoreLibraryFile, onSuccess: () => { void scan.refetch(); }});
-  const files = open && !scan.isFetching ? scan.data?.items ?? [] : [];
-  const missing = open && !scan.isFetching ? scan.data?.missing ?? [] : [];
+  const report = open && !scan.isFetching && !scan.error ? scan.data : undefined;
+  const files = report?.items ?? [];
+  const { missing, ignored, setIgnored } = useMissingOriginals(workspaceId, report);
   const selected = files.filter(item => choices.get(item.id) ?? (item.kind !== 'unregistered' && item.kind !== 'work')).slice(0, 2000);
   const merges = selected.filter(item => item.kind === 'duplicate').length;
   const ids = new Set(selected.map(item => item.id));
@@ -145,7 +185,7 @@ export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; by
             <div className="cleaner-status">{status}</div>
             {scanning ? <p>{clean.isPending ? '正在复核引用并释放空间…' : repair.isPending ? '正在核对原件内容…' : '正在检查文件和引用…'}</p>
               : error ? <p>{error.message}</p>
-              : !done && !files.length && missing.length ? <p>请展开下方列表，恢复副本或选择与原件内容一致的文件。</p>
+              : !done && !files.length && missing.length ? <p>{missing.length} 项缺失原件待处理</p>
               : <><div className="cleaner-amount">{size} <span>{unit}</span></div>
                 <p>{done ? `已释放空间 · ${clean.data?.count} 项` : `预计释放 · 已选 ${selected.length} / ${files.length} 项`}</p></>}
           </div>
@@ -158,13 +198,28 @@ export function LibraryCleanup({ workspaceId, bytes }: { workspaceId: string; by
           <summary><TriangleAlert size={16}/>缺失原件 · {missing.length} 项<ChevronDown size={15}/></summary>
           {missing.map(item => <div key={item.id}>
             <span>{item.name}<small>{bytes(item.size_bytes)} · {item.references} 处目录引用</small></span>
-            {item.recoverable ? <Button size="sm" variant="outline" disabled={scanning} onClick={() => repair.mutate({id:item.id})}>恢复副本</Button>
-              : <label className="cleaner-replace">选择原件<input type="file" aria-label={`选择原件：${item.name}`} disabled={scanning} onChange={event => {
-                  const file = event.target.files?.[0]; event.target.value = '';
-                  if (file) repair.mutate({id:item.id, file});
-                }} /></label>}
+            <div className="cleaner-original-actions">
+              {item.recoverable ? <Button size="sm" variant="outline" disabled={scanning} onClick={() => repair.mutate({id:item.id})}>恢复副本</Button>
+                : <label className="cleaner-replace">选择原件<input type="file" aria-label={`选择原件：${item.name}`} disabled={scanning} onChange={event => {
+                    const file = event.target.files?.[0]; event.target.value = '';
+                    if (file) repair.mutate({id:item.id, file});
+                  }} /></label>}
+              <Button size="sm" variant="ghost" className="text-muted-foreground" disabled={scanning} aria-label={`忽略：${item.name}`}
+                onClick={() => {
+                  if (repair.variables?.id === item.id) repair.reset();
+                  setIgnored(item.id, true);
+                }}>忽略</Button>
+            </div>
           </div>)}
           {repair.error && <p role="alert">{repair.error.message}</p>}
+        </details>}
+        {!error && !done && !confirming && ignored.length > 0 && <details className="cleaner-missing cleaner-ignored">
+          <summary><EyeOff size={16}/>已忽略 · {ignored.length} 项<ChevronDown size={15}/></summary>
+          {ignored.map(item => <div key={item.id}>
+            <span>{item.name}<small>{bytes(item.size_bytes)} · {item.references} 处目录引用</small></span>
+            <Button size="sm" variant="ghost" disabled={scanning} aria-label={`取消忽略：${item.name}`}
+              onClick={() => setIgnored(item.id, false)}>取消忽略</Button>
+          </div>)}
         </details>}
         {repair.isSuccess && !scanning && !done && <p className="cleaner-note" role="status"><Check size={16}/>原件已恢复，原有引用可继续使用。</p>}
         {!scan.isFetching && !error && !done && !confirming && files.length > 0 && <fieldset className="cleaner-categories" disabled={scanning}>

@@ -31,12 +31,18 @@
 .cleaner-missing { margin-inline: 20px; min-width: 0; font-size: 13px; }
 .cleaner-missing summary, .cleaner-missing > div { display: flex; align-items: center; gap: 8px; padding: 9px 0; }
 .cleaner-missing summary { color: var(--foreground); cursor: pointer; font-weight: 500; }
-.cleaner-missing summary svg:first-child { color: var(--destructive); }
+.cleaner-missing:not(.cleaner-ignored) summary svg:first-child { color: var(--destructive); }
+.cleaner-ignored summary { color: var(--muted-foreground); }
 .cleaner-missing summary svg:last-child { margin-left: auto; }
 .cleaner-missing[open] summary svg:last-child { transform: rotate(180deg); }
 .cleaner-missing > div { border-top: 1px solid var(--border); justify-content: space-between; overflow-wrap: anywhere; }
+.cleaner-original-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.cleaner-replace { display: inline-flex; align-items: center; min-height: 28px; position: relative; overflow: hidden; flex-shrink: 0; color: var(--clean-accent); font-weight: 500; }
+@media (max-width: 480px) {
+  .cleaner-missing:not(.cleaner-ignored) > div { flex-direction: column; align-items: stretch; gap: 4px; }
+  .cleaner-original-actions { justify-content: flex-end; }
+}
 .cleaner-missing p { color: var(--destructive); }
-.cleaner-replace { position: relative; overflow: hidden; flex-shrink: 0; color: var(--clean-accent); font-weight: 500; }
 .cleaner-replace input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .cleaner-replace:focus-within { outline: 2px solid var(--ring); }
 .library-cleaner .cleaner-actions { position: sticky; bottom: 0; z-index: 1; background: var(--background); }
