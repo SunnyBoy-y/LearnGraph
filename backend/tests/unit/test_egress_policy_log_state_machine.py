@@ -75,8 +75,8 @@ def test_expired_snapshot_is_reported_once_per_revision(tmp_path, caplog):
         for _ in range(4):
             registry.refresh_into(registered)
 
-    warnings = _messages(caplog, "WARNING", "policy_expired")
-    assert len(warnings) == 1
+    assert len(_messages(caplog, "DEBUG", "policy_expired")) == 1
+    assert not _messages(caplog, "WARNING", "policy_expired")
     # Fail-closed behaviour is unchanged: an expired file is never registered.
     assert registered == {}
     # An expected expiry must not be reported as an error any more.
@@ -90,14 +90,27 @@ def test_rewritten_expired_snapshot_is_reported_again(tmp_path, caplog):
 
     with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
         registry.refresh_into(registered)
-        assert len(_messages(caplog, "WARNING", "policy_expired")) == 1
+        assert len(_messages(caplog, "DEBUG", "policy_expired")) == 1
         # A new revision (new mtime) is new information -> one more line.
         _touch_mtime(path)
         registry.refresh_into(registered)
-        assert len(_messages(caplog, "WARNING", "policy_expired")) == 2
+        assert len(_messages(caplog, "DEBUG", "policy_expired")) == 2
         # Unchanged revision -> quiet again.
         registry.refresh_into(registered)
-        assert len(_messages(caplog, "WARNING", "policy_expired")) == 2
+        assert len(_messages(caplog, "DEBUG", "policy_expired")) == 2
+
+
+def test_expired_reviewed_baseline_still_warns(tmp_path, caplog):
+    policy_dir, path = _expired_policy_dir(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["issuer"] = "deployment-review"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    registry = DirectoryPolicyRegistry(policy_dir)
+    registered = {}
+    registry.refresh_into(registered)
+    registry.refresh_into(registered)
+    assert registered == {}
+    assert len(_messages(caplog, "WARNING", "policy_expired")) == 1
 
 
 def test_recovery_is_reported_once(tmp_path, caplog):

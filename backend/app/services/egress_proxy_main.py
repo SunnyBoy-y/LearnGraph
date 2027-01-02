@@ -42,9 +42,11 @@ from app.services.sandbox_egress_proxy import (
     SandboxEgressProxy,
 )
 from app.services.sandbox_network_policy import (
+    AGENT_EGRESS_POLICY_ISSUER,
     EgressPolicy,
     EgressPolicyInvalid,
     WEB_FETCH_POLICY_FILE_SUFFIX,
+    WEB_FETCH_POLICY_ISSUER,
     system_resolver,
     utc_now,
     validate_egress_policy,
@@ -91,9 +93,8 @@ class EgressProxySettings:
 class PolicyFileOutcome:
     """Last reported validation outcome for one policy file.
 
-    Used only for log de-duplication: the registry still re-validates (or
-    serves from the mtime cache) exactly as before, and authorization never
-    consults this record.
+    Also caches negative expiry results until the API writes a new revision.
+    This record can never authorize a connection.
     """
 
     mtime_ns: int
@@ -157,12 +158,18 @@ class DirectoryPolicyRegistry:
                 stat = path.stat()
             except OSError:
                 continue
+            previous = self._reported.get(key)
+            if (previous and previous.outcome == "expired"
+                    and previous.mtime_ns == stat.st_mtime_ns):
+                expired_files[key] = _policy_workspace_id(path)
+                continue
             cached = self._cache.get(key)
             if cached is not None and cached[0] == stat.st_mtime_ns:
                 policy = cached[1]
                 current[key] = policy
                 self._report(key, stat.st_mtime_ns, "ok", "", workspace=policy.workspace_id)
                 continue
+            raw = None
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 policy = validate_egress_policy(raw, now=now)
@@ -176,7 +183,13 @@ class DirectoryPolicyRegistry:
                 )
                 outcome = "expired" if reason == "policy_expired" else "invalid"
                 workspace = _policy_workspace_id(path)
-                self._report(key, stat.st_mtime_ns, outcome, reason, workspace=workspace)
+                expected_issuer = (
+                    WEB_FETCH_POLICY_ISSUER if key.endswith(WEB_FETCH_POLICY_FILE_SUFFIX)
+                    else AGENT_EGRESS_POLICY_ISSUER
+                )
+                derived = (isinstance(raw, dict) and raw.get("issuer") == expected_issuer
+                           and raw.get("workspace_id") == workspace)
+                self._report(key, stat.st_mtime_ns, outcome, reason, workspace=workspace, derived=derived)
                 self._cache.pop(key, None)
                 if outcome == "expired":
                     expired_files[key] = workspace
@@ -209,6 +222,7 @@ class DirectoryPolicyRegistry:
         reason: str,
         *,
         workspace: str = "",
+        derived: bool = False,
     ) -> None:
         """Log one policy file only when its revision or state actually changed."""
         state = PolicyFileOutcome(mtime_ns=mtime_ns, outcome=outcome, reason=reason)
@@ -225,16 +239,10 @@ class DirectoryPolicyRegistry:
                 )
             return
         if outcome == "expired":
-            # Expected steady state (time-boxed grant), reported once per
-            # revision: the file is rewritten the next time a sandbox container
-            # is created, and until then the workspace's egress stays denied.
-            logger.warning(
-                "Egress policy file %s is invalid; egress denied for its workspace: %s "
-                "(snapshot expired; a new revision is written on the next sandbox container "
-                "creation; reported once per revision)",
-                key,
-                reason,
-            )
+            if derived:
+                logger.debug("Derived egress snapshot %s: %s; awaiting reissue on demand", key, reason)
+            else:
+                logger.warning("Egress policy %s: %s; review required", key, reason)
             return
         logger.error(
             "Egress policy file %s is invalid; egress denied for its workspace: %s",
@@ -315,6 +323,7 @@ async def _registry_watchdog(
 ) -> None:
     loop = asyncio.get_running_loop()
     next_summary_at = loop.time() + max(1.0, summary_seconds)
+    previous_summary = None
     while not stop.is_set():
         try:
             source.refresh_into(proxy.policy_registry)  # type: ignore[arg-type]
@@ -323,8 +332,9 @@ async def _registry_watchdog(
         if summary_seconds > 0 and loop.time() >= next_summary_at:
             try:
                 summary = source.summary(proxy.policy_registry)  # type: ignore[arg-type]
-                if summary is not None:
+                if summary is not None and summary != previous_summary:
                     logger.info("Egress policy summary: %s", summary)
+                previous_summary = summary
             except Exception:
                 logger.exception("Egress policy summary failed")
             next_summary_at = loop.time() + summary_seconds
@@ -337,8 +347,12 @@ async def _registry_watchdog(
 async def _serve(settings: EgressProxySettings) -> None:
     audit = JsonlAuditSink(settings.audit_log)
     audit.open()
+    source = DirectoryPolicyRegistry(settings.policy_dir)
+    registry: dict[str, EgressPolicy] = {}
+    source.refresh_into(registry)
     proxy = SandboxEgressProxy(
-        policy_registry={},
+        policy_registry=registry,
+        refresh_registry=source.refresh_into,
         resolver=system_resolver,
         on_decision=audit,
         max_header_bytes=settings.max_header_bytes,
@@ -346,8 +360,6 @@ async def _serve(settings: EgressProxySettings) -> None:
         max_tunnel_bytes=settings.max_tunnel_bytes,
     )
     bound = await proxy.start(settings.host, settings.port)
-    source = DirectoryPolicyRegistry(settings.policy_dir)
-    source.refresh_into(proxy.policy_registry)  # type: ignore[arg-type]
 
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()

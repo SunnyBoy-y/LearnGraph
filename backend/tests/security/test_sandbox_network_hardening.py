@@ -307,6 +307,8 @@ def test_proxy_connect_tunnel_is_digest_bound(
             reader: asyncio.StreamReader, writer: asyncio.StreamWriter
         ) -> None:
             payload = await reader.readexactly(4)
+            # The client half-close must reach the upstream before its reply.
+            assert await reader.read() == b""
             writer.write(payload[::-1])
             await writer.drain()
             writer.close()

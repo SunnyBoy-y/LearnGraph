@@ -13,9 +13,11 @@ non-root container that is the only component with internet egress).
 """
 
 import asyncio
+import re
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -94,6 +96,7 @@ class SandboxEgressProxy:
         *,
         policy_provider: PolicyProvider | None = None,
         policy_registry: dict[str, EgressPolicy] | None = None,
+        refresh_registry: Callable[[dict[str, EgressPolicy]], None] | None = None,
         resolver: AddressResolver = system_resolver,
         on_decision: DecisionCallback | None = None,
         max_header_bytes: int = DEFAULT_MAX_HEADER_BYTES,
@@ -105,6 +108,8 @@ class SandboxEgressProxy:
         self.policy = policy
         self.policy_provider = policy_provider
         self.policy_registry = policy_registry
+        self._refresh_registry = refresh_registry
+        self._next_miss_refresh = 0.0
         self.resolver = resolver
         self.on_decision = on_decision
         self.max_header_bytes = max_header_bytes
@@ -149,9 +154,19 @@ class SandboxEgressProxy:
         if self.policy_registry is not None:
             # Multi-tenant: the digest IS the identity. Absent or unknown digest
             # fails closed (403) — never falls back to another policy.
-            if not digest or digest not in self.policy_registry:
+            if not digest:
                 return None
-            return self.policy_registry[digest]
+            policy = self.policy_registry.get(digest)
+            if policy is not None or self._refresh_registry is None:
+                return policy
+            # A newly issued snapshot may precede the watchdog by several seconds.
+            # Bound directory reads across all misses, not per client or digest.
+            now = time.monotonic()
+            if now < self._next_miss_refresh or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                return None
+            self._next_miss_refresh = now + 1.0
+            self._refresh_registry(self.policy_registry)
+            return self.policy_registry.get(digest)
         if self.policy_provider is not None:
             return self.policy_provider()
         return self.policy
@@ -247,7 +262,6 @@ class SandboxEgressProxy:
             )
             writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
         try:
             port = parsed.port or 80
@@ -269,7 +283,6 @@ class SandboxEgressProxy:
             )
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         quota_block, remaining_bytes = self._reserve_policy_attempt(policy)
@@ -288,7 +301,6 @@ class SandboxEgressProxy:
             )
             writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         request_id = uuid.uuid4().hex
@@ -319,7 +331,6 @@ class SandboxEgressProxy:
                 )
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
-                writer.close()
                 return
 
             self._audit(
@@ -341,7 +352,6 @@ class SandboxEgressProxy:
             except Exception:
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
-                writer.close()
                 return
 
             path = parsed.path or "/"
@@ -375,13 +385,18 @@ class SandboxEgressProxy:
                 else self.max_tunnel_bytes
             )
             byte_limit_exceeded = False
+            termination_reason = None
             while True:
                 try:
                     chunk = await asyncio.wait_for(
                         upstream_reader.read(DEFAULT_TUNNEL_CHUNK),
                         timeout=self.max_idle_seconds,
                     )
-                except (asyncio.TimeoutError, ConnectionError, asyncio.IncompleteReadError):
+                except asyncio.TimeoutError:
+                    termination_reason = "upstream_timeout"
+                    break
+                except (ConnectionError, asyncio.IncompleteReadError):
+                    termination_reason = "upstream_disconnected"
                     break
                 if not chunk:
                     break
@@ -389,8 +404,12 @@ class SandboxEgressProxy:
                 if bytes_in + bytes_out > limit:
                     byte_limit_exceeded = True
                     break
-                writer.write(chunk)
-                await writer.drain()
+                try:
+                    writer.write(chunk)
+                    await writer.drain()
+                except ConnectionError:
+                    termination_reason = "client_disconnected"
+                    break
             self._audit(
                 {
                     "request_id": request_id,
@@ -405,6 +424,7 @@ class SandboxEgressProxy:
                     "bytes_out": bytes_out,
                     "duration_ms": int((time.monotonic() - started) * 1000),
                     "blocked_reason": ("byte_quota_exceeded" if byte_limit_exceeded else None),
+                    "termination_reason": termination_reason,
                 }
             )
         finally:
@@ -415,23 +435,28 @@ class SandboxEgressProxy:
                     await upstream_writer.wait_closed()
                 except Exception:
                     pass
-            try:
-                writer.close()
-            except Exception:
-                pass
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        # A peer may disappear during any read or response, including a denial.
+        try:
+            await self._serve_client(reader, writer)
+        except ConnectionError:
+            self._audit({"decision": "interrupted", "reason": "connection_lost"})
+        finally:
+            with suppress(ConnectionError):
+                writer.close()
+                await writer.wait_closed()
+
+    async def _serve_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
         peer_address = f"{peer[0]}:{peer[1]}" if peer else "unknown"
         try:
             header = await reader.readuntil(b"\r\n\r\n")
         except (asyncio.LimitOverrunError, asyncio.IncompleteReadError, ValueError):
             self._audit({"decision": "denied", "reason": "request_header_invalid", "peer": peer_address})
-            writer.close()
             return
         if len(header) > self.max_header_bytes:
             self._audit({"decision": "denied", "reason": "request_header_too_large", "peer": peer_address})
-            writer.close()
             return
 
         first_line, *rest_lines = header.split(b"\r\n")
@@ -444,7 +469,6 @@ class SandboxEgressProxy:
             self._audit({"decision": "denied", "reason": "method_not_allowed", "peer": peer_address})
             writer.write(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         # The policy digest is the only per-workspace credential. It may ride
@@ -484,7 +508,6 @@ class SandboxEgressProxy:
             self._audit({"decision": "denied", "reason": "authority_invalid", "target": authority, "peer": peer_address})
             writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         resolved_policy = self._resolve_policy(policy_digest)
@@ -500,7 +523,6 @@ class SandboxEgressProxy:
             )
             writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         quota_block, remaining_bytes = self._reserve_policy_attempt(resolved_policy)
@@ -518,7 +540,6 @@ class SandboxEgressProxy:
             )
             writer.write(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n")
             await writer.drain()
-            writer.close()
             return
 
         request_id = uuid.uuid4().hex
@@ -547,7 +568,6 @@ class SandboxEgressProxy:
                 )
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
-                writer.close()
                 return
 
             self._audit(
@@ -581,12 +601,11 @@ class SandboxEgressProxy:
                 )
                 writer.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
-                writer.close()
                 return
 
-            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            await writer.drain()
             try:
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
                 bytes_in, bytes_out, byte_limit_exceeded = await self._pump_tunnel(
                     reader,
                     writer,
@@ -645,6 +664,8 @@ class SandboxEgressProxy:
             while True:
                 chunk = await client_reader.read(DEFAULT_TUNNEL_CHUNK)
                 if not chunk:
+                    if upstream_writer.can_write_eof() and not upstream_writer.is_closing():
+                        upstream_writer.write_eof()
                     break
                 bytes_in += len(chunk)
                 if bytes_in + bytes_out > max_bytes:
@@ -660,6 +681,8 @@ class SandboxEgressProxy:
             while True:
                 chunk = await upstream_reader.read(DEFAULT_TUNNEL_CHUNK)
                 if not chunk:
+                    if client_writer.can_write_eof() and not client_writer.is_closing():
+                        client_writer.write_eof()
                     break
                 bytes_out += len(chunk)
                 if bytes_in + bytes_out > max_bytes:
@@ -670,16 +693,14 @@ class SandboxEgressProxy:
                 client_writer.write(chunk)
                 await client_writer.drain()
 
+        pumps = [asyncio.create_task(client_to_upstream()), asyncio.create_task(upstream_to_client())]
         try:
-            await asyncio.wait_for(
-                asyncio.gather(client_to_upstream(), upstream_to_client()),
-                timeout=self.max_idle_seconds,
-            )
+            await asyncio.wait_for(asyncio.gather(*pumps), timeout=self.max_idle_seconds)
         except (asyncio.TimeoutError, ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
-            try:
-                client_writer.close()
-            except Exception:
-                pass
+            # gather does not stop the other direction on a reset.
+            for task in pumps:
+                task.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
         return bytes_in, bytes_out, byte_limit_exceeded

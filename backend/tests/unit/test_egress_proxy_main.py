@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -132,6 +134,26 @@ def test_registry_handles_missing_directory(tmp_path: Path) -> None:
     assert registry == {}
 
 
+def test_new_snapshot_is_loaded_on_first_request_before_watchdog(tmp_path):
+    from app.services.sandbox_egress_proxy import SandboxEgressProxy
+
+    source = DirectoryPolicyRegistry(tmp_path)
+    refresh = Mock(wraps=source.refresh_into)
+    registry = {}
+    source.refresh_into(registry)
+    proxy = SandboxEgressProxy(policy_registry=registry, refresh_registry=refresh)
+    raw = _policy_document("ws-a", "example.com", issuer="web_fetch_policy")
+    _write_policy(tmp_path, "ws-a.web_fetch.json", raw)
+    digest = validate_egress_policy(raw).digest
+    assert proxy._resolve_policy(None) is None
+    assert proxy._resolve_policy("bad-id") is None
+    refresh.assert_not_called()
+    assert proxy._resolve_policy(digest).workspace_id == "ws-a"
+    assert proxy._resolve_policy("0" * 64) is None
+    assert proxy._resolve_policy("1" * 64) is None
+    refresh.assert_called_once_with(registry)
+
+
 def test_settings_defaults() -> None:
     settings = EgressProxySettings()
     assert settings.host == "0.0.0.0"
@@ -161,3 +183,44 @@ def test_empty_registry_is_constructible_and_fails_closed() -> None:
     proxy = SandboxEgressProxy(policy_registry={})
     assert proxy._resolve_policy("any-digest") is None
     assert proxy._resolve_policy(None) is None
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "CONNECT"])
+def test_peer_reset_closes_both_streams_and_releases_quota(monkeypatch, method):
+    from app.services.sandbox_egress_proxy import SandboxEgressProxy
+
+    raw = _policy_document("ws-a", "example.com")
+    raw["hosts"][0].update(ports=[80, 443], protocols=["http", "https"])
+    raw["max_concurrency"] = 1
+    policy = validate_egress_policy(raw)
+    events = []
+    proxy = SandboxEgressProxy(policy, resolver=lambda *_: ["93.184.216.34"], on_decision=events.append)
+
+    async def exercise():
+        client = Mock(spec=asyncio.StreamWriter)
+        client.get_extra_info.return_value = None
+        client.drain.side_effect = ConnectionResetError("Connection lost")
+        client.wait_closed.side_effect = BrokenPipeError()
+        upstream = Mock(spec=asyncio.StreamWriter)
+        response = b"HTTP/1.1 200 OK\r\n\r\n"
+        remote = asyncio.StreamReader()
+        remote.feed_data(response)
+        remote.feed_eof()
+        monkeypatch.setattr(asyncio, "open_connection", AsyncMock(return_value=(remote, upstream)))
+        reader = asyncio.StreamReader()
+        target = "example.com:443" if method == "CONNECT" else "http://example.com/"
+        reader.feed_data(f"{method} {target} HTTP/1.1\r\n\r\n".encode())
+        await proxy._handle_client(reader, client)
+        for writer in (client, upstream):
+            writer.close.assert_called_once()
+            writer.wait_closed.assert_awaited_once()
+        assert events[0]["decision"] == "allowed"
+        assert proxy._usage[policy.digest].active == 0
+        if method != "CONNECT":
+            assert events[-1]["termination_reason"] == "client_disconnected"
+            assert events[-1]["bytes_out"] == len(response)
+            assert proxy._usage[policy.digest].bytes_total == len(response) + events[-1]["bytes_in"]
+        else:
+            assert events[-1]["reason"] == "connection_lost"
+
+    asyncio.run(exercise())
